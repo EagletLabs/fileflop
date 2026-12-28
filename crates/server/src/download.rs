@@ -52,7 +52,7 @@ struct Ticket {
     name: String,
     /// Some: the zip is encrypted with it.
     password: Option<String>,
-    /// A zip (several things, a folder, or encrypted); else the one file as it is.
+    /// A zip (explicit, several things, a folder, or encrypted); else the one file as it is.
     zipped: bool,
     made: Instant,
 }
@@ -139,10 +139,10 @@ pub fn prepare(mut req: Request, app: &App, user: &User) {
     let r = (|| {
         let ask: DownloadAsk = read_json(&mut req)?;
         let things = found(app, user, &ask.root, &ask.paths)?;
-        let several = things.len() > 1 || things.iter().any(|(_, p)| p.is_dir());
+        let archive = ask.zip || things.len() > 1 || things.iter().any(|(_, p)| p.is_dir());
         let encrypt = ask.encrypt.unwrap_or_else(|| match store::load_prefs(&user.id).encrypt {
             EncryptDownloads::All => true,
-            EncryptDownloads::Zips => several,
+            EncryptDownloads::Zips => archive,
             EncryptDownloads::Never | EncryptDownloads::Ask => false,
         });
         let (password, made) = if !encrypt {
@@ -160,7 +160,7 @@ pub fn prepare(mut req: Request, app: &App, user: &User) {
                 }
             }
         };
-        let zipped = encrypt || several;
+        let zipped = encrypt || archive;
         let (p, first) = &things[0];
         let name = if !zipped {
             shown_name(p, first)

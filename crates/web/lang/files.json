@@ -425,6 +425,18 @@
     "fr": "Aller au dossier",
     "es": "Ir a su carpeta"
   },
+  "Encrypt this ZIP with a password?": {
+    "nl": "Dit ZIP-bestand met een wachtwoord versleutelen?",
+    "de": "Diese ZIP-Datei mit einem Passwort verschlüsseln?",
+    "fr": "Chiffrer cette archive ZIP avec un mot de passe ?",
+    "es": "¿Cifrar este ZIP con una contraseña?"
+  },
+  "Download as ZIP": {
+    "nl": "Downloaden als ZIP",
+    "de": "Als ZIP herunterladen",
+    "fr": "Télécharger au format ZIP",
+    "es": "Descargar como ZIP"
+  },
   "Download encrypted…": {
     "nl": "Versleuteld downloaden…",
     "de": "Verschlüsselt herunterladen…",

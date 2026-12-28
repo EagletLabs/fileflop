@@ -1229,8 +1229,9 @@ fn shot_dialog(app: &FileflopApp, name: &str) -> Option<crate::app::Dialog> {
     let one = || vec![PathBuf::from("/Photos/Dunes.jpg")];
     let three = || vec![PathBuf::from("/Photos/Dunes.jpg"), PathBuf::from("/Photos"), PathBuf::from("/Projects")];
     Some(match name {
-        "encrypt" => app.encrypt_dialog(vec![PathBuf::from("/Photos")], false),
-        "ask" => app.encrypt_dialog(vec![PathBuf::from("/Photos")], true),
+        "encrypt" => app.encrypt_dialog(vec![PathBuf::from("/Photos")], false, false),
+        "ask-zip" => app.encrypt_dialog(vec![PathBuf::from("/Photos")], true, true),
+        "ask" => app.encrypt_dialog(vec![PathBuf::from("/Photos")], true, false),
         "made" => Dialog::MadePassword { password: "Tq7mWzKe4hRbXa9sVnPd3cLf".into(), name: "Photos.zip".into() },
         "delete" => Dialog::Delete { paths: one() },
         "delete-many" => Dialog::Delete { paths: three() },

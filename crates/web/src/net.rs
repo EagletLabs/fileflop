@@ -295,15 +295,20 @@ mod browser {
 
     /// Lets the browser save what the address hands out.
     pub fn download(address: &str) {
+        if address.starts_with("/api/file?") || address.starts_with("/api/ticket/") {
+            let join = if address.contains('?') { '&' } else { '?' };
+            stream_download(&format!("{address}{join}resume={}", js_sys::Date::now()));
+        } else {
+            stream_download(address);
+        }
+    }
+
+    /// Without a resume request the server streams a ZIP instead of preparing a snapshot.
+    pub fn stream_download(address: &str) {
         let Some(doc) = window().and_then(|w| w.document()) else { return };
         let Ok(a) = doc.create_element("a") else { return };
         let Ok(a) = a.dyn_into::<web_sys::HtmlAnchorElement>() else { return };
-        if address.starts_with("/api/file?") || address.starts_with("/api/ticket/") {
-            let join = if address.contains('?') { '&' } else { '?' };
-            a.set_href(&format!("{address}{join}resume={}", js_sys::Date::now()));
-        } else {
-            a.set_href(address);
-        }
+        a.set_href(address);
         a.set_download("");
         a.click();
     }
@@ -706,6 +711,7 @@ mod local {
     pub fn holds_open(_said: &str) {}
     pub fn takes_paste(_on: bool) {}
     pub fn download(_address: &str) {}
+    pub fn stream_download(_address: &str) {}
     pub fn tab_icon(_mark: &str, _png: bool) {}
     pub fn download_text(_name: &str, _text: &str) {}
     pub fn open_tab(_address: &str) {}

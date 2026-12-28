@@ -423,12 +423,7 @@ impl FileflopApp {
             if paths.len() == 1 {
                 menu_line(ui, &pal);
             }
-            if menu_row(ui, Icon::Download, t("Download"), &pal, false) {
-                self.actions.push(Action::SaveCopy(paths.clone()));
-            }
-            if menu_row(ui, Icon::Lock, t("Download encrypted…"), &pal, false) {
-                self.actions.push(Action::SaveEncrypted(paths));
-            }
+            self.download_menu(ui, &paths);
         }
     }
 

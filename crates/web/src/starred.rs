@@ -368,12 +368,7 @@ impl FileflopApp {
         if menu_row(ui, Icon::Stack, t("Add to collection…"), &pal, false) {
             self.actions.push(Action::AskCollect(paths.clone()));
         }
-        if self.may().download && menu_row(ui, Icon::Download, t("Download"), &pal, false) {
-            self.actions.push(Action::SaveCopy(paths.clone()));
-        }
-        if self.may().download && menu_row(ui, Icon::Lock, t("Download encrypted…"), &pal, false) {
-            self.actions.push(Action::SaveEncrypted(paths.clone()));
-        }
+        self.download_menu(ui, &paths);
         menu_line(ui, &pal);
         // The name as text, for a message or a search elsewhere (several: one on each line).
         if menu_row(ui, Icon::Copy, if paths.len() == 1 { t("Copy the name") } else { t("Copy the names") }, &pal, false) {

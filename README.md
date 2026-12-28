@@ -550,6 +550,10 @@ After a restart, expiry or eviction, start the download again. Fileflop checks a
 If preparation takes more than 20 seconds of writing or runs out of budget, Fileflop falls back to
 streaming. An interrupted stream needs a fresh download.
 
+**Download as ZIP** streams one archive of the selected files and folders from the same storage
+location, even for one file. It follows your download encryption settings. The stream cannot be resumed.
+Use "Zip…" to create an archive in Fileflop instead.
+
 **Encrypted downloads**: "Download encrypted…" in the menu of a file or folder gives a zip file whose files are
 locked with a password (AES-256). Windows Explorer and the macOS Finder can't open such a zip: use a program such
 as 7-Zip. Each person chooses in My settings, "When I download": never encrypt, ask every time, always encrypt

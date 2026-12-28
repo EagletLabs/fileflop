@@ -3748,12 +3748,33 @@ fn downloads_stream_and_encrypt(port: u16, root: &std::path::Path, home: &str, s
         let p = Prefs { encrypt: m, ..serde_json::from_slice::<State>(&ask(port, "GET", "/api/state", &me, b"").2).unwrap().prefs };
         assert_eq!(ask(port, "POST", "/api/prefs", &admin, serde_json::to_string(&p).unwrap().as_bytes()).0, 200);
     };
+    let as_zip = |paths: &[&str]| {
+        let mut request: serde_json::Value = serde_json::from_str(&asking(paths, None, r#""Mine""#)).unwrap();
+        request["zip"] = true.into();
+        ready(&admin, request.to_string()).1.unwrap()
+    };
+    mode(EncryptDownloads::Never);
+    let r = as_zip(&["/single.txt"]);
+    assert!(!r.encrypted && r.name == "single.txt.zip");
+    let (status, headers, body) = said(fetch(session, &r.ticket));
+    assert_eq!(status, 200);
+    assert!(headers.contains("application/zip"));
+    assert_eq!(zip_contents(&body), [("single.txt".to_string(), b"SINGLE FILE".to_vec())]);
+    assert!(!disk.join("single.txt.zip").exists());
+    assert_eq!(said(fetch(session, &r.ticket)).0, 404);
+    let r = as_zip(&["/single.txt", "/Enc"]);
+    let files = zip_contents(&said(fetch(session, &r.ticket)).2);
+    assert_eq!(files.len(), 7);
+    assert!(files.iter().any(|(name, data)| name == "Enc/one.txt" && data == b"ONE"));
     let as_set = |path: &str| ready(&admin, asking(&[path], None, r#""Mine""#)).1.unwrap();
     mode(EncryptDownloads::All);
     let r = as_set("/single.txt");
     assert!(r.encrypted && r.name == "single.txt.zip", "every download, a single file too");
     assert_eq!(opens_with(&said(fetch(session, &r.ticket)).2, DEFAULT), [("single.txt".to_string(), b"SINGLE FILE".to_vec())]);
     mode(EncryptDownloads::Zips);
+    let r = as_zip(&["/single.txt"]);
+    assert!(r.encrypted);
+    assert_eq!(opens_with(&said(fetch(session, &r.ticket)).2, DEFAULT), [("single.txt".to_string(), b"SINGLE FILE".to_vec())]);
     let r = as_set("/single.txt");
     assert!(!r.encrypted && r.name == "single.txt");
     assert_eq!(said(fetch(session, &r.ticket)).2, b"SINGLE FILE", "a single file as it is");

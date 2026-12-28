@@ -1464,6 +1464,22 @@ impl FileflopApp {
         resp.context_menu(|ui| self.item_menu(ui, e));
     }
 
+    pub(crate) fn download_menu(&mut self, ui: &mut Ui, paths: &[std::path::PathBuf]) {
+        if !self.may().download {
+            return;
+        }
+        let pal = self.pal;
+        if menu_row(ui, Icon::Download, t("Download"), &pal, false) {
+            self.actions.push(Action::SaveCopy(paths.to_vec()));
+        }
+        if menu_row(ui, Icon::Zip, t("Download as ZIP"), &pal, false) {
+            self.actions.push(Action::SaveZip(paths.to_vec()));
+        }
+        if menu_row(ui, Icon::Lock, t("Download encrypted…"), &pal, false) {
+            self.actions.push(Action::SaveEncrypted(paths.to_vec()));
+        }
+    }
+
     /// The right-click menu of a file or folder (or of the whole selection).
     pub(crate) fn item_menu(&mut self, ui: &mut Ui, e: &Entry) {
         let pal = self.pal;
@@ -1501,12 +1517,7 @@ impl FileflopApp {
                 }
                 menu_line(ui, &pal);
             }
-            if self.may().download && menu_row(ui, Icon::Download, t("Download"), &pal, false) {
-                self.actions.push(Action::SaveCopy(paths.clone()));
-            }
-            if self.may().download && menu_row(ui, Icon::Lock, t("Download encrypted…"), &pal, false) {
-                self.actions.push(Action::SaveEncrypted(paths.clone()));
-            }
+            self.download_menu(ui, &paths);
             if menu_row(ui, Icon::Stack, t("Add to collection…"), &pal, false) {
                 self.actions.push(Action::AskCollect(paths.clone()));
             }
@@ -1564,12 +1575,7 @@ impl FileflopApp {
         if one && own && e.is_dir && may.share && menu_row(ui, Icon::People, t("Share with people…"), &pal, false) {
             self.actions.push(Action::AskShareWith(e.path.clone()));
         }
-        if may.download && menu_row(ui, Icon::Download, t("Download"), &pal, false) {
-            self.actions.push(Action::SaveCopy(paths.clone()));
-        }
-        if may.download && menu_row(ui, Icon::Lock, t("Download encrypted…"), &pal, false) {
-            self.actions.push(Action::SaveEncrypted(paths.clone()));
-        }
+        self.download_menu(ui, &paths);
         // Two text files: side by side, with what differs marked.
         if paths.len() == 2 {
             let two: Vec<Entry> = paths.iter().filter_map(|p| self.items.iter().find(|e| &e.path == p).cloned()).filter(|e| !e.is_dir && matches!(e.kind, Kind::Text | Kind::Code)).collect();

@@ -1218,12 +1218,16 @@ impl FileflopApp {
                     }
                     keep &= !cancel;
                 }
-                Dialog::Encrypt { paths, ask, encrypt, pick, typed, shown } => {
+                Dialog::Encrypt { paths, zip, ask, encrypt, pick, typed, shown } => {
                     let (n, first) = (paths.len(), paths.first().map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).unwrap_or_default());
                     let has_default = self.settings.zip_password_set;
                     if *ask {
-                        title(ui, t("Download"));
-                        body(ui, &tnf(n, "Download \"{name}\" as it is, or encrypted?", "Download {n} items as it is, or encrypted?", &[("name", &first)]));
+                        title(ui, if *zip { t("Download as ZIP") } else { t("Download") });
+                        if *zip {
+                            body(ui, t("Encrypt this ZIP with a password?"));
+                        } else {
+                            body(ui, &tnf(n, "Download \"{name}\" as it is, or encrypted?", "Download {n} items as it is, or encrypted?", &[("name", &first)]));
+                        }
                         ui.add_space(2.0);
                         if let Some(p) = segmented(ui, &[("plain", t("As it is")), ("encrypted", t("Encrypted"))], if *encrypt { "encrypted" } else { "plain" }, &pal) {
                             *encrypt = p == "encrypted";
@@ -1270,7 +1274,11 @@ impl FileflopApp {
                     let (ok, cancel) = buttons(ui, t("Download"), false);
                     if ok || enter {
                         if !*encrypt {
-                            self.plain_download(paths);
+                            if *zip {
+                                self.ticket_download(paths.clone(), true, Some(false), fileflop_shared::api::ZipPassword::Generate);
+                            } else {
+                                self.plain_download(paths);
+                            }
                             keep = false;
                         } else {
                             let password = match pick {
@@ -1281,7 +1289,7 @@ impl FileflopApp {
                             };
                             match password {
                                 Ok(pw) => {
-                                    self.ticket_download(paths.clone(), Some(true), pw);
+                                    self.ticket_download(paths.clone(), *zip, Some(true), pw);
                                     keep = false;
                                 }
                                 Err(e) => {

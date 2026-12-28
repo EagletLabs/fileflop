@@ -1841,6 +1841,9 @@ pub enum ZipPassword {
 pub struct DownloadAsk {
     pub root: String,
     pub paths: Vec<String>,
+    /// Package even a single file as a ZIP. Older clients omit this flag.
+    #[serde(default)]
+    pub zip: bool,
     /// Encrypted or not; None: as the person's settings say (`Prefs::encrypt`).
     pub encrypt: Option<bool>,
     pub password: ZipPassword,
