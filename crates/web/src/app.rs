@@ -49,6 +49,67 @@ pub enum Place {
     Collection(String),
 }
 
+/// A destination tree lives only while the dialog is open. Keep visible row indices
+/// between frames so scrolling a large folder list only paints the rows on screen.
+#[derive(Default)]
+pub struct FolderPicker {
+    pub query: String,
+    pub expanded: HashSet<PathBuf>,
+    pub rows: Vec<(usize, usize, bool)>, // index, depth, has children
+    pub selection_visible: bool,
+    source: Option<Rc<Vec<PathBuf>>>,
+    filter: String,
+}
+
+impl FolderPicker {
+    pub fn toggle(&mut self, folder: &Path) {
+        if !self.expanded.remove(folder) {
+            self.expanded.insert(folder.to_owned());
+        }
+        self.source = None;
+    }
+
+    pub fn refresh(&mut self, folders: &Rc<Vec<PathBuf>>, root: &str, target: &Path) {
+        let filter = self.query.trim().to_lowercase();
+        if self.filter == filter && self.source.as_ref().is_some_and(|s| Rc::ptr_eq(s, folders)) {
+            return;
+        }
+        self.source = Some(folders.clone());
+        self.filter = filter;
+        self.rows.clear();
+        self.selection_visible = false;
+        let home = &folders[0];
+        if !self.filter.is_empty() {
+            for (i, path) in folders.iter().enumerate() {
+                let name = if i == 0 { root.to_owned() } else { model::rel(home, path) };
+                if name.to_lowercase().contains(&self.filter) {
+                    self.selection_visible |= path == target;
+                    self.rows.push((i, 0, false));
+                }
+            }
+            return;
+        }
+        let mut children = HashMap::<&Path, Vec<usize>>::new();
+        for (i, path) in folders.iter().enumerate().skip(1) {
+            if let Some(parent) = path.parent() {
+                children.entry(parent).or_default().push(i);
+            }
+        }
+        let mut stack = vec![(0, 0)];
+        while let Some((i, depth)) = stack.pop() {
+            let path = &folders[i];
+            let kids = children.get(path.as_path());
+            self.selection_visible |= path == target;
+            self.rows.push((i, depth, kids.is_some()));
+            if let Some(kids) = kids {
+                if i == 0 || self.expanded.contains(path) {
+                    stack.extend(kids.iter().rev().map(|&child| (child, depth + 1)));
+                }
+            }
+        }
+    }
+}
+
 pub enum Dialog {
     Welcome { samples: bool, name: String, password: String, error: Option<String> },
     RemoteNewFolder { name: String },
@@ -77,7 +138,7 @@ pub enum Dialog {
     EmptyTrash,
     Purge { id: String, name: String },
     /// Choose a folder inside the folder being shown to move or copy things into.
-    Target { paths: Vec<PathBuf>, copy: bool, target: PathBuf },
+    Target { paths: Vec<PathBuf>, copy: bool, target: PathBuf, picker: Box<FolderPicker> },
     Share { rel: String, days: Option<u64> },
     /// Share a folder of the person's own files with other people (`rel` inside them): whom, and how.
     ShareWith { rel: String, chosen: BTreeSet<String>, writable: bool },
@@ -3002,7 +3063,7 @@ impl FileflopApp {
             }
             Action::AskTarget(paths, copy) => {
                 if !paths.is_empty() {
-                    self.dialog = Some(Dialog::Target { paths, copy, target: self.home.clone() });
+                    self.dialog = Some(Dialog::Target { paths, copy, target: self.home.clone(), picker: Default::default() });
                 }
             }
             Action::AskZip(paths) => {
@@ -3776,13 +3837,13 @@ impl FileflopApp {
             self.own_find = own_find;
             net::own_find(own_find);
         }
-        self.pad_paste_switch();
         self.follow_lang(&ctx);
         self.drop_at = None;
         self.drop_spots.clear();
         self.draw(ui);
         self.drag_frame(&ctx);
         self.apply_actions();
+        self.file_paste_switch();
         self.media_frame(&ctx);
         self.keep_index(&ctx);
         self.keep_room(&ctx);
@@ -3867,6 +3928,47 @@ mod tests {
         app.take_list(dir.clone(), vec![entry("/later.txt", false, 2)], None);
         assert!(!app.preview_list(&dir, &first, false));
         assert_eq!(app.items[0].name, "later.txt");
+    }
+
+    #[test]
+    fn destination_search_reaches_closed_branches_and_preserves_expansion() {
+        let folders = std::rc::Rc::new(["/", "/a", "/a/folder", "/b", "/b/folder"].map(PathBuf::from).to_vec());
+        let mut picker = super::FolderPicker::default();
+        let visible = |p: &super::FolderPicker| p.rows.iter().map(|r| r.0).collect::<Vec<_>>();
+        picker.refresh(&folders, "Home", &folders[2]);
+        assert_eq!(visible(&picker), [0, 1, 3]);
+        picker.toggle(&folders[1]);
+        picker.refresh(&folders, "Home", &folders[2]);
+        assert_eq!(visible(&picker), [0, 1, 2, 3]);
+        picker.query = " FOLDER ".into();
+        picker.refresh(&folders, "Home", &folders[2]);
+        assert_eq!(visible(&picker), [2, 4]);
+        assert!(picker.selection_visible);
+        picker.query = "b/fol".into();
+        picker.refresh(&folders, "Home", &folders[2]);
+        assert_eq!(visible(&picker), [4]);
+        assert!(!picker.selection_visible);
+        picker.query.clear();
+        picker.refresh(&folders, "Home", &folders[2]);
+        assert_eq!(visible(&picker), [0, 1, 2, 3]);
+        picker.toggle(&folders[1]);
+        picker.refresh(&folders, "Home", &folders[2]);
+        assert_eq!(visible(&picker), [0, 1, 3]);
+    }
+
+    #[test]
+    fn text_editing_in_a_writable_folder_does_not_require_an_extension() {
+        use fileflop_shared::api::{RootInfo, RootKind};
+        let mut app = FileflopApp::new(&egui::Context::default());
+        app.roots = vec![RootInfo { id: "home".into(), name: "My files".into(), kind: RootKind::Home, writable: true, owner: String::new(), away: String::new() }];
+        app.place = super::Place::Files(PathBuf::from("/"));
+        let config = entry("/config", false, 10);
+        assert!(app.may_edit_text(&config));
+        assert!(app.may_edit_text(&entry("/settings.custom", false, 10)));
+        assert!(app.can_try_text(&entry("/words.png", false, 10)));
+        assert!(!app.can_try_text(&entry("/folder", true, 0)));
+        app.roots[0].writable = false;
+        assert!(!app.may_edit_text(&config));
     }
 
     /// While files of an upload arrive the folder is read again now and then; a reading asked earlier whose

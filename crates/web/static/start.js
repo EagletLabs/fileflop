@@ -79,14 +79,20 @@ window.addEventListener("keydown", (e) => {
   if (((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") || e.key === "F3") e.preventDefault();
 }, true);
 
-// A picture (or another file) pasted into an open pad: handed to the page (window.fileflopFilesPasted), which
-// keeps it in the person's files and puts its path in the pad. Only while the page takes it
-// (window.fileflopTakesPaste), and only when the clipboard holds no text: a paste of text goes on as usual.
+// A file manager may include a plain-text copy of the filenames. Rich text from
+// documents and spreadsheets often includes an image too: leave that paste alone.
 window.addEventListener("paste", (e) => {
   if (!window.fileflopTakesPaste || typeof window.fileflopFilesPasted !== "function" || !e.clipboardData) return;
   const data = e.clipboardData;
-  if (Array.from(data.types || []).includes("text/plain")) return;
-  const files = Array.from(data.items || []).filter((i) => i.kind === "file").map((i) => i.getAsFile()).filter(Boolean);
+  const types = Array.from(data.types || []);
+  if (types.includes("text/plain") && types.includes("text/html")) return;
+  const files = Array.from(data.files || []);
+  if (!files.length) {
+    for (const item of data.items || []) {
+      const file = item.kind === "file" && item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
   if (!files.length) return;
   e.preventDefault();
   e.stopImmediatePropagation();

@@ -200,12 +200,14 @@ impl TextEditor {
 }
 
 impl FileflopApp {
-    /// The page's own editor may open this file here: a text or code file no "Edit in …" editor claims, in a
-    /// place the person can edit and add files to (never inside a collection, the trash or an FTP, S3 or SMB mount).
+    /// Prefer the usual editor for known formats. Offer a pencil for unrecognized names too.
     pub fn may_edit_text(&self, e: &Entry) -> bool {
+        matches!(e.kind, Kind::Text | Kind::Code | Kind::Other) && self.editor_for(e).is_none() && self.can_try_text(e)
+    }
+
+    /// The menu also allows text with a misleading extension. Only the server reads the bytes.
+    pub fn can_try_text(&self, e: &Entry) -> bool {
         !e.is_dir
-            && matches!(e.kind, Kind::Text | Kind::Code)
-            && self.editor_for(e).is_none()
             && self.shown_collection().is_none()
             && self.elsewhere(&e.path).is_none()
             && !matches!(self.place, crate::app::Place::Trash | crate::app::Place::Remote | crate::app::Place::Shared)

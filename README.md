@@ -229,7 +229,9 @@ window "Write | Preview"), and JSON and XML are checked as you type ("Not valid 
 "Format". Saving writes the file back; when someone changed it since you opened it, Fileflop says so and offers
 "Reload" or "Overwrite" (which asks, and puts what was there in the trash). Closing with changes that aren't saved
 asks first. Only in places you can edit, for files up to 2 MB; a file an office editor opens keeps "Edit in …"
-(`.csv` and `.tsv` open in GridCraft). Looking at a text file and editing one, Ctrl+F (or the magnifier at the top)
+(`.csv` and `.tsv` open in GridCraft). Choose "Edit" from the file menu for any plain text file,
+even one without an extension such as `config`. Fileflop checks the
+contents for plain UTF-8 text before opening and saving. Looking at a text file and editing one, Ctrl+F (or the magnifier at the top)
 finds words in it: every match is marked, Enter and Shift+Enter (or F3) go from one to the next, "Aa" matches
 capitals. Markdown shown formatted switches to its text while you find.
 
@@ -669,10 +671,15 @@ own are on [the site](https://edicorai.github.io/fileflop/#run). Examples to sta
   ingress-nginx and cert-manager), the `restricted` Pod Security level, and a network policy that lets only the
   ingress controller in.
 
+In "Move to…" and "Copy to…", expand folders with the arrows or search by folder name or path.
+Search includes collapsed folders. Select a destination and confirm with "Move here" or "Copy here".
+
 Things are moved by dragging: files and folders onto a folder in the list, in the path at the top or in the side
 list (hold one over a folder for a moment and it opens), onto the trash, or onto another place (which copies).
 Holding Alt copies instead of moving; a move can be taken back for a few seconds. A name that is already taken is
 never overwritten: both are kept. Files dragged in from your computer land in the folder they are dropped on.
+You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
+when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
 time left, and Cancel (a file cut off is not kept); leaving the page while one runs asks first. Files bigger than
 32 MB use resumable uploads. The browser first reads the file in small slices to calculate SHA-256,

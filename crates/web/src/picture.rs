@@ -736,7 +736,8 @@ Use `rake --light` before sowing.\n\n## This week\n\n- [x] Order seeds\n- [x] Cl
 > Water early in the morning, never at noon.\n> The soil keeps it longer.\n\n### Steps\n\n1. Loosen the soil\n2. Add compost\n3. Sow in rows\n\n\
 ```rust\nfn rows(bed_cm: u32, gap_cm: u32) -> u32 {\n    // One row every gap, none at the edge.\n    bed_cm / gap_cm - 1\n}\n```\n\n\
 <div class=\"note\">HTML stays as text.</div>\n\n---\n\n![Dunes in the evening](../Photos/Dunes.jpg)\n";
-    let files: [(&str, &str); 4] = [
+    let files: [(&str, &str); 5] = [
+        ("config", "name=Garden\nrows=4\n"),
         ("Markdown sample.md", md),
         ("settings.json", "{\"name\":\"Garden\",\"beds\":[{\"bed\":\"North\",\"rows\":4,\"sun\":0.5},{\"bed\":\"South\",\"rows\":6,\"sun\":1.0}],\"water\":{\"early\":true,\"litres\":12.50},\"notes\":null}"),
         ("broken.json", "{\n  \"name\": \"Garden\",\n  \"beds\": [\"North\", \"South\"]\n  \"water\": true\n}\n"),
@@ -1241,7 +1242,7 @@ fn shot_dialog(app: &FileflopApp, name: &str) -> Option<crate::app::Dialog> {
         "zip-password" => Dialog::ZipPassword { path: PathBuf::from("/Photos/Holiday.zip"), typed: String::new(), shown: false, wrong: false },
         "zip-password-wrong" => Dialog::ZipPassword { path: PathBuf::from("/Photos/Holiday.zip"), typed: String::new(), shown: false, wrong: true },
         "empty-trash" => Dialog::EmptyTrash,
-        "move" => Dialog::Target { paths: one(), copy: false, target: app.home.clone() },
+        "move" => Dialog::Target { paths: one(), copy: false, target: app.home.clone(), picker: Default::default() },
         "new-folder-with" => Dialog::NewFolderWith { name: "New folder".into(), paths: three() },
         "share-link" => Dialog::Share { rel: "Photos/Dunes.jpg".into(), days: Some(7) },
         "share-with" => Dialog::ShareWith { rel: "Photos".into(), chosen: Default::default(), writable: false },

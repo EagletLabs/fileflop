@@ -1,3 +1,4 @@
+//! Files pasted into a folder use the same upload queue as dropped files.
 //! A picture pasted, or a file dropped, into an open pad: kept in the person's own files, in the folder
 //! "Scratchpad" of "My files" (made when needed; a name that is taken gets a number), through the usual
 //! upload (`/api/upload` with `into=scratchpad`: the upload right, the space left, the size limits, all
@@ -46,9 +47,15 @@ impl FileflopApp {
         self.user.is_some() && self.place == Place::Pads && self.pads.open.is_some() && self.dialog.is_none()
     }
 
-    /// Every frame: tells start.js whether a paste of files is the page's.
-    pub fn pad_paste_switch(&self) {
-        let on = self.pad_takes_files();
+    fn folder_takes_files(&self) -> bool {
+        self.user.is_some() && self.dialog.is_none() && self.viewer.is_none()
+            && self.text_editor.is_none() && self.compare.is_none() && !self.ctx.text_edit_focused()
+            && matches!(self.place, Place::Files(_) | Place::Remote)
+    }
+
+    /// Keep ordinary text pastes with the focused widget.
+    pub fn file_paste_switch(&self) {
+        let on = self.pad_takes_files() || self.folder_takes_files();
         if TAKES.with(|cell| cell.replace(on)) != on {
             net::takes_paste(on);
         }
@@ -60,11 +67,17 @@ impl FileflopApp {
         let later = self.later();
         net::on_paste(move |files| {
             later(Box::new(move |app: &mut FileflopApp| {
-                if !app.pad_takes_files() {
-                    return;
+                if app.pad_takes_files() {
+                    let named = files.into_iter().map(|(name, kind, body)| (pasted_name(&name, &kind), body)).collect();
+                    app.pad_put_files(named);
+                } else if app.folder_takes_files() {
+                    // Preserve filenames (including photos) and use the same queue as a drop.
+                    let named = files.into_iter().map(|(name, kind, body)| {
+                        let name = if name.is_empty() { pasted_name(&name, &kind) } else { name };
+                        (name, body)
+                    }).collect();
+                    app.upload_into(named, None);
                 }
-                let named = files.into_iter().map(|(name, kind, body)| (pasted_name(&name, &kind), body)).collect();
-                app.pad_put_files(named);
             }));
         });
     }
@@ -149,6 +162,21 @@ impl FileflopApp {
 #[cfg(test)]
 mod tests {
     use super::pasted_name;
+
+    #[test]
+    fn file_paste_needs_an_open_folder() {
+        use super::{FileflopApp, Place};
+        use fileflop_shared::api::Me;
+        let mut app = FileflopApp::new(&egui::Context::default());
+        app.place = Place::Files("/".into());
+        assert!(!app.folder_takes_files());
+        app.user = Some(Me { maintainer: false, audit_log: false, id: "u1".into(), name: "alice".into(), display: "Alice".into(), admin: false, has_password: true, linked: false, directory: false });
+        assert!(app.folder_takes_files());
+        for place in [Place::Trash, Place::Search, Place::Pads, Place::Shared] {
+            app.place = place;
+            assert!(!app.folder_takes_files());
+        }
+    }
 
     #[test]
     fn pasted_files_get_plain_names() {

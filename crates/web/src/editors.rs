@@ -51,7 +51,8 @@ impl FileflopApp {
             if menu_row(ui, Icon::Pencil, &tf("Edit in {editor}", &[("editor", &editor.name)]), &pal, false) {
                 self.open_in_editor(e);
             }
-        } else if self.may_edit_text(e) && menu_row(ui, Icon::Pencil, t("Edit"), &pal, false) {
+        }
+        if self.can_try_text(e) && menu_row(ui, Icon::Pencil, t("Edit"), &pal, false) {
             self.open_text_editor(e);
         }
     }

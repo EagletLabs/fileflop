@@ -47,6 +47,18 @@
     "fr": "Ajouter un dossier…",
     "es": "Añadir una carpeta…"
   },
+  "Search folders": {
+    "nl": "Mappen zoeken",
+    "de": "Ordner suchen",
+    "fr": "Rechercher des dossiers",
+    "es": "Buscar carpetas"
+  },
+  "Upload files…": {
+    "nl": "Bestanden uploaden…",
+    "de": "Dateien hochladen…",
+    "fr": "Téléverser des fichiers…",
+    "es": "Subir archivos…"
+  },
   "Add files…": {
     "nl": "Bestanden toevoegen…",
     "de": "Dateien hinzufügen…",

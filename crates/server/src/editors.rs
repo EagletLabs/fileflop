@@ -1016,7 +1016,7 @@ fn too_big(p: &Place, room: Option<(u64, u64)>, freed: u64) -> http::Answer {
 
 // ───────────────────────── the page's own text editor ─────────────────────────
 //
-// Text and code files (`Kind::Text`, `Kind::Code`) are edited inside the page itself, not in a tab of their
+// Plain UTF-8 files, regardless of name, are edited inside the page itself, not in a tab of their
 // own: opened whole with their stamp, saved back the same way as above (beside the file, then renamed over
 // it, one save at a time), refused when the file changed since it was opened, unless the person said to
 // overwrite (then what was there goes to the trash first). Not under the "Edit in …" switch: that is for the
@@ -1052,22 +1052,11 @@ pub fn open_text(req: Request, app: &App, user: &User) {
 /// The text of a file found and checked in `p`, its stamp, and whether this person may save it.
 pub(crate) fn text_of(app: &App, user: &User, p: &Place, real: &Path) -> Result<fileflop_shared::api::TextToEdit, http::Answer> {
     let md = std::fs::metadata(real).map_err(|_| problem(404, "That isn't there any more."))?;
-    let name = model::shown_name(real);
-    if !md.is_file() || !is_text(&name) {
+    if !md.is_file() {
         return Err(problem(400, TEXT_ONLY));
     }
-    let (file, len) = crate::sealed::open_any(real).map_err(|e| problem(409, e.sentence()))?;
-    if len > fileflop_shared::api::TEXT_EDIT_MOST {
-        return Err(too_big_to_edit());
-    }
-    // (The stamp is taken first: a change made while reading makes the later save ask, never the other way.)
     let stamp = stamp_of(&md);
-    let mut bytes = Vec::new();
-    file.take(fileflop_shared::api::TEXT_EDIT_MOST + 1).read_to_end(&mut bytes).map_err(|e| problem(400, &format!("This file couldn't be read: {e}")))?;
-    if bytes.len() as u64 > fileflop_shared::api::TEXT_EDIT_MOST {
-        return Err(too_big_to_edit());
-    }
-    let text = String::from_utf8(bytes).map_err(|_| problem(400, "This file isn't plain text (UTF-8), so it can't be edited here."))?;
+    let text = read_editable(real)?;
     let rights = api::rights(app, user);
     let why = if !p.root.writable {
         api::LOOK_ONLY.to_string()
@@ -1077,6 +1066,28 @@ pub(crate) fn text_of(app: &App, user: &User, p: &Place, real: &Path) -> Result<
         String::new()
     };
     Ok(fileflop_shared::api::TextToEdit { text, stamp, may_save: why.is_empty(), why })
+}
+
+// Validate the full contents only when opening or saving, never during a folder listing.
+fn plain_text(text: &str) -> bool {
+    !text.bytes().any(|b| matches!(b, 0..=8 | 14..=31 | 127))
+}
+
+fn read_editable(real: &Path) -> Result<String, http::Answer> {
+    let (file, len) = crate::sealed::open_any(real).map_err(|e| problem(409, e.sentence()))?;
+    if len > fileflop_shared::api::TEXT_EDIT_MOST {
+        return Err(too_big_to_edit());
+    }
+    let mut bytes = Vec::new();
+    file.take(fileflop_shared::api::TEXT_EDIT_MOST + 1).read_to_end(&mut bytes).map_err(|e| problem(400, &format!("This file couldn't be read: {e}")))?;
+    if bytes.len() as u64 > fileflop_shared::api::TEXT_EDIT_MOST {
+        return Err(too_big_to_edit());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| problem(400, "This file isn't plain text (UTF-8), so it can't be edited here."))?;
+    if !plain_text(&text) {
+        return Err(problem(400, TEXT_ONLY));
+    }
+    Ok(text)
 }
 
 /// `POST /api/text/save` with a `TextSave`: the new text over the file, if it is still the one opened (or
@@ -1096,8 +1107,11 @@ pub(crate) fn put_text(app: &App, user: &User, s: fileflop_shared::api::TextSave
     if s.text.len() as u64 > fileflop_shared::api::TEXT_EDIT_MOST {
         return Err(too_big_to_edit());
     }
+    if !plain_text(&s.text) {
+        return Err(problem(400, TEXT_ONLY));
+    }
     let over = Over { root: &s.root, path: &s.path, stamp: &s.stamp, how: if s.overwrite { How::Overwrite } else { How::Save }, copy, page, by };
-    put_over(app, user, over, &mut s.text.as_bytes(), s.text.len() as u64, |name| if is_text(name) { Ok(()) } else { Err(problem(400, TEXT_ONLY)) })
+    put_over(app, user, over, &mut s.text.as_bytes(), s.text.len() as u64, |path| read_editable(path).map(drop))
 }
 
 /// Puts what a program made of the file at `path` (an agent's change inside a document, mcp_crafts.rs) in its
@@ -1120,8 +1134,8 @@ struct Over<'a> {
     by: &'a str,
 }
 
-/// `len` bytes of `from` over a file, if `may` (asked with its name) lets it.
-fn put_over(app: &App, user: &User, s: Over, from: &mut dyn Read, len: u64, may: impl Fn(&str) -> Result<(), http::Answer>) -> Result<fileflop_shared::api::TextSaved, http::Answer> {
+/// `len` bytes of `from` over a file, if `may` (asked with its path) lets it.
+fn put_over(app: &App, user: &User, s: Over, from: &mut dyn Read, len: u64, may: impl Fn(&Path) -> Result<(), http::Answer>) -> Result<fileflop_shared::api::TextSaved, http::Answer> {
     let Over { how, copy, page, by, .. } = s;
     need(api::rights(app, user).upload, api::NO_UPLOAD)?;
     let p = place(app, user, s.root)?;
@@ -1134,7 +1148,7 @@ fn put_over(app: &App, user: &User, s: Over, from: &mut dyn Read, len: u64, may:
     if !md.is_file() {
         return Err(problem(400, TEXT_ONLY));
     }
-    may(&name)?;
+    may(&target)?;
     let dir = target.parent().map(Path::to_path_buf).ok_or_else(|| problem(404, "The folder of this file isn't there any more."))?;
     check(how, Some(&md), s.stamp, &name)?;
     // Room: the new one in place of what the old file held; all of it where the old one is kept in the trash

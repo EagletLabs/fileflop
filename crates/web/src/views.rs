@@ -1159,7 +1159,7 @@ impl FileflopApp {
             if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
                 self.pad_new("", "");
             }
-            if may.upload && menu_row(ui, Icon::Upload, t("Add files…"), &pal, false) {
+            if may.upload && menu_row(ui, Icon::Upload, t("Upload files…"), &pal, false) {
                 self.actions.push(Action::AddFiles);
             }
             if may.upload && self.features().folder_uploads && menu_row(ui, Icon::Folder, t("Add a folder…"), &pal, false) {

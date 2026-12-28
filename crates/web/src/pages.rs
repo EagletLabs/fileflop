@@ -1411,19 +1411,36 @@ impl FileflopApp {
                     }
                     keep &= !cancel;
                 }
-                Dialog::Target { paths, copy, target } => {
+                Dialog::Target { paths, copy, target, picker } => {
                     title(ui, if *copy { t("Copy to…") } else { t("Move to…") });
                     body(ui, &tn(paths.len(), "Choose the folder for 1 item.", "Choose the folder for {n} items."));
-                    ui.add_space(2.0);
+                    let search = ui.add(egui::TextEdit::singleline(&mut picker.query).hint_text(t("Search folders")).desired_width(f32::INFINITY).font(font(14.0)).margin(Margin::symmetric(10, 8)));
+                    if fresh {
+                        search.request_focus();
+                    }
                     let folders = self.target_folders(paths, *copy);
+                    let root = self.root_name();
+                    picker.refresh(&folders, &root, target);
+                    let searching = !picker.query.trim().is_empty();
                     Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(6)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ScrollArea::vertical().max_height(260.0).auto_shrink([false, false]).show_rows(ui, 30.0, folders.len(), |ui, range| {
-                            for i in range {
+                        let height = (ctx.content_rect().height() - 250.0).clamp(62.0, 260.0);
+                        let mut scroll = ScrollArea::vertical().max_height(height).auto_shrink([false, false]);
+                        if search.changed() || fresh {
+                            scroll = scroll.vertical_scroll_offset(0.0);
+                        }
+                        if picker.rows.is_empty() {
+                            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                                ui.label(RichText::new(t("No matches")).font(font(13.5)).color(pal.subtle));
+                            });
+                            return;
+                        }
+                        scroll.show_rows(ui, 30.0, picker.rows.len(), |ui, range| {
+                            for index in range {
+                                let (i, depth, branch) = picker.rows[index];
                                 let f = &folders[i];
-                                let rel = model::rel(&self.home, f);
-                                let depth = if rel.is_empty() { 0 } else { rel.matches('/').count() + 1 };
-                                let label = if rel.is_empty() { self.root_name() } else { f.file_name().unwrap_or_default().to_string_lossy().to_string() };
+                                let full = if i == 0 { root.clone() } else { model::rel(&self.home, f) };
+                                let label = if searching || i == 0 { full.clone() } else { f.file_name().unwrap_or_default().to_string_lossy().to_string() };
                                 let (row, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
                                 let on = f == target;
                                 if on {
@@ -1431,17 +1448,41 @@ impl FileflopApp {
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(row, CornerRadius::same(7), pal.hover);
                                 }
-                                let x = row.min.x + 8.0 + depth as f32 * 16.0;
-                                icons::draw(ui.painter(), Rect::from_min_size(Pos2::new(x, row.center().y - 8.0), egui::vec2(16.0, 16.0)), if rel.is_empty() { Icon::Home } else { Icon::Folder }, if on { pal.accent } else { theme::kind_color(Kind::Folder) });
+                                let indent = (depth.saturating_sub(1) as f32 * 16.0).min(row.width() * 0.4);
+                                let x = row.min.x + if searching || i == 0 { 8.0 } else { 30.0 + indent };
+                                let arrow = branch && i != 0;
+                                if arrow {
+                                    let icon = if picker.expanded.contains(f) { Icon::Down } else { Icon::Right };
+                                    icons::draw(ui.painter(), Rect::from_center_size(Pos2::new(x - 15.0, row.center().y), egui::vec2(16.0, 16.0)), icon, pal.subtle);
+                                }
+                                icons::draw(ui.painter(), Rect::from_min_size(Pos2::new(x, row.center().y - 8.0), egui::vec2(16.0, 16.0)), if i == 0 { Icon::Home } else { Icon::Folder }, if on { pal.accent } else { theme::kind_color(Kind::Folder) });
                                 let g = elided(ui.painter(), &label, font(13.5), pal.text, row.max.x - x - 34.0);
                                 ui.painter().galley(Pos2::new(x + 24.0, row.center().y - g.size().y / 2.0), g, pal.text);
                                 if resp.clicked() {
-                                    *target = f.clone();
+                                    if arrow && resp.interact_pointer_pos().is_some_and(|p| p.x < x) {
+                                        picker.toggle(f);
+                                    } else {
+                                        *target = f.clone();
+                                        picker.selection_visible = true;
+                                        if searching {
+                                            picker.expanded.extend(f.ancestors().skip(1).map(|p| p.to_owned()));
+                                        }
+                                    }
                                 }
+                                resp.on_hover_text(full);
                             }
                         });
                     });
-                    let (ok, cancel) = buttons(ui, if *copy { t("Copy here") } else { t("Move here") }, false);
+                    // Never confirm a destination hidden by a search or a closed branch.
+                    let visible = picker.selection_visible;
+                    let mut ok = false;
+                    let mut cancel = false;
+                    ui.add_space(12.0);
+                    button_row(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ok = ui.add_enabled_ui(visible, |ui| primary_button(ui, if *copy { t("Copy here") } else { t("Move here") }, None, None)).inner.clicked();
+                        cancel = soft_button(ui, t("Cancel"), None, &pal, false).clicked();
+                    });
                     if ok {
                         self.do_target(paths.clone(), *copy, target.clone());
                         keep = false;

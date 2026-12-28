@@ -570,7 +570,7 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     std::fs::write(disk.join("Writing/data.json"), "{\"b\": 1, \"a\": 2}").unwrap();
     std::fs::write(disk.join("Writing/not-text.md"), [0xff, 0xfe, 0x00, 0x41]).unwrap();
     std::fs::write(disk.join("Writing/big.txt"), vec![b'a'; fileflop_shared::api::TEXT_EDIT_MOST as usize + 1]).unwrap();
-    std::fs::write(disk.join("Writing/photo.png"), b"not a picture").unwrap();
+    std::fs::write(disk.join("Writing/photo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
 
     let open = |who: &[(&str, &str)], place: &str, path: &str| ask(port, "GET", &format!("/api/text/open?root={place}&path={path}"), who, b"");
     let save = |who: &[(&str, &str)], s: &TextSave| ask(port, "POST", "/api/text/save", who, serde_json::to_string(s).unwrap().as_bytes());
@@ -585,7 +585,28 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     assert_eq!(open(&me, home, "/Writing/not-text.md").0, 400, "not UTF-8");
     let (status, _, body) = open(&me, home, "/Writing/big.txt");
     assert!(status == 413 && text(&body).contains("too big to edit"), "{status} {}", text(&body));
-    assert_eq!(open(&me, home, "/Writing/photo.png").0, 400, "only text kinds");
+    assert_eq!(open(&me, home, "/Writing/photo.png").0, 400, "binary image");
+    for name in ["config", ".env", "settings.unfamiliar", "words.png", "empty"] {
+        let path = format!("/Writing/{name}");
+        let target = disk.join("Writing").join(name);
+        let original = if name == "empty" { "" } else { "clé=世界\r\n" };
+        std::fs::write(&target, original).unwrap();
+        let (status, _, body) = open(&me, home, &path);
+        assert_eq!(status, 200, "{name}");
+        let opened: TextToEdit = serde_json::from_slice(&body).unwrap();
+        assert_eq!(opened.text, original);
+        let change = TextSave { root: home.into(), path, text: "value=42\n".into(), stamp: opened.stamp, overwrite: false };
+        assert_eq!(save(&with, &change).0, 200, "{name}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), change.text);
+    }
+    for bytes in [b"abc\0def", b"abc\x01def"] {
+        let target = disk.join("Writing/blob");
+        std::fs::write(&target, bytes).unwrap();
+        assert_eq!(open(&me, home, "/Writing/blob").0, 400);
+        let change = TextSave { root: home.into(), path: "/Writing/blob".into(), text: "replacement".into(), stamp: String::new(), overwrite: true };
+        assert_eq!(save(&with, &change).0, 400);
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    }
     assert_eq!(open(&me, home, "/Writing").0, 400, "not a folder");
     // (".." is dropped: this names "/outside.txt" in the home, never the file above it.)
     let (_, _, body) = open(&me, home, "/../../outside.txt");
@@ -639,7 +660,7 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     let (status, _, body) = save(&with, &gone);
     assert!(status == 409 && text(&body).contains("\"conflict\":\"gone\""), "{status} {}", text(&body));
     assert_eq!(save(&with, &TextSave { path: "/Writing/photo.png".into(), ..s.clone() }).0, 400);
-    assert_eq!(std::fs::read(disk.join("Writing/photo.png")).unwrap(), b"not a picture");
+    assert_eq!(std::fs::read(disk.join("Writing/photo.png")).unwrap(), b"\x89PNG\r\n\x1a\n");
     let huge = TextSave { text: "a".repeat(fileflop_shared::api::TEXT_EDIT_MOST as usize + 1), ..s.clone() };
     assert_eq!(save(&with, &huge).0, 413);
     assert_eq!(save(&riley, &s).0, 404, "not riley's place");

@@ -475,7 +475,7 @@ mod browser {
         heard.forget();
     }
 
-    /// Says whether a paste of files is the page's just now (an open pad): start.js then hands them over.
+    /// Says whether a paste of files is the page's just now (a folder or open pad): start.js then hands them over.
     pub fn takes_paste(on: bool) {
         if let Some(w) = window() {
             let _ = js_sys::Reflect::set(&w.into(), &JsValue::from_str("fileflopTakesPaste"), &JsValue::from_bool(on));
