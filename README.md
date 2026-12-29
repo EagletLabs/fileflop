@@ -2,7 +2,7 @@
 
 <img src="docs/images/icon.png" alt="" width="96" align="right">
 
-A short tour with pictures and tips: [eagletlabs.github.io/fileflop](https://eagletlabs.github.io/fileflop/).
+A short tour with pictures and tips: [fileflop.eaglet.nl](https://fileflop.eaglet.nl/).
 
 ![A folder of pictures shown as tiles, one selected, with its details](docs/images/files.png)
 
@@ -667,7 +667,7 @@ On Kubernetes, plain settings come from a ConfigMap and secrets from a Secret mo
 ```
 
 A Compose file with configuration and a Kubernetes example that builds on these manifests from a folder of your
-own are on [the site](https://eagletlabs.github.io/fileflop/#run). Examples to start from, in [deploy/](deploy/):
+own are on [the site](https://fileflop.eaglet.nl/#run). Examples to start from, in [deploy/](deploy/):
 
 - **One machine:** `docker compose -f deploy/docker-compose.yaml up -d`
 - **Kubernetes:** set your host in `deploy/kubernetes/ingress.yaml` and `deployment.yaml`, then

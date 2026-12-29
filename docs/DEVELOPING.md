@@ -336,7 +336,7 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 
 ## The page on GitHub Pages
 
-`docs/index.html` is the tour at eagletlabs.github.io/fileflop (GitHub Pages, from `main`, folder `/docs`), with its
+`docs/index.html` is the tour at fileflop.eaglet.nl (GitHub Pages, from `main`, folder `/docs`), with its
 pictures in `docs/images/`. The pictures are made with `fileflop --screenshot` from the made-up sample files, at
 `FILEFLOP_SHOT_SIZE=1440x820` (the top one 1440x560), and scaled to 1800 wide with `sips -Z 1800`. Take them again
 when a screen they show changes.
