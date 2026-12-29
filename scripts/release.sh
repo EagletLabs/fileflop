@@ -18,8 +18,8 @@
 #              the repository (GitHub makes a new package private).
 set -euo pipefail
 
-GH_REPO="${FILEFLOP_GH_REPO:-edicorAi/fileflop}"       # the source and the release
-IMAGE="${FILEFLOP_IMAGE:-ghcr.io/edicorai/fileflop}"   # docker pull ghcr.io/edicorai/fileflop
+GH_REPO="${FILEFLOP_GH_REPO:-EagletLabs/fileflop}"       # the source and the release
+IMAGE="${FILEFLOP_IMAGE:-ghcr.io/eagletlabs/fileflop}"   # docker pull ghcr.io/eagletlabs/fileflop
 PLATFORMS="linux/amd64,linux/arm64"
 BUILDER=fileflop                                       # a buildx builder of its own, so it can build both
 

@@ -8,7 +8,7 @@ edition = "2021"
 description = "Fileflop - your files, tidy and close at hand"
 readme = "README.md"
 license = "Apache-2.0"
-repository = "https://github.com/edicorAi/fileflop"
+repository = "https://github.com/EagletLabs/fileflop"
 
 [workspace.dependencies]
 fileflop-shared = { path = "crates/shared" }

@@ -40,5 +40,5 @@ labels:
     includeSelectors: true
 
 images:
-  - name: ghcr.io/edicorai/fileflop
+  - name: ghcr.io/eagletlabs/fileflop
     newTag: "0.16.0"
