@@ -4646,11 +4646,20 @@ fn searching_inside_files(port: u16, root: &std::path::Path, home: &str, session
     for op in [r#"{"SetSearch":{"on":false}}"#, r#""RebuildSearch""#, r#"{"Encryption":"Check"}"#, r#"{"Encryption":{"Decrypt":{"place":"own"}}}"#] {
         assert_eq!(ask(port, "POST", "/api/admin", &riley, op.as_bytes()).0, 403, "{op}");
     }
-    let (status, _, body) = ask(port, "GET", "/api/search/state", &[("Cookie", session)], b"");
-    assert_eq!(status, 200);
-    let info: SearchInfo = serde_json::from_slice(&body).unwrap();
-    assert!(info.on && info.files >= 1 && info.disk_bytes > 0, "{info:?}");
-    assert!(!String::from_utf8_lossy(&body).contains("heliotrope"), "no text of files on the page");
+    // Search results are available in memory before the background checkpoint reaches disk.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (status, _, body) = ask(port, "GET", "/api/search/state", &[("Cookie", session)], b"");
+        assert_eq!(status, 200);
+        let info: SearchInfo = serde_json::from_slice(&body).unwrap();
+        assert!(info.on && info.files >= 1, "{info:?}");
+        assert!(!String::from_utf8_lossy(&body).contains("heliotrope"), "no text of files on the page");
+        if info.disk_bytes > 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "index was not saved: {info:?}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert_eq!(ask(port, "POST", "/api/admin", &admin, br#""RebuildSearch""#).0, 200);
     assert!(found(&[("Cookie", session)], home, "heliotrope", "/sun.txt"), "built again");
     // Off: nothing found, the index removed; and on again.
