@@ -41,4 +41,4 @@ labels:
 
 images:
   - name: ghcr.io/edicorai/fileflop
-    newTag: "0.15.0"
+    newTag: "0.16.0"
