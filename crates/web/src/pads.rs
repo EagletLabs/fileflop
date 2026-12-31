@@ -488,9 +488,9 @@ impl FileflopApp {
 
     /// A copy of the open pad as a file in the folder that was shown last.
     pub fn do_pad_to_file(&mut self, name: &str) -> Result<(), String> {
-        crate::app::valid_name(name)?;
+        let name = crate::app::finished_name(name, ".md")?;
         let Some(pad) = self.pads.open.as_ref().map(|p| p.id().to_string()) else { return Ok(()) };
-        let body = PadFile { pad, root: self.root_id(), path: self.rel_dir(), name: name.trim().to_string() };
+        let body = PadFile { pad, root: self.root_id(), path: self.rel_dir(), name };
         self.post("/api/pad/to-file", &body, |app, r: Result<OpResult, String>| match r {
             Ok(done) => {
                 app.toast(done.text);
@@ -1889,7 +1889,7 @@ impl FileflopApp {
         }
         if to_file {
             let name: String = title.chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
-            self.dialog = Some(Dialog::PadToFile { name: format!("{name}.md") });
+            self.dialog = Some(Dialog::PadToFile { name: crate::app::new_file_name(&format!("{name}.md"), ".md") });
         }
         if share {
             self.pad_ask_share();

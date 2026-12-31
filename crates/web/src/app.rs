@@ -127,8 +127,8 @@ pub enum Dialog {
     NewFolder { name: String },
     /// A new folder in the folder shown, with the selected files and folders moved into it.
     NewFolderWith { name: String, paths: Vec<PathBuf> },
-    /// An empty text file in the folder shown ("notes.txt", "notes.md").
-    NewFile { name: String },
+    /// An empty file in the folder shown; `ending` is the kind asked for (".md", ".excalidraw").
+    NewFile { name: String, ending: &'static str },
     PadToFile { name: String },
     PadRemove { pad: String, title: String },
     Rename { path: PathBuf, name: String },
@@ -3420,15 +3420,14 @@ impl FileflopApp {
         Ok(())
     }
 
-    /// An empty text file in the folder shown. Without an ending it is a ".txt".
-    pub fn do_new_file(&mut self, name: &str) -> Result<(), String> {
-        valid_name(name)?;
+    /// An empty file in the folder shown, of the kind that was asked for (`ending`) unless the name says
+    /// another.
+    pub fn do_new_file(&mut self, name: &str, ending: &str) -> Result<(), String> {
+        let name = finished_name(name, ending)?;
         self.check_writable()?;
         if self.shown_collection().is_some() {
             self.go(Place::Files(self.home.clone()));
         }
-        let name = name.trim();
-        let name = if std::path::Path::new(name).extension().is_some() { name.to_string() } else { format!("{name}.txt") };
         if self.items.iter().any(|e| e.name == name) {
             return Err(tf("\"{name}\" already exists here.", &[("name", &name)]));
         }
@@ -3777,6 +3776,34 @@ impl FileflopApp {
             self.detail = None;
         }
     }
+}
+
+/// [`new_file_name`], or why there's none: nothing but the ending (or dots) is no name.
+pub fn finished_name(typed: &str, ending: &str) -> Result<String, String> {
+    valid_name(typed)?;
+    let name = new_file_name(typed, ending);
+    if typed.trim() == ending || name.eq_ignore_ascii_case(ending) {
+        return Err(t("Give it a name first.").into());
+    }
+    Ok(name)
+}
+
+/// The name a new file gets: what was typed, with `ending` when it has none. (What follows a dot counts as an
+/// ending only if it looks like one, so "notes 31.12" still gets it.) A Markdown file or drawing whose ending
+/// was typed as well as kept in the box gets it once.
+pub fn new_file_name(typed: &str, ending: &str) -> String {
+    let name = typed.trim();
+    let has_one = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| !e.contains(char::is_whitespace) && e.chars().any(char::is_alphabetic));
+    let mut name = if has_one { name.to_string() } else { format!("{}{ending}", name.trim_end_matches('.')) };
+    // (A text file's whole name is selected, so two ".txt" there were typed.)
+    let twice = ending.repeat(2);
+    while ending != ".txt" && name.len() >= twice.len() && name.as_bytes()[name.len() - twice.len()..].eq_ignore_ascii_case(twice.as_bytes()) {
+        name.truncate(name.len() - ending.len());
+    }
+    name
 }
 
 /// Names can't be empty, hold a slash or be "." / ".." (the server checks again).

@@ -1,7 +1,7 @@
 //! The other screens: sharing links, the trash, settings, looking at one file, and the dialogs.
 
 use crate::theme::display;
-use crate::app::{Action, Dialog, FileflopApp, PasswordPick, ViewContent, TOAST_SECONDS};
+use crate::app::{new_file_name, Action, Dialog, FileflopApp, PasswordPick, ViewContent, TOAST_SECONDS};
 use crate::find::{Find, KeyDid};
 use crate::icons::{self, Icon};
 use crate::lang::{t, tf, tn, tnf};
@@ -1089,6 +1089,7 @@ impl FileflopApp {
                 } else if fresh {
                     r.request_focus();
                 }
+                r
             };
             // Cancel on the left of the main button; returns (main pressed, cancel pressed).
             let buttons = |ui: &mut Ui, main: &str, danger: bool| -> (bool, bool) {
@@ -1181,15 +1182,21 @@ impl FileflopApp {
                     }
                     keep &= !cancel;
                 }
-                Dialog::NewFile { name } => {
+                Dialog::NewFile { name, ending } => {
                     title(ui, t("New file"));
-                    let about = if fileflop_shared::api::is_drawing(name) { t("An empty drawing in this folder. Open it to draw in it.") } else { t("An empty text file in this folder. Open it to write in it.") };
+                    let made = new_file_name(name, ending);
+                    let about = if fileflop_shared::api::is_drawing(&made) { t("An empty drawing in this folder. Open it to draw in it.") } else { t("An empty text file in this folder. Open it to write in it.") };
                     body(ui, about);
-                    name_box(ui, name);
+                    let r = name_box(ui, name);
+                    // Typing replaces the name and leaves the ending, except of a text file: ".txt" is added anyway,
+                    // and this is where a "config.json" is made.
+                    if first && *ending != ".txt" {
+                        select_name(&r, name.strip_suffix(*ending).unwrap_or(name));
+                    }
                     show_error(ui);
                     let (ok, cancel) = buttons(ui, t("Make file"), false);
                     if ok || enter {
-                        keep = problem(ui, self.do_new_file(name));
+                        keep = problem(ui, self.do_new_file(name, ending));
                     }
                     keep &= !cancel;
                 }
@@ -1198,7 +1205,10 @@ impl FileflopApp {
                     let dir = self.current_dir();
                     let folder = if dir == self.home { self.root_name() } else { dir.file_name().unwrap_or_default().to_string_lossy().to_string() };
                     body(ui, &tf("The pad's text goes into \"{folder}\" as a file. The pad stays as it is. A name that is taken isn't overwritten.", &[("folder", &folder)]));
-                    name_box(ui, name);
+                    let r = name_box(ui, name);
+                    if first {
+                        select_name(&r, name.strip_suffix(".md").unwrap_or(name));
+                    }
                     show_error(ui);
                     let (ok, cancel) = buttons(ui, t("Save a copy"), false);
                     if ok || enter {
@@ -2009,31 +2019,113 @@ pub fn theme_chooser(ui: &mut egui::Ui, current: &str, auto_label: &str, pal: &t
 mod tests {
     use super::*;
 
+    /// The name in the box of `dialog` once it has opened and had these events, one frame each.
+    fn typed(dialog: Dialog, events: Vec<egui::Event>) -> String {
+        let ctx = egui::Context::default();
+        let mut app = FileflopApp::new(&ctx);
+        app.dialog = Some(dialog);
+        for event in [None, None].into_iter().chain(events.into_iter().map(Some)) {
+            let input = egui::RawInput { events: event.into_iter().collect(), ..Default::default() };
+            ctx.run_ui(input, |_| app.dialogs(&ctx)).textures_delta.clear();
+        }
+        match app.dialog.unwrap() {
+            Dialog::NewFolder { name } | Dialog::NewFolderWith { name, .. } | Dialog::NewFile { name, .. }
+            | Dialog::PadToFile { name } | Dialog::ZipName { name, .. } | Dialog::RemoteNewFolder { name } => name,
+            _ => unreachable!(),
+        }
+    }
+
+    fn text(s: &str) -> egui::Event {
+        egui::Event::Text(s.into())
+    }
+
+    fn press(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
     #[test]
     fn typing_replaces_the_suggested_name_only_once() {
-        for dialog in [
-            Dialog::NewFolder { name: "Dossier été".into() },
-            Dialog::NewFolderWith { name: "New folder".into(), paths: vec!["a".into()] },
-            Dialog::NewFile { name: "New file.md".into() },
-            Dialog::PadToFile { name: "Notes.md".into() },
-            Dialog::ZipName { name: "Archive.zip".into(), paths: vec!["a".into()] },
-            Dialog::RemoteNewFolder { name: "New folder".into() },
+        for (dialog, expected) in [
+            (Dialog::NewFolder { name: "Dossier été".into() }, "ab"),
+            (Dialog::NewFolderWith { name: "New folder".into(), paths: vec!["a".into()] }, "ab"),
+            // (a new file keeps its ending)
+            (Dialog::NewFile { name: "Nouveau été.md".into(), ending: ".md" }, "ab.md"),
+            (Dialog::PadToFile { name: "Notes.md".into() }, "ab.md"),
+            // (a text file's whole name is replaced)
+            (Dialog::NewFile { name: "New file.txt".into(), ending: ".txt" }, "ab"),
+            (Dialog::ZipName { name: "Archive.zip".into(), paths: vec!["a".into()] }, "ab"),
+            (Dialog::RemoteNewFolder { name: "New folder".into() }, "ab"),
         ] {
-            let ctx = egui::Context::default();
-            let mut app = FileflopApp::new(&ctx);
-            app.dialog = Some(dialog);
-            for text in ["", "", "a", "b"] {
-                let mut input = egui::RawInput::default();
-                if !text.is_empty() {
-                    input.events.push(egui::Event::Text(text.into()));
-                }
-                ctx.run_ui(input, |_| app.dialogs(&ctx)).textures_delta.clear();
-            }
-            match app.dialog.unwrap() {
-                Dialog::NewFolder { name } | Dialog::NewFolderWith { name, .. } | Dialog::NewFile { name }
-                | Dialog::PadToFile { name } | Dialog::ZipName { name, .. } | Dialog::RemoteNewFolder { name } => assert_eq!(name, "ab"),
-                _ => unreachable!(),
+            assert_eq!(typed(dialog, vec![text("a"), text("b")]), expected);
+        }
+    }
+
+    #[test]
+    fn a_new_file_keeps_the_kind_that_was_asked_for() {
+        let made = |suggested: &str, ending: &'static str, events| {
+            crate::app::new_file_name(&typed(Dialog::NewFile { name: suggested.into(), ending }, events), ending)
+        };
+        assert_eq!(made("New drawing.excalidraw", ".excalidraw", vec![text("plan")]), "plan.excalidraw");
+        assert_eq!(made("New file.md", ".md", vec![text("plan")]), "plan.md");
+        assert_eq!(made("New file.txt", ".txt", vec![text("plan")]), "plan.txt");
+        // the ending removed by hand, or everything
+        let delete = || press(egui::Key::Delete);
+        let without = std::iter::once(text("plan")).chain((0..11).map(|_| delete())).collect();
+        assert_eq!(made("New drawing.excalidraw", ".excalidraw", without), "plan.excalidraw");
+        assert_eq!(crate::app::new_file_name("plan.", ".md"), "plan.md");
+        assert_eq!(crate::app::new_file_name("notes 31.12", ".excalidraw"), "notes 31.12.excalidraw");
+        // another ending, typed on purpose
+        let other = std::iter::once(text("plan")).chain((0..3).map(|_| delete())).chain([text(".csv")]).collect();
+        assert_eq!(made("New file.md", ".md", other), "plan.csv");
+        // a folder has no ending: the whole name is replaced
+        assert_eq!(typed(Dialog::NewFolder { name: "New.folder".into() }, vec![text("plan")]), "plan");
+    }
+
+    /// What a box makes of a typed name: the name in it, finished as confirming does.
+    fn confirmed(dialog: Dialog, events: Vec<egui::Event>) -> Option<String> {
+        let ending = match &dialog {
+            Dialog::NewFile { ending, .. } => *ending,
+            _ => ".md",
+        };
+        crate::app::finished_name(&typed(dialog, events), ending).ok()
+    }
+
+    #[test]
+    fn an_ending_typed_in_full_is_not_doubled() {
+        let new = |ending: &'static str| Dialog::NewFile { name: format!("New{ending}"), ending };
+        let pad = || Dialog::PadToFile { name: "My pad.md".into() };
+        let made = |dialog, typed: &str| confirmed(dialog, vec![text(typed)]);
+        for (dialog, typed, expected) in [
+            (new(".txt"), "config.json", "config.json"),
+            (new(".txt"), "readme.md", "readme.md"),
+            (new(".txt"), "plan", "plan.txt"),
+            (new(".md"), "plan.md", "plan.md"),
+            (new(".md"), "plan.MD", "plan.MD"),
+            (new(".excalidraw"), "plan.excalidraw", "plan.excalidraw"),
+            (new(".excalidraw"), "plan.EXCALIDRAW", "plan.EXCALIDRAW"),
+            (pad(), "abc", "abc.md"),
+            (pad(), "abc.md", "abc.md"),
+            // (the ".md" stays in the box, as for a new Markdown file)
+            (pad(), "abc.txt", "abc.txt.md"),
+            (new(".md"), "plan.txt", "plan.txt.md"),
+        ] {
+            assert_eq!(made(dialog, typed).as_deref(), Some(expected), "{typed}");
+        }
+        // another ending is kept once the box's own is gone
+        let cleared = |then: &str| {
+            let delete = |key| std::iter::repeat_with(move || press(key)).take(12);
+            delete(egui::Key::Delete).chain(delete(egui::Key::Backspace)).chain([text(then)]).collect()
+        };
+        assert_eq!(confirmed(pad(), cleared("abc.txt")).as_deref(), Some("abc.txt"));
+        assert_eq!(confirmed(pad(), cleared("abc")).as_deref(), Some("abc.md"));
+        assert_eq!(confirmed(pad(), cleared("...")), None);
+        // only dots, or only the ending, is no name
+        for ending in [".txt", ".md", ".excalidraw"] {
+            for typed in ["...", ending] {
+                assert_eq!(crate::app::finished_name(typed, ending).ok(), None, "{typed} {ending}");
             }
         }
+        assert_eq!(crate::app::finished_name(".env", ".txt").unwrap(), ".env.txt");
+        assert_eq!(crate::app::finished_name(".txt", ".md").unwrap(), ".txt.md");
     }
 }
