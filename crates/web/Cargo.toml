@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 chrono.workspace = true
 fileflop-shared.workspace = true
+fileflop-draw.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 pulldown-cmark.workspace = true
@@ -32,7 +33,7 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "Window", "Document", "Location", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlInputElement",
     "HtmlAnchorElement", "File", "FileList", "Blob", "Request", "RequestInit", "RequestCredentials", "Response",
-    "Headers", "Url", "Event", "EventTarget", "EventSource", "MessageEvent",
+    "Headers", "Url", "Navigator", "BlobPropertyBag", "Event", "EventTarget", "EventSource", "MessageEvent",
 ] }
 
 # Outside the browser the page is only drawn for pictures (`fileflop --screenshot`): in a window that never

@@ -535,6 +535,58 @@ mod browser {
         }
     }
 
+    /// Leaving or reloading the page asks first while a drawing has changes that aren't saved (start.js listens).
+    pub fn unsaved_asks(on: bool) {
+        if let Some(w) = window() {
+            let _ = js_sys::Reflect::set(&w.into(), &JsValue::from_str("fileflopUnsaved"), &JsValue::from_bool(on));
+        }
+    }
+
+    /// Reads a file of the computer, then gives its bytes. (Nothing when it can't be read.)
+    pub fn read_picture(file: web_sys::File, done: impl FnOnce(Vec<u8>) + 'static) {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(bytes) = read_file(&file).await {
+                done(bytes);
+            }
+        });
+    }
+
+    /// Asks the person for a picture and gives its kind and bytes. (Never called when they cancel.)
+    pub fn pick_picture(chosen: impl FnOnce(String, Vec<u8>) + 'static) {
+        pick_files(move |files| {
+            let Some(file) = files.into_iter().find(|f| f.type_().starts_with("image/")) else { return };
+            let mime = file.type_();
+            read_picture(file, move |bytes| chosen(mime, bytes));
+        });
+    }
+
+    /// The clipboard's text, when the browser lets the page read it.
+    pub fn read_clipboard(done: impl FnOnce(Option<String>) + 'static) {
+        let read = window().map(|w| w.navigator()).and_then(|n| js_sys::Reflect::get(&n, &JsValue::from_str("clipboard")).ok()).and_then(|c| {
+            let f: js_sys::Function = js_sys::Reflect::get(&c, &JsValue::from_str("readText")).ok()?.dyn_into().ok()?;
+            f.call0(&c).ok()?.dyn_into::<js_sys::Promise>().ok()
+        });
+        let Some(promise) = read else { return done(None) };
+        wasm_bindgen_futures::spawn_local(async move {
+            done(JsFuture::from(promise).await.ok().and_then(|v| v.as_string()));
+        });
+    }
+
+    /// Lets the browser save bytes the page has made as a file of this name; nothing goes to the server.
+    pub fn download_bytes(name: &str, mime: &str, bytes: &[u8]) {
+        let Some(doc) = window().and_then(|w| w.document()) else { return };
+        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+        let options = web_sys::BlobPropertyBag::new();
+        options.set_type(mime);
+        let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options) else { return };
+        let Ok(address) = web_sys::Url::create_object_url_with_blob(&blob) else { return };
+        if let Ok(a) = doc.create_element("a").and_then(|a| a.dyn_into::<web_sys::HtmlAnchorElement>().map_err(Into::into)) {
+            a.set_href(&address);
+            a.set_download(name);
+            a.click();
+        }
+    }
+
     /// What a file chosen on the computer holds.
     pub async fn read_file(file: &web_sys::File) -> Result<Vec<u8>, String> {
         let buffer = JsFuture::from(file.array_buffer()).await.map_err(|_| crate::lang::t("That file can't be read.").to_string())?;
@@ -714,6 +766,10 @@ mod local {
     pub fn stream_download(_address: &str) {}
     pub fn tab_icon(_mark: &str, _png: bool) {}
     pub fn download_text(_name: &str, _text: &str) {}
+    pub fn unsaved_asks(_on: bool) {}
+    pub fn pick_picture(_chosen: impl FnOnce(String, Vec<u8>) + 'static) {}
+    pub fn read_clipboard(_done: impl FnOnce(Option<String>) + 'static) {}
+    pub fn download_bytes(_name: &str, _mime: &str, _bytes: &[u8]) {}
     pub fn open_tab(_address: &str) {}
     pub fn copy_soon() -> bool {
         false

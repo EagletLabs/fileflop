@@ -1183,7 +1183,8 @@ impl FileflopApp {
                 }
                 Dialog::NewFile { name } => {
                     title(ui, t("New file"));
-                    body(ui, t("An empty text file in this folder. Open it to write in it."));
+                    let about = if fileflop_shared::api::is_drawing(name) { t("An empty drawing in this folder. Open it to draw in it.") } else { t("An empty text file in this folder. Open it to write in it.") };
+                    body(ui, about);
                     name_box(ui, name);
                     show_error(ui);
                     let (ok, cancel) = buttons(ui, t("Make file"), false);

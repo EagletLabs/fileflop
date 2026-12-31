@@ -51,6 +51,9 @@ impl FileflopApp {
         if let Some(ed) = self.text_editor.as_ref().filter(|ed| ed.failed.is_none()) {
             return OpenSaid { root: ed.root.clone(), path: ed.path.clone(), editing: ed.may_save };
         }
+        if let Some(ed) = self.draw_editor.as_ref().filter(|ed| ed.failed.is_none()) {
+            return OpenSaid { root: ed.root.clone(), path: ed.path.clone(), editing: ed.may_save };
+        }
         match &self.viewer {
             Some(v) if !v.entry.is_dir && !matches!(self.place, Place::Trash | Place::Remote) => {
                 let (root, path) = self.read_at(&v.entry.path);

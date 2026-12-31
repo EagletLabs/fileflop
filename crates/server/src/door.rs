@@ -179,7 +179,9 @@ fn with_body(mut req: Request, app: &Arc<App>) {
     if STREAMED.contains(&path.as_str()) || LONG_WORK.contains(&path.as_str()) {
         return crate::http::handle(req, app);
     }
-    match read_within(&mut req, crate::http::MOST_JSON + 1, BODY_TIME) {
+    // (Saving a drawing carries its pictures: a bigger body, read only for someone who is signed in.)
+    let most = if path == "/api/text/save" && crate::http::signed_in(app, &req).is_some() { crate::editors::MOST_SAVE_REQUEST } else { crate::http::MOST_JSON };
+    match read_within(&mut req, most + 1, BODY_TIME) {
         Err(a) => crate::http::respond(req, a),
         Ok(body) => {
             BODY.set(Some(body));
