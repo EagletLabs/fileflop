@@ -93,7 +93,9 @@ pub fn pixmap(
     let cx = Context { dark: s.dark, canvas, files, images: &images };
     let bounds = raster::drawn_bounds(elements, &cx).expand(s.padding);
     let bg = s.background.then(|| color::resolve(canvas, s.dark));
-    raster::render_scene(elements, bounds, s.scale, bg, &cx)
+    // a large drawing gets a smaller picture instead of none
+    let most = (crate::limits::PICTURE as f64 / (bounds.width() * bounds.height())).sqrt() * 0.999;
+    raster::render_scene(elements, bounds, s.scale.min(most), bg, &cx)
         .ok_or_else(|| plain("app.too_large", "The image would be too large. Try a smaller scale.").into())
 }
 
@@ -270,7 +272,8 @@ pub fn svg(
                     let _ = writeln!(out, "<path d=\"{}\" {attrs}/>", path_data(ops));
                 }
                 Item::Image { file, w, h, scale, crop, radius } => {
-                    let Some(f) = files.get(file) else { continue };
+                    // (an address of a file or the web stays out: a picture holds only what's in the drawing)
+                    let Some(f) = files.get(file).filter(|f| f.data_url.starts_with("data:")) else { continue };
                     let (sx, sy) = (scale[0].signum(), scale[1].signum());
                     let view = match crop {
                         Some(c) => (c.x, c.y, c.width, c.height, c.natural_width, c.natural_height),

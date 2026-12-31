@@ -628,6 +628,17 @@ fn hachure_lines(polys: &[Vec<Pt>], angle: f64, o: &Options) -> Vec<[Pt; 2]> {
     };
     let polys: Vec<Vec<Pt>> =
         polys.iter().map(|p| p.iter().map(|q| turn(*q, angle)).collect()).collect();
+    // bounded whatever the shape: lines further apart, so neither their number nor the walk down grows without end
+    let (top, bottom) = polys.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    let extent = bottom - top;
+    if extent / gap > crate::limits::HATCH_LINES {
+        step = extent / crate::limits::HATCH_LINES;
+    } else if extent / step > 5.0 * crate::limits::HATCH_LINES {
+        step = gap;
+    }
+    if !step.is_finite() {
+        return vec![];
+    }
     let mut lines = straight_hachure(&polys, gap, step);
     for l in &mut lines {
         *l = l.map(|p| turn(p, -angle));

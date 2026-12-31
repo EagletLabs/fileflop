@@ -23,6 +23,8 @@ pub enum Ask {
     Overwrite,
     /// Reading the file again, losing the changes.
     Reload,
+    /// The save was refused: someone else's came first.
+    Conflict,
 }
 
 thread_local! {
@@ -137,6 +139,8 @@ impl FileflopApp {
         if ed.file.is_none() {
             return;
         }
+        // (Why it can't be opened is said in the person's language.)
+        Drawing::set_language(fileflop_shared::words::lang());
         let ready = fileflop_draw::missing_fonts().is_empty();
         if !ready && FONTS_COMING.get() > 0 {
             return;
@@ -194,7 +198,10 @@ impl FileflopApp {
                         ed.ask = None;
                     }
                     match serde_json::from_str::<SaveConflict>(&e) {
-                        Ok(c) => ed.conflict = Some(c),
+                        Ok(c) => {
+                            ed.conflict = Some(c);
+                            ed.ask = Some(Ask::Conflict);
+                        }
                         Err(_) => ed.problem = Some(e),
                     }
                 }
@@ -262,6 +269,7 @@ impl FileflopApp {
                 state,
                 state_bad: bad,
                 others: others.unwrap_or_default(),
+                blocked: ed.ask.is_some(),
                 may_save: ed.may_save,
                 saving: ed.saving,
                 save: t("Save").to_string(),
@@ -292,33 +300,21 @@ impl FileflopApp {
                     ui.add(egui::Label::new(RichText::new(why).font(font(13.5)).color(pal.subtle)).wrap());
                 }
             });
-        } else if ed.conflict.is_some() && ed.ask.is_none() {
-            // Someone else's save came first: what to do is chosen here.
-            egui::Area::new(egui::Id::unique("draw-conflict")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -64.0)).show(&ctx, |ui| {
-                egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(12)).show(ui, |ui| {
-                    ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 380.0));
-                    let text = ed.conflict.as_ref().map(|c| c.text.clone()).unwrap_or_default();
-                    ui.add(egui::Label::new(RichText::new(text).font(font(13.5)).color(pal.text)).wrap());
-                    ui.horizontal(|ui| {
-                        if soft_button(ui, t("Overwrite"), None, &pal, true).clicked() {
-                            ed.ask = Some(Ask::Overwrite);
-                        }
-                        if soft_button(ui, t("Reload"), None, &pal, false).clicked() {
-                            ed.ask = Some(Ask::Reload);
-                        }
-                    });
-                });
-            });
         }
 
         let mut answer: Option<&str> = None;
         if let Some(ask) = ed.ask {
-            answer = drawing_question(&ctx, ask, &ed.entry.name, ed.may_save, &pal);
+            let refused = ed.conflict.as_ref().map_or("", |c| c.text.as_str());
+            answer = drawing_question(&ctx, ask, &ed.entry.name, refused, ed.may_save, &pal);
         }
         if let Some(a) = answer {
             // (Saving before closing keeps the question until the save is done.)
             if a != "save" {
-                ed.ask = None;
+                ed.ask = match a {
+                    "ask-overwrite" => Some(Ask::Overwrite),
+                    "ask-reload" => Some(Ask::Reload),
+                    _ => None,
+                };
             }
         }
         self.draw_editor = Some(ed);
@@ -367,9 +363,10 @@ impl FileflopApp {
 }
 
 /// The question in the middle of the window, and what was answered.
-fn drawing_question(ctx: &egui::Context, ask: Ask, name: &str, may_save: bool, pal: &theme::Pal) -> Option<&'static str> {
+fn drawing_question(ctx: &egui::Context, ask: Ask, name: &str, refused: &str, may_save: bool, pal: &theme::Pal) -> Option<&'static str> {
     let frame = egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(22));
     let (title, body) = match ask {
+        Ask::Conflict => (t("Not saved").to_string(), refused.to_string()),
         Ask::Close => (t("Close without saving?").to_string(), tf("Your changes to \"{name}\" aren't saved yet.", &[("name", &name)])),
         Ask::Overwrite => (tf("Overwrite \"{name}\"?", &[("name", &name)]), t("Someone changed it since you opened it. Your drawing takes its place; what is there now goes to the trash.").to_string()),
         Ask::Reload => (tf("Reload \"{name}\"?", &[("name", &name)]), t("The file is opened again as it is now. Your changes that aren't saved are lost.").to_string()),
@@ -395,6 +392,14 @@ fn drawing_question(ctx: &egui::Context, ask: Ask, name: &str, may_save: bool, p
                 Ask::Overwrite => {
                     if soft_button(ui, t("Overwrite"), None, pal, true).clicked() {
                         answer = Some("overwrite");
+                    }
+                }
+                Ask::Conflict => {
+                    if soft_button(ui, t("Overwrite"), None, pal, true).clicked() {
+                        answer = Some("ask-overwrite");
+                    }
+                    if soft_button(ui, t("Reload"), None, pal, false).clicked() {
+                        answer = Some("ask-reload");
                     }
                 }
                 Ask::Reload => {

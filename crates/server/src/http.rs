@@ -313,7 +313,7 @@ pub fn cookie(req: &Request, name: &str) -> Option<String> {
     req.headers().iter().filter(|h| h.field.equiv("Cookie")).flat_map(|h| h.value.as_str().split(';')).filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
 }
 
-fn has_header(req: &Request, name: &'static str) -> bool {
+pub(crate) fn has_header(req: &Request, name: &'static str) -> bool {
     req.headers().iter().any(|h| h.field.equiv(name))
 }
 

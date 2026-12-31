@@ -1,4 +1,6 @@
-Fonts bundled in assets/fonts, converted from WOFF2 to TTF without other changes.
+Fonts bundled in assets/fonts. All but Lilita One were converted from WOFF2 to TTF without other changes.
+Lilita One is the file as published in https://github.com/google/fonts (ofl/lilitaone/LilitaOne-Regular.ttf),
+unchanged, as its name is reserved for an unchanged file.
 
 
 ==== Excalifont ====

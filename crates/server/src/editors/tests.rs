@@ -702,8 +702,13 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     let saved: TextSaved = serde_json::from_slice(&body).unwrap();
     let too_big = TextSave { text: "a".repeat(fileflop_shared::api::DRAWING_EDIT_MOST as usize + 1), stamp: saved.stamp.clone(), ..change.clone() };
     assert_eq!(save(&with, &too_big).0, 413);
-    assert_eq!(save(&me, &change).0, 403, "a change needs the header");
-    assert_eq!(save(&riley, &change).0, 404, "not riley's place");
+    let small = TextSave { text: "{}".into(), ..change.clone() };
+    assert_eq!(save(&me, &small).0, 403, "a change needs the header");
+    // Without it, or signed in as nobody, a big body is not taken at all.
+    let bigger = TextSave { text: "a".repeat(9_000_000), ..change.clone() };
+    assert_eq!(save(&me, &bigger).0, 413);
+    assert_eq!(save(&[(CHANGE_HEADER, "x")], &bigger).0, 413);
+    assert_eq!(save(&riley, &small).0, 404, "not riley's place");
     assert_eq!(std::fs::read_to_string(&drawing).unwrap(), big);
 
     // A drawing in a folder riley may only view: opened to look at, never saved or made.

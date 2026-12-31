@@ -27,7 +27,7 @@ pub const FONTS: [(i64, &str); 7] = [
 
 /// The font files of `assets/fonts`. In a browser they aren't part of the program: the page serves them beside
 /// itself and hands them over with `give` before the first drawing is opened.
-pub const FILES: [&str; 20] = [
+pub const FILES: [&str; 19] = [
     "ComicShanns-0.ttf",
     "ComicShanns-1.ttf",
     "ComicShanns-2.ttf",
@@ -39,8 +39,7 @@ pub const FILES: [&str; 20] = [
     "Excalifont-4.ttf",
     "Excalifont-5.ttf",
     "Excalifont-6.ttf",
-    "Lilita-0.ttf",
-    "Lilita-1.ttf",
+    "LilitaOne-Regular.ttf",
     "NotoEmoji.ttf",
     "Nunito-0.ttf",
     "Nunito-1.ttf",
@@ -60,7 +59,7 @@ fn file(name: &str) -> &'static [u8] {
             }
         };
     }
-    built_in!("ComicShanns-0.ttf" "ComicShanns-1.ttf" "ComicShanns-2.ttf" "ComicShanns-3.ttf" "Excalifont-0.ttf" "Excalifont-1.ttf" "Excalifont-2.ttf" "Excalifont-3.ttf" "Excalifont-4.ttf" "Excalifont-5.ttf" "Excalifont-6.ttf" "Lilita-0.ttf" "Lilita-1.ttf" "NotoEmoji.ttf" "Nunito-0.ttf" "Nunito-1.ttf" "Nunito-2.ttf" "Nunito-3.ttf" "Nunito-4.ttf" "Virgil-0.ttf")
+    built_in!("ComicShanns-0.ttf" "ComicShanns-1.ttf" "ComicShanns-2.ttf" "ComicShanns-3.ttf" "Excalifont-0.ttf" "Excalifont-1.ttf" "Excalifont-2.ttf" "Excalifont-3.ttf" "Excalifont-4.ttf" "Excalifont-5.ttf" "Excalifont-6.ttf" "LilitaOne-Regular.ttf" "NotoEmoji.ttf" "Nunito-0.ttf" "Nunito-1.ttf" "Nunito-2.ttf" "Nunito-3.ttf" "Nunito-4.ttf" "Virgil-0.ttf")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -114,7 +113,8 @@ const COMIC_SHANNS: &[&str] = &[
     "ComicShanns-3.ttf",
 ];
 const VIRGIL: &[&str] = &["Virgil-0.ttf"];
-const LILITA: &[&str] = &["Lilita-0.ttf", "Lilita-1.ttf"];
+// (the file as it was published: its name is reserved for an unchanged one)
+const LILITA: &[&str] = &["LilitaOne-Regular.ttf"];
 
 pub fn emoji() -> &'static [u8] {
     file("NotoEmoji.ttf")

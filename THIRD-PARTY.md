@@ -20,8 +20,20 @@ Built into Fileflop from `assets/fonts`, each under the SIL Open Font License 1.
 (MIT License), copied into `crates/draw` without its desktop parts. It is a port of
 [Excalidraw](https://github.com/excalidraw/excalidraw) (MIT) and follows
 [roughjs](https://github.com/rough-stuff/rough) (MIT) and
-[perfect-freehand](https://github.com/steveruizok/perfect-freehand) (MIT). Its hand-drawn and other fonts are
-built into the page. In the image, the licences are in `licenses/draw/`.
+[perfect-freehand](https://github.com/steveruizok/perfect-freehand) (MIT). In the image, the licences are in
+`licenses/draw/`.
+
+Its fonts are files of their own beside the page, fetched when a drawing is opened. Their notices and licence texts
+are in [crates/draw/licenses/FONTS.txt](crates/draw/licenses/FONTS.txt).
+
+| Font | Licence |
+|---|---|
+| Excalifont | SIL Open Font License 1.1 |
+| Virgil | SIL Open Font License 1.1 |
+| Nunito | SIL Open Font License 1.1 |
+| Lilita One | SIL Open Font License 1.1, with a reserved font name: the file is the original, unchanged |
+| Comic Shanns | MIT License |
+| Noto Emoji | SIL Open Font License 1.1 |
 
 ## stl-thumb
 

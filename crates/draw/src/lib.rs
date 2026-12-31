@@ -29,6 +29,7 @@ mod hyperlink;
 mod icons;
 mod keys;
 mod lang;
+mod limits;
 mod minimap;
 mod model;
 mod note;
@@ -101,15 +102,25 @@ fn elements_in(text: &str) -> usize {
     v["elements"].as_array().map_or(0, |all| all.iter().filter(|e| e["isDeleted"] != true).count())
 }
 
+/// Whether a picture that is shown has an entry in the file that can't be read, and so wouldn't be saved.
+fn pictures_lost(text: &str, scene: &model::Scene) -> bool {
+    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+    scene.elements.iter().filter_map(|e| e.file_id.as_deref()).any(|id| v["files"].get(id).is_some() && !scene.files.contains_key(id))
+}
+
 impl Drawing {
     /// `text` is the file's; an empty one is a new drawing. `may_edit`: else it can only be looked at.
     pub fn open(text: &str, may_edit: bool) -> Result<Drawing, NotOpened> {
         let text = if text.trim().is_empty() { EMPTY } else { text };
         let scene = model::Scene::parse(text).map_err(NotOpened)?;
+        if let Err(over) = limits::check(&scene) {
+            return Err(NotOpened(format!("{} {}", lang::plain("app.not_drawn", "This drawing has more than the editor can draw, so it isn't opened."), over.said())));
+        }
         let found = elements_in(text);
+        let lost_picture = pictures_lost(text, &scene);
         let app = app::App::with_scene(scene, may_edit);
         // (Two elements of one id, or a kind this editor doesn't know, would be gone from the file.)
-        let partial = app.ed.elements().len() < found;
+        let partial = app.ed.elements().len() < found || lost_picture;
         let mut drawing = Drawing { app, writing: None, fonts_asked: false, partial };
         if partial {
             drawing.app.may_edit = false;
@@ -201,8 +212,15 @@ impl Drawing {
         app.prefs.dark = colors.dark;
         // a small window has the tools over the canvas, where they take less of its width
         app.prefs.toolbar = if ctx.content_rect().width() < 720.0 { app::Toolbar::Top } else { app::Toolbar::Left };
+        // While the page asks something, the drawing hears no key, text or click.
+        let held = app.bar.blocked.then(|| ctx.input_mut(|i| {
+            let all = i.events.clone();
+            i.events.retain(|e| matches!(e, egui::Event::WindowFocused(_) | egui::Event::PointerMoved(_) | egui::Event::PointerGone));
+            all
+        }));
         if app.dialog.is_none() {
             app.keyboard(&ctx);
+            app.guard(&ctx);
             if !ctx.input(|i| i.modifiers.command) {
                 app.end_flowchart();
             }
@@ -212,6 +230,11 @@ impl Drawing {
         // whatever changed since the last quiet moment is one step to undo
         if !ctx.input(|i| i.pointer.any_down()) && !app.canvas.busy() {
             app.ed.commit();
+            app.guard(&ctx);
+        }
+        // the page's question is drawn after this, and is to hear them
+        if let Some(all) = held {
+            ctx.input_mut(|i| i.events = all);
         }
         ctx.set_global_style(before);
         ctx.options_mut(|o| o.zoom_with_keyboard = keys_zoom);

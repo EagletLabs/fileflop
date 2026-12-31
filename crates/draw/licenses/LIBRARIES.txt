@@ -1,3 +1,6 @@
+This is the list of the desktop app this editor was copied from, not of what Fileflop ships: that list is
+THIRD-PARTY-LIBRARIES.txt in the image. The licence texts below apply to both.
+
 The Rust libraries in the program, and their licences. Those that come without a text of their own
 are used under the Apache License 2.0 or the Boost Software License 1.0, which are both below.
 

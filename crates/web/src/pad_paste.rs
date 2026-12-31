@@ -49,7 +49,7 @@ impl FileflopApp {
 
     /// Whether a picture pasted goes into the drawing that is open.
     fn drawing_takes_files(&self) -> bool {
-        self.user.is_some() && self.dialog.is_none() && self.draw_editor.as_ref().is_some_and(|d| d.may_save)
+        self.user.is_some() && self.dialog.is_none() && self.draw_editor.as_ref().is_some_and(|d| d.may_save && d.ask.is_none())
     }
 
     /// A file pasted or dropped onto a drawing: a picture is read and put in it.

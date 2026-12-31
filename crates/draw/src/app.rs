@@ -2,6 +2,7 @@
 //! `UPSTREAM.md`) without what needs a desktop: tabs, files, windows, libraries, slides, AI and updates.
 //! What the page has to do for it (choose a picture, save, download, read the clipboard) goes out as `Out`.
 
+use crate::limits;
 use crate::canvas::{Canvas, Gesture};
 use crate::chart::Pasted;
 use crate::chart_window::ChartWindow;
@@ -59,6 +60,8 @@ pub struct Bar {
     pub state_bad: bool,
     /// Who else has it open.
     pub others: String,
+    /// The page is asking something: no key or click is for the drawing.
+    pub blocked: bool,
     pub may_save: bool,
     pub saving: bool,
     pub save: String,
@@ -206,16 +209,28 @@ pub struct App {
     pub properties_shown: bool,
     pub bar: Bar,
     pub out: Vec<Out>,
+    /// The elements as they were when last found to be within what can be drawn.
+    checked: Vec<Arc<Element>>,
+    /// What a paste was too much of, to be said.
+    refused: Option<limits::Over>,
 }
 
 impl App {
     pub fn with_scene(scene: Scene, may_edit: bool) -> Self {
+        // what's there is shown in view, wherever it is
+        let mut canvas = Canvas::default();
+        if !scene.elements.is_empty() {
+            canvas.fit_when_shown();
+        }
+        let checked = scene.elements.clone();
         App {
+            checked,
+            refused: None,
             ed: Editor::new(scene),
             tool: Tool::Select,
             previous: Tool::Select,
             keep_tool: false,
-            canvas: Canvas::default(),
+            canvas,
             prefs: Preferences::default(),
             view: !may_edit,
             may_edit,
@@ -237,6 +252,36 @@ impl App {
             bar: Bar::default(),
             out: vec![],
         }
+    }
+
+    /// Takes back a change that left more than can be drawn (a paste, a number typed in), and says why.
+    pub fn guard(&mut self, ctx: &Context) {
+        if let Some(over) = self.refused.take() {
+            self.say(ctx, over.said());
+        }
+        let now = self.ed.elements();
+        if now.len() == self.checked.len() && now.iter().zip(&self.checked).all(|(a, b)| Arc::ptr_eq(a, b)) {
+            return;
+        }
+        match limits::check(&self.ed.scene) {
+            Ok(()) => self.checked = self.ed.elements().to_vec(),
+            Err(over) => {
+                self.canvas.cancel(&mut self.ed);
+                self.ed.commit();
+                self.ed.undo();
+                self.checked = self.ed.elements().to_vec();
+                self.say(ctx, over.said());
+            }
+        }
+    }
+
+    /// Whether a text from outside is too long to be measured and drawn.
+    fn too_long(&mut self, s: &str) -> bool {
+        let long = s.len() > limits::TEXT;
+        if long {
+            self.refused = Some(limits::Over::Text);
+        }
+        long
     }
 
     pub fn document_name(&self) -> String {
@@ -322,8 +367,11 @@ impl App {
     pub fn paste_text(&mut self, s: &str) {
         let at = self.canvas.paste_position();
         if let Ok(scene) = Scene::parse(s) {
-            self.ed.paste(&scene, at);
-        } else if !self.offer_chart(s) {
+            match limits::check(&scene) {
+                Ok(()) => self.ed.paste(&scene, at),
+                Err(over) => self.refused = Some(over),
+            }
+        } else if !self.too_long(s) && !self.offer_chart(s) {
             self.paste_plain(s, at);
         }
         self.tool = Tool::Select;
@@ -331,7 +379,7 @@ impl App {
 
     /// Pastes a text as one, whatever is in it.
     pub fn paste_plain(&mut self, s: &str, at: Pt) {
-        if !s.trim().is_empty() {
+        if !s.trim().is_empty() && !self.too_long(s) {
             let mut e = self.ed.new_element(Kind::Text, at);
             let (font, size, lh) = (e.font(), e.size(), e.line_height());
             let s = s.trim_end().replace('\r', "");
@@ -364,6 +412,13 @@ impl App {
     fn insert_image(&mut self, ctx: &Context, mime: &str, bytes: &[u8], at: Pt) {
         let file = FileData::from_bytes(mime, bytes);
         let files = Files::from([(file.id.clone(), Arc::new(file.clone()))]);
+        // before anything is decoded
+        let mut all = self.ed.scene.files.clone();
+        all.extend(files.clone());
+        let shown = self.ed.elements().iter().filter_map(|e| e.file_id.as_deref()).chain([file.id.as_str()]);
+        if let Err(over) = limits::pictures(shown, &all) {
+            return self.say(ctx, over.said());
+        }
         match self.canvas.images.get(&file.id, &files) {
             Some(p) => {
                 let size = (p.width() as f64, p.height() as f64);

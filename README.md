@@ -720,8 +720,12 @@ has "New folder with these…": a new folder here, with the selection moved into
 shapes, freehand lines, text, pictures, frames and sticky notes, with the hand-drawn look and undo. "New drawing" is
 in the menus that make new files. "Save" (Ctrl+S) writes the same kind of file that
 [Excalidraw](https://excalidraw.com) opens; if someone changed it meanwhile, you're asked first. Where you may only
-read, a drawing can be looked at and not changed. The editor's menu also saves a PNG or SVG picture of it. A drawing
-may hold 12 MB, pictures included (each picture up to 6 MB). Links in a drawing are not opened, a drawing with parts
+read, a drawing can be looked at and not changed. Older Excalidraw programs (the published package 0.18.1, say)
+leave sticky notes out. The editor's menu also saves a PNG or SVG picture of it. A drawing
+may hold 12 MB, pictures included (each picture up to 6 MB). So that no file can freeze the page, a drawing with
+more than 50,000 elements, 60,000 line points or 200,000 letters, with pictures of more than 40 million pixels each
+or 80 million together, or with a size, place or style far beyond what an editor makes, isn't opened; the message
+says which. Links in a drawing are not opened, a drawing with parts
 the editor doesn't know is only shown, and Arabic, Hebrew, Chinese, Japanese and Korean letters show as boxes. The
 editor is taken from [Excalidraw RS](crates/draw/UPSTREAM.md).
 

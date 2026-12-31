@@ -24,6 +24,16 @@ raster, recognize, rough, shape, sheets, snapping, text, trail, typing, ui. `ass
 - `text.rs`, `fonts.rs`, `raster.rs`: no fonts of the computer; egui's own font and Noto Emoji stand in.
   (So letters of scripts neither has, as Arabic, Hebrew and Chinese, show as boxes. The words stay in the file.)
 - `hyperlink.rs`: a link is shown, never opened.
+- `limits.rs`: Fileflop's. How big a drawing may be before it isn't opened; `lib.rs` and `app.rs` check it.
+- `rough.rs`: hatch lines are spaced wider where a fill would take thousands.
+- `raster.rs`, `export.rs`: pictures and exports have a largest number of pixels; an SVG holds pictures as `data:`
+  addresses only.
+- `canvas.rs`: the view is fitted to the content on opening; typed text has a longest length.
+- `editor.rs`: a copy for saving (`snapshot_for_save`) and marking it saved (`mark_saved_as`).
+- `model.rs`, `Cargo.toml`: the browser's clock in the page.
+- `icons.rs`: without the app's icon.
+- `ui.rs`: says why a drawing is view-only in a narrow window.
+- `assets/ours`: only the texts that are used. `assets/fonts`: Lilita One is the original file, not the two parts.
 - Left out: AI, MCP and agents, updates, public libraries, the person's library, slides and presenting, PDF
   and PowerPoint export, tabs, file windows and everything for one desktop system.
 

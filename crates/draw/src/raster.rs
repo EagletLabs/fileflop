@@ -81,6 +81,10 @@ pub fn decode_upright(bytes: &[u8]) -> Option<image::DynamicImage> {
     use image::ImageDecoder;
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut decoder = reader.into_decoder().ok()?;
+    let (w, h) = image::ImageDecoder::dimensions(&decoder);
+    if w as u64 * h as u64 > crate::limits::PICTURE {
+        return None;
+    }
     let orientation = decoder.orientation().ok();
     let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
     if let Some(o) = orientation {
@@ -126,14 +130,47 @@ pub fn from_rgba(w: u32, h: u32, mut data: Vec<u8>) -> Option<Pixmap> {
     Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h)?)
 }
 
+/// The scale and size an SVG picture is drawn at: still sharp zoomed in, however large it says it is.
+fn svg_size(w: f32, h: f32) -> (f32, u32, u32) {
+    let k = (2048.0 / w.max(h)).min(4.0);
+    (k, (w * k).ceil() as u32, (h * k).ceil() as u32)
+}
+
+/// How many pixels an SVG picture will take; 0 for one that can't be read (and then isn't drawn either).
+pub(crate) fn svg_pixels(bytes: &[u8]) -> u64 {
+    use resvg::usvg;
+    // (the pictures inside it don't change its size, so none is read)
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _, _| None), resolve_string: Box::new(|_, _, _| None) },
+        ..Default::default()
+    };
+    let Ok(tree) = usvg::Tree::from_data_nested(bytes, &Default::default(), &resolvers) else { return 0 };
+    let (_, w, h) = svg_size(tree.size().width(), tree.size().height());
+    w as u64 * h as u64
+}
+
 fn decode_svg(bytes: &[u8]) -> Option<Pixmap> {
     use resvg::{tiny_skia as sk, usvg};
     // "nested": an image inside of a drawing must not load other files
-    let tree = usvg::Tree::from_data_nested(bytes, &Default::default(), &Default::default()).ok()?;
+    // pictures inside it are held to the same size, all together
+    let left = std::sync::atomic::AtomicU64::new(crate::limits::PICTURE);
+    let default = usvg::ImageHrefResolver::default_data_resolver();
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(move |mime, data, opts, resolvers| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let n = if mime.contains("svg") { 0 } else { crate::limits::pixels_of(&data) };
+                left.fetch_update(Relaxed, Relaxed, |l| l.checked_sub(n)).ok()?;
+                default(mime, data, opts, resolvers)
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_data_nested(bytes, &Default::default(), &resolvers).ok()?;
     let (w, h) = (tree.size().width(), tree.size().height());
-    // vector images are kept at a size that still looks sharp zoomed in, however large they say they are
-    let k = (2048.0 / w.max(h)).min(4.0);
-    let mut p = sk::Pixmap::new((w * k).ceil() as u32, (h * k).ceil() as u32)?;
+    let (k, pw, ph) = svg_size(w, h);
+    let mut p = sk::Pixmap::new(pw, ph)?;
     resvg::render(&tree, sk::Transform::from_scale(k, k), &mut p.as_mut());
     let (w, h) = (p.width(), p.height());
     Pixmap::from_vec(p.take(), tiny_skia::IntSize::from_wh(w, h)?)
@@ -393,7 +430,7 @@ pub fn render_scene(
     cx: &Context,
 ) -> Option<Pixmap> {
     let (w, h) = ((bounds.width() * scale).ceil(), (bounds.height() * scale).ceil());
-    if !(w >= 1.0 && h >= 1.0 && w * h <= 400e6) {
+    if !(w >= 1.0 && h >= 1.0 && w * h <= crate::limits::PICTURE as f64) {
         return None;
     }
     let (w, h) = (w as u32, h as u32);

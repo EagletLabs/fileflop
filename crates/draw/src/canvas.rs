@@ -241,6 +241,11 @@ impl Default for Canvas {
 }
 
 impl Canvas {
+    /// Has the drawing brought into view once it's known how much room there is.
+    pub fn fit_when_shown(&mut self) {
+        self.pending_fit = true;
+    }
+
     pub fn reset(&mut self) {
         *self = Canvas { pending_fit: true, ..self.successor() };
     }
@@ -1740,8 +1745,20 @@ impl App {
         self.canvas.rect = rect;
         self.canvas.frame += 1;
         self.canvas.time = ctx.input(|i| i.time);
-        if std::mem::take(&mut self.canvas.pending_fit) {
-            self.fit(false);
+        // (the second time: by then it's known how much room the tools take)
+        if self.canvas.pending_fit {
+            if self.canvas.frame > 1 {
+                self.canvas.pending_fit = false;
+                self.fit(false);
+                // Too far apart to see at the smallest zoom: the middle may be empty, so show the first one.
+                let view = self.canvas.view_bounds();
+                if let Some(e) = self.ed.elements().first() {
+                    if self.ed.elements().iter().all(|e| !view.intersects(&crate::shape::scene_bounds(e))) {
+                        self.canvas.fit(crate::shape::scene_bounds(e));
+                    }
+                }
+            }
+            ctx.request_repaint();
         }
         let response = ui.interact(rect, ui.scope_id().with("canvas"), Sense::click_and_drag());
         let modal = self.dialog.is_some();
@@ -2728,6 +2745,7 @@ impl App {
             t.hand.keys(ui, id, lines, |p| rect.contains(p).then(|| to_text(p)));
         }
         let out = egui::TextEdit::multiline(&mut t.text)
+            .char_limit(crate::limits::TEXT / 4)
             .id(id)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
@@ -2787,6 +2805,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         child.set_clip_rect(view);
         let out = egui::TextEdit::singleline(&mut t.text)
+            .char_limit(crate::limits::TEXT / 4)
             .id(id)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
