@@ -1,4 +1,16 @@
 {
+  "No text pasted. Shift + right-click opens the browser menu.": {
+    "nl": "Geen tekst geplakt. Shift + rechtsklik opent het browsermenu.",
+    "de": "Kein Text eingefügt. Umschalt + Rechtsklick öffnet das Browsermenü.",
+    "fr": "Aucun texte collé. Maj + clic droit ouvre le menu du navigateur.",
+    "es": "No se pegó texto. Mayús + clic derecho abre el menú del navegador."
+  },
+  "The pad changed. Click again to paste.": {
+    "nl": "De notitie is gewijzigd. Klik opnieuw om te plakken.",
+    "de": "Die Notiz hat sich geändert. Zum Einfügen erneut klicken.",
+    "fr": "La note a changé. Cliquez à nouveau pour coller.",
+    "es": "La nota cambió. Vuelve a hacer clic para pegar."
+  },
   "Colour": {
     "nl": "Kleur",
     "de": "Farbe",

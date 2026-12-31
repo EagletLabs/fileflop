@@ -717,7 +717,8 @@ has "New folder with these…": a new folder here, with the selection moved into
 
 The **Scratchpad** (the big button in the sidebar) holds pads of plain text. It can also sit beside your files: pull
 its left edge to the right, or press "Beside your files"; the pad then stays while you browse, with one small mark per
-pad at the right. A right click on a pad gives it a colour. A pad has two ways out: "Download"
+pad at the right. Right-click a pad card to give it a colour. Right-click in editable pad text to paste plain text at that spot.
+The browser may ask permission or show a Paste button. Shift + right-click opens the browser menu. A pad has two ways out: "Download"
 hands the text to your browser as a file, without keeping it in Fileflop; "Save a copy in your files" makes a file of
 it in the folder you were in. What you type is kept by itself and
 shows at once in every browser you have a pad open in; two browsers can type at the same time. A pad keeps its

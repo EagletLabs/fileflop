@@ -28,8 +28,27 @@ struct Text {
     text: String,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct PadHit {
+    area: Rect,
+    layer: egui::LayerId,
+    origin: Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+/// The browser may ask permission long after the pointer has moved.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub struct PadClick {
+    pad: String,
+    mark: u64,
+    at: usize,
+}
+
 #[derive(Default)]
 pub struct PadsState {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) hit: Option<PadHit>,
     pub list: Vec<PadInfo>,
     pub loaded: bool,
     pub open: Option<OpenPad>,
@@ -640,6 +659,60 @@ impl FileflopApp {
                 self.pad_ask();
             }
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn pad_click(&self, css: Pos2) -> Option<PadClick> {
+        let hit = self.pads.hit.as_ref()?;
+        let p = self.pads.open.as_ref()?;
+        let pos = css / self.ctx.zoom_factor();
+        if self.dialog.is_some() || egui::Popup::is_any_open(&self.ctx) || self.ctx.layer_id_at(pos) != Some(hit.layer)
+            || !hit.area.contains(pos) || p.info.read_only || p.looking.is_some() {
+            return None;
+        }
+        let at = hit.galley.cursor_from_pos(pos - hit.origin).index.0;
+        Some(PadClick { pad: p.id().to_owned(), mark: mark_of(hit.galley.text()), at })
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn pad_paste(&mut self, click: PadClick, text: Option<String>) {
+        use egui::text::{CCursor, CCursorRange};
+        let Some(text) = text.filter(|s| !s.is_empty()) else {
+            self.toast(t("No text pasted. Shift + right-click opens the browser menu."));
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        if self.pads.hit.is_none() {
+            self.toast(t("The pad changed. Click again to paste."));
+            return;
+        }
+        let Some(p) = self.pads.open.as_mut().filter(|p| p.id() == click.pad && !p.info.read_only
+            && p.looking.is_none() && self.dialog.is_none() && mark_of(&p.editor) == click.mark) else {
+            self.toast(t("The pad changed. Click again to paste."));
+            return;
+        };
+        let text = text.replace("\r\n", "\n");
+        if p.editor.len() + text.len() > MOST_TEXT {
+            self.oops(tf("a pad holds at most {kb} KB", &[("kb", &(MOST_TEXT / 1024))]));
+            return;
+        }
+        let id = egui::Id::unique(("pad-editor", p.id()));
+        let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
+        let mut undo = state.undoer();
+        let cursor = |at| CCursorRange::one(CCursor::new(at));
+        undo.add_undo(&(cursor(click.at), p.editor.clone()));
+        let byte = p.editor.char_indices().nth(click.at).map_or(p.editor.len(), |(b, _)| b);
+        p.editor.insert_str(byte, &text);
+        p.client.typed(&p.editor);
+        let end = cursor(click.at + text.chars().count());
+        let pasted = (end, p.editor.clone());
+        // Feed the change first to clear redo entries from the old text.
+        undo.feed_state(self.ctx.input(|i| i.time), &pasted);
+        undo.add_undo(&pasted);
+        state.set_undoer(undo);
+        state.cursor.set_char_range(Some(end));
+        state.store(&self.ctx, id);
+        p.focus = true;
     }
 
     /// Puts a line into the open pad at the cursor (on a line of its own), as if typed there: the place of
@@ -1523,6 +1596,12 @@ impl FileflopApp {
                         pad.editor = t;
                     }
                     let r = &out.response;
+                    #[cfg(target_arch = "wasm32")]
+                    if !read_only && r.enabled() {
+                        let mut area = r.interact_rect.intersect(edit_rect);
+                        area.min.x = area.min.x.max(left + gutter);
+                        self.pads.hit = Some(PadHit { area, layer: r.layer_id, origin: out.galley_pos, galley: out.galley.clone() });
+                    }
                     // (A cursor range is only given while the text has the cursor.)
                     if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
                         let span = range.as_sorted_char_range();
@@ -1770,6 +1849,43 @@ impl FileflopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_at_click_is_one_undoable_pad_edit() {
+        let ctx = egui::Context::default();
+        let mut app = FileflopApp::new(&ctx);
+        let mut open = PadOpen { text: "é🐟z".into(), ..Default::default() };
+        open.info.id = "note".into();
+        app.pads.open = Some(OpenPad::new(&open, false));
+        let click = || PadClick { pad: "note".into(), mark: mark_of(&open.text), at: 2 };
+        app.pad_paste(click(), Some("ä\r\nb".into()));
+        let p = app.pads.open.as_mut().unwrap();
+        assert_eq!(p.editor, "é🐟ä\nbz");
+        assert_eq!(p.client.to_send().unwrap().op.apply(&open.text).unwrap(), p.editor);
+        let state = egui::TextEdit::load_state(&ctx, egui::Id::unique(("pad-editor", "note"))).unwrap();
+        let range = state.cursor.char_range().unwrap();
+        assert_eq!(range.primary.index.0, 5);
+        assert_eq!(state.undoer().undo(&(range, p.editor.clone())).unwrap().1, open.text);
+        // A second answer to the old click must not overwrite an intervening edit.
+        app.pad_paste(click(), Some("late".into()));
+        assert_eq!(app.pads.open.unwrap().editor, "é🐟ä\nbz");
+    }
+
+    #[test]
+    fn paste_rechecks_access_and_size() {
+        let mut app = FileflopApp::new(&egui::Context::default());
+        let mut open = PadOpen { text: "x".into(), ..Default::default() };
+        open.info.read_only = true;
+        app.pads.open = Some(OpenPad::new(&open, false));
+        let click = || PadClick { pad: open.info.id.clone(), mark: mark_of(&open.text), at: 0 };
+        app.pad_paste(click(), Some("no".into()));
+        app.pads.open.as_mut().unwrap().info.read_only = false;
+        app.pad_paste(click(), Some("a".repeat(MOST_TEXT)));
+        app.pad_paste(click(), None);
+        let mut p = app.pads.open.unwrap();
+        assert_eq!(p.editor, "x");
+        assert!(p.client.to_send().is_none());
+    }
 
     #[test]
     fn a_generated_pad_title_is_selected_on_creation() {

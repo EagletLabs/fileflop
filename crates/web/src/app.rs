@@ -3794,6 +3794,11 @@ pub fn count_words(n: usize) -> String {
 }
 
 impl eframe::App for FileflopApp {
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // "Auto" follows the system's light or dark.
         if let Some(t) = raw.system_theme {
@@ -3850,6 +3855,8 @@ impl FileflopApp {
         self.follow_lang(&ctx);
         self.drop_at = None;
         self.drop_spots.clear();
+        #[cfg(target_arch = "wasm32")]
+        { self.pads.hit = None; }
         self.draw(ui);
         self.drag_frame(&ctx);
         self.apply_actions();
