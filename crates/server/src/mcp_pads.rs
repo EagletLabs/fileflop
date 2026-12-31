@@ -1,5 +1,6 @@
 //! Scratchpad tools that work on a live snapshot.
 use super::*;
+use crate::pads::AgentEdit;
 use fileflop_shared::pad::{diff, PadOpen, MOST_TEXT};
 use pulldown_cmark::{Event, Parser, Tag};
 use serde::Deserialize;
@@ -209,20 +210,76 @@ fn prepare(name: &str, a: &Args, old: &str) -> Said<String> {
     }
 }
 
+pub(super) fn history(r: &Reach, name: &str, a: &Args) -> Said<Vec<String>> {
+    let pad = r.pad(a.must("pad")?)?;
+    let access = api::pad_access(r.app, r.user, &pad.id).map_err(words_of)?;
+    access.owners_only().map_err(error)?;
+    if name == "list_pad_versions" {
+        let versions = r.app.pads.versions(&access.owner, &pad.id).map_err(error)?;
+        let start = a.number("from")?.unwrap_or(1).max(1) as usize - 1;
+        let found: Vec<_> = versions.iter().skip(start).take(MOST_LISTED)
+            .map(|v| json!({"id":v.id,"at":when(v.at),"lines":v.lines,"size":v.size})).collect();
+        let mut about = json!({"versions":found});
+        if start.saturating_add(found.len()) < versions.len() {
+            about["next_from"] = json!(start + found.len() + 1);
+        }
+        return Ok(vec![shown(&about)]);
+    }
+    let version = a.must("version")?;
+    let old = r.app.pads.version_text(&access.owner, &pad.id, version).map_err(error)?;
+    let (text, mut about) = read(&old, a, false)?;
+    about["version"] = json!(version);
+    Ok(vec![shown(&about), text])
+}
+
+pub(super) fn changes(old: &str, current: &str, version: &str, a: &Args) -> Said<(String, Value)> {
+    use similar::{ChangeTag, TextDiff};
+    use std::fmt::Write;
+    let diff = TextDiff::configure().timeout(std::time::Duration::from_secs(1)).diff_lines(old, current);
+    let mut lines = String::new();
+    for change in diff.iter_all_changes() {
+        let (sign, index) = match change.tag() {
+            ChangeTag::Equal => continue,
+            ChangeTag::Insert => ('+', change.new_index()),
+            ChangeTag::Delete => ('-', change.old_index()),
+        };
+        let _ = write!(lines, "{sign}{} {}", index.unwrap_or_default()+1, change.value());
+        if !change.value().ends_with('\n') { lines.push_str(" [no newline]\n"); }
+    }
+    let (out, mut about) = read(&lines, a, false)?;
+    about["since_version"] = json!(version);
+    about["changes"] = about["lines"].take();
+    about["lines"] = json!(current.lines().count());
+    about["key"] = json!("- old line number, + current line number. Ranges count changes.");
+    Ok((out, about))
+}
+
 pub(super) fn write(r: &Reach, name: &str, a: &Args) -> Said<Vec<String>> {
     let pad = r.pad(a.must("pad")?)?;
     let access = api::pad_access(r.app, r.user, &pad.id).map_err(words_of)?;
     access.may_type().map_err(error)?;
     let snapshot = || r.app.pads.open(&access.owner, &pad.id).map_err(error);
     let open = snapshot()?;
-    let guarded = !matches!(name, "append_to_pad" | "edit_pad");
+    let mode = match name {
+        "append_to_pad" | "edit_pad" => AgentEdit::Fit,
+        "restore_pad_version" => {
+            access.owners_only().map_err(error)?;
+            AgentEdit::Restore
+        }
+        _ => AgentEdit::Checked,
+    };
+    let guarded = mode != AgentEdit::Fit;
     if guarded && a.must("changed")? != changed(&open) {
         return Err(stale(&open));
     }
-    let text = prepare(name, a, &open.text)?;
+    let text = if mode == AgentEdit::Restore {
+        r.app.pads.version_text(&access.owner, &pad.id, a.must("version")?).map_err(error)?
+    } else {
+        prepare(name, a, &open.text)?
+    };
     check_size(&text)?;
     let page = format!("agent-{}", r.key.id);
-    let result = r.app.pads.agent_edit(&access.owner, &page, &open, guarded, diff(&open.text, &text), |e| {
+    let result = r.app.pads.agent_edit(&access.owner, &page, &open, mode, diff(&open.text, &text), |e| {
         crate::pad_share::tell_edit(r.app, &access.audience, &r.user.id, e)
     });
     let saved = match result {

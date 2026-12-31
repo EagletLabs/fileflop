@@ -281,6 +281,13 @@ impl Session {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum AgentEdit {
+    Fit,
+    Checked,
+    Restore,
+}
+
 impl Pads {
     /// Does something with a pad that is held in memory, reading it from disk first when it isn't.
     fn with<R>(&self, user: &str, pad: &str, f: impl FnOnce(&mut Session) -> R) -> Result<R, No> {
@@ -359,13 +366,18 @@ impl Pads {
 
     /// One live edit prepared outside the lock. A guarded edit must still fit exactly the
     /// snapshot it was made on. Older, unguarded tools still fit over concurrent typing.
-    pub fn agent_edit(&self, owner: &str, page: &str, base: &PadOpen, guarded: bool, op: Option<OperationSeq>, tell: impl FnOnce(&PadEdit)) -> Result<PadOpen, No> {
+    pub fn agent_edit(&self, owner: &str, page: &str, base: &PadOpen, mode: AgentEdit, op: Option<OperationSeq>, tell: impl FnOnce(&PadEdit)) -> Result<PadOpen, No> {
         let pad = &base.info.id;
         self.with(owner, pad, |s| {
-            if base.epoch != s.epoch || (guarded && base.revision != s.revision) {
+            if base.epoch != s.epoch || (mode != AgentEdit::Fit && base.revision != s.revision) {
                 return Err(No::Behind);
             }
             if let Some(op) = op {
+                if mode == AgentEdit::Restore {
+                    // Same lock order as write_all_then. A refused restore saves nothing.
+                    let _disk = self.disk.lock().unwrap();
+                    keep_version(&s.dir, &s.text, crate::model::now()).map_err(refused)?;
+                }
                 let edit = s.take(pad, page, s.revision as u64 + 1, base.revision, op)?;
                 tell(&edit);
             }
@@ -718,11 +730,11 @@ mod tests {
         page.typed("milk and eggs");
         let send = page.to_send().unwrap();
         pads.edit("alice01", "alice01", "one", &send, |e| { page.server(e); }).unwrap();
-        let result = pads.agent_edit("alice01", "agent", &base, true, diff(&base.text, ""), |_| panic!("sent stale edit"));
+        let result = pads.agent_edit("alice01", "agent", &base, AgentEdit::Checked, diff(&base.text, ""), |_| panic!("sent stale edit"));
         assert!(matches!(result, Err(No::Behind)));
         let current = pads.open("alice01", &made.id).unwrap();
         assert_eq!(current.text, "milk and eggs");
-        pads.agent_edit("alice01", "agent", &current, true, diff(&current.text, "bread"), |e| { page.server(e); }).unwrap();
+        pads.agent_edit("alice01", "agent", &current, AgentEdit::Checked, diff(&current.text, "bread"), |e| { page.server(e); }).unwrap();
         assert_eq!(page.text, "bread");
         let _ = std::fs::remove_dir_all(root);
     }

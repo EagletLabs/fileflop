@@ -529,6 +529,34 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     let edited = s.tool(&full, "edit_pad", json!({"pad":draft,"old_text":"2","new_text":"3"})).unwrap();
     assert_eq!(parse(&edited[1])["changed"], parse(&read()[0])["changed"]);
     assert_eq!(s.tool(&look, "read_pad", json!({"pad":draft,"from_line":2})).unwrap()[1], "3");
+    // Seed a kept version in the server's scratch folder without waiting three minutes.
+    let live = parse(&read()[0]);
+    let draft_id = live["pad"]["id"].as_str().unwrap();
+    let history = std::fs::read_dir(s.data.join("pads")).unwrap().flatten()
+        .map(|entry| entry.path().join(draft_id)).find(|dir| dir.is_dir()).unwrap().join("history");
+    std::fs::create_dir_all(&history).unwrap();
+    let version = "1700000000_2";
+    std::fs::write(history.join(format!("{version}.txt")), "1\nold").unwrap();
+    let versions = || parse(&s.tool(&look, "list_pad_versions", json!({"pad":draft})).unwrap()[0]);
+    assert_eq!(versions()["versions"][0]["id"], version);
+    let earlier = |v: &str| s.tool(&look, "read_pad_version", json!({"pad":draft,"version":v})).unwrap();
+    assert_eq!(earlier(version)[1], "1\nold");
+    let changes = s.tool(&look, "read_pad", json!({"pad":draft,"since_version":version})).unwrap();
+    assert_eq!(changes[1], "-2 old [no newline]\n+2 3 [no newline]\n");
+    assert!(s.tool(&full, "restore_pad_version", json!({"pad":draft,"version":version,"changed":start})).is_err());
+    assert_eq!(versions()["versions"].as_array().unwrap().len(), 1);
+    s.tool(&full, "restore_pad_version", json!({"pad":draft,"version":version,"changed":live["changed"]})).unwrap();
+    assert_eq!(read()[1], "1\nold");
+    assert_eq!(earlier(versions()["versions"][0]["id"].as_str().unwrap())[1], "1\n3");
+    // Being allowed to type in a shared pad does not grant access to its history.
+    let owner = s.make_key(&admin, "Writer", true, "");
+    let shared = parse(&s.tool(&owner, "create_pad", json!({"title":"Shared","text":"today"})).unwrap()[0])["made"]["id"].clone();
+    assert_eq!(s.as_page(&admin, "POST", "/api/pad/share", &json!({"pad":shared,"grants":[{"person":"riley","writable":true}]})).0, 200);
+    let stamp = parse(&s.tool(&full, "read_pad", json!({"pad":shared})).unwrap()[0])["changed"].clone();
+    for tool in ["list_pad_versions", "read_pad_version", "restore_pad_version"] {
+        assert!(s.tool(&full, tool, json!({"pad":shared,"version":version,"changed":stamp})).is_err());
+    }
+    assert!(s.tool(&full, "read_pad", json!({"pad":shared,"since_version":version})).is_err());
     // (The page sees the same text.)
     let (_, pads) = s.as_page(&riley, "GET", "/api/pads", &Value::Null);
     let id = pads.as_array().unwrap().iter().find(|p| p["title"] == "Release plan").unwrap()["id"].as_str().unwrap().to_string();
@@ -612,7 +640,7 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     for (tool, args) in [("list_pads", json!({})), ("read_pad", json!({ "pad": id })), ("search_pads", json!({ "query": "one" })), ("create_pad", json!({ "title": "a", "text": "b" }))] {
         assert!(s.tool(&notes, tool, args).unwrap_err().contains("may not see the Scratchpad"), "{tool}");
     }
-    for name in ["list_pad_headings", "replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
+    for name in ["list_pad_versions", "read_pad_version", "restore_pad_version", "list_pad_headings", "replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
         assert!(s.tool(&notes, name, json!({})).unwrap_err().contains("may not see the Scratchpad"));
     }
     // And the rest of the API is closed to it, whatever the route.
@@ -631,7 +659,7 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     assert!(v["keys"].as_array().unwrap().iter().any(|k| k["name"] == "Each its own" && k["change"] == true && k["limit"]["pads_change"] == false && k["limit"]["places"][1]["change"] == false));
     let names = s.tool_names(&each);
     assert!(names.contains(&"write_file".to_string()) && names.contains(&"read_pad".to_string()) && !names.contains(&"edit_pad".to_string()), "{names:?}");
-    for name in ["replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
+    for name in ["restore_pad_version", "replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
         assert!(!names.iter().any(|n| n == name));
         assert!(s.tool(&each, name, json!({})).unwrap_err().contains("only read the Scratchpad"));
         assert!(s.tool(&look, name, json!({})).is_err());

@@ -791,7 +791,9 @@ it uses, also from encrypted places.
 An agent can find headings and line numbers (`list_pad_headings`) and read just a few lines (`read_pad`).
 An agent with write access to the Scratchpad can replace the whole text (`replace_pad`), change lines or a section
 (`edit_pad_lines`), insert lines (`insert_into_pad`) or make several changes together (`batch_edit_pad`). These tools
-stop if someone edited the pad since the agent read it.
+stop if someone edited the pad since the agent read it. For your own pads an agent can list saved versions
+(`list_pad_versions`), read one (`read_pad_version`), see changes since one (`read_pad` with `since_version`)
+and put one back (`restore_pad_version`). Recent typing may have no saved version yet.
 
 It can also work inside Word, Excel, PowerPoint and PDF files: read and change paragraphs, cells and formulas, slides and
 pages, and look at a picture of a page. The image has the command-line programs of the four editors for this, in
