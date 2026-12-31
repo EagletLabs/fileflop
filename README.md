@@ -734,7 +734,7 @@ its left edge to the right, or press "Beside your files"; the pad then stays whi
 pad at the right. Right-click a pad card to give it a colour. Right-click in editable pad text to paste plain text at that spot.
 The browser may ask permission or show a Paste button first; when it refuses, Ctrl+V (Cmd+V on a Mac) still pastes. Shift + right-click opens the browser menu. A pad has two ways out: "Download"
 hands the text to your browser as a file, without keeping it in Fileflop; "Save a copy in your files" makes a file of
-it in the folder you were in. What you type is kept by itself and
+it in the folder your files were showing last, or at the top of "My files" if you may only look there; the box names it. What you type is kept by itself and
 shows at once in every browser you have a pad open in; two browsers can type at the same time. A pad keeps its
 history (a version a few minutes after you stop typing; all of the last day, then one an hour for a month, then one
 a day) and any version can be looked at, brought back or copied to a new pad. A pad's text can be saved as a file in
