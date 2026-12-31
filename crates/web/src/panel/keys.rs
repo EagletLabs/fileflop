@@ -82,8 +82,9 @@ struct KeysView {
     keys: Vec<KeyInfo>,
     at: Option<f64>,
     error: Option<String>,
-    /// The form of a new key is open, in the card `script` says.
+    /// The form of a new or existing key is open, in the card `script` says.
     making: bool,
+    editing: Option<String>,
     name: String,
     change: bool,
     last_day: String,
@@ -263,8 +264,15 @@ fn key_row(ui: &mut Ui, k: &KeyInfo, view: &mut KeysView, pal: &Pal) -> bool {
                 view.ending = None;
             }
             small(ui, t("A program using it is refused from then on. This can't be undone."), pal);
-        } else if soft_button(ui, t("Revoke"), None, pal, true).clicked() {
-            view.ending = Some(k.id.clone());
+        } else {
+            if let Some(limit) = &k.limit {
+                if soft_button(ui, t("Edit access"), Some(Icon::Pencil), pal, false).clicked() {
+                    view.edit(k, limit.clone());
+                }
+            }
+            if soft_button(ui, t("Revoke"), None, pal, true).clicked() {
+                view.ending = Some(k.id.clone());
+            }
         }
     });
     ui.add_space(4.0);
@@ -376,13 +384,23 @@ fn limit_form(ui: &mut Ui, v: &mut KeysView, places: &[Offer], may_pad: bool, lo
     small(ui, t("Each thing has its own access. A folder you add keeps its own, whatever its place has."), pal);
     ui.add_space(4.0);
     ui.spacing_mut().item_spacing.y = 4.0;
-    if may_pad {
+    if may_pad || v.limit.pads {
         let now = v.limit.pads.then(|| v.limit.pads_change.unwrap_or(false));
-        if let (Some(to), _) = access_row(ui, "pads", Icon::Pencil, t("Scratchpad"), now, true, RowButton::None, pal) {
+        if let (Some(to), _) = access_row(ui, "pads", Icon::Pencil, t("Scratchpad"), now, may_pad, RowButton::None, pal) {
             v.limit.pads = to.is_some();
             v.limit.pads_change = to;
         }
     }
+    // A place no longer offered can still be removed from an existing key.
+    v.limit.places.retain(|p| {
+        if places.iter().any(|o| o.id == p.root) {
+            return true;
+        }
+        ui.horizontal_wrapped(|ui| {
+            small(ui, &format!("{} {}", p.name, p.path), pal);
+            !action_button(ui, Icon::Close, t("Take this folder out of the key"), pal).clicked()
+        }).inner
+    });
     for o in places {
         let of = |path: &str, v: &KeysView| v.limit.places.iter().find(|p| p.root == o.id && p.path == path).map(|p| p.change.unwrap_or(false));
         let now = of("/", v);
@@ -503,6 +521,8 @@ impl KeysView {
     /// The form of a new key, as it starts. An agent's reads the Scratchpad.
     fn begin(&mut self, script: bool, may_pad: bool) {
         self.making = true;
+        self.editing = None;
+        self.ending = None;
         self.come = COME;
         self.name = if script { String::new() } else { free_name(self.agent, &self.keys) };
         self.last_day.clear();
@@ -512,18 +532,34 @@ impl KeysView {
         self.looking = None;
         self.error = None;
     }
+
+    fn edit(&mut self, key: &KeyInfo, mut limit: KeyLimit) {
+        self.begin(false, false);
+        self.editing = Some(key.id.clone());
+        self.name = key.name.clone();
+        // Older keys kept a single choice. Make it explicit before changing any one folder.
+        if limit.pads {
+            limit.pads_change.get_or_insert(key.change);
+        }
+        for p in &mut limit.places {
+            p.change.get_or_insert(key.change);
+        }
+        self.limit = limit;
+    }
 }
 
-/// The form of a new key: an agent's (what it may see, each thing with its own access) or a script's.
+/// Create a key or edit an existing agent’s access.
 fn key_form(ui: &mut Ui, v: &mut KeysView, places: &[Offer], may_pad: bool, look: &mut Option<(String, String)>, ops: &mut Vec<KeyOp>, pal: &Pal) {
-    ui.label(RichText::new(if v.script { t("New API key") } else { t("Connect an agent") }).font(font(16.0)).color(pal.text));
+    let editing = v.editing.is_some();
+    let title = if editing { &v.name[..] } else if v.script { t("New API key") } else { t("Connect an agent") };
+    ui.label(RichText::new(title).font(font(16.0)).color(pal.text));
     small(ui, if v.script { t("For a script or program. For an AI agent, use \"Connect an agent\" instead.") } else { t("It can't delete or share anything. Where it may write it can also move, rename and describe files (tags, comments, fields). Let it write only where you need that: pads and files of others may hold text meant to mislead it. What it reads goes to the company whose model it uses.") }, pal);
     ui.add_space(8.0);
     if let Some(e) = &v.error {
         note(ui, e, true, pal);
         ui.add_space(4.0);
     }
-    if !v.script {
+    if !editing && !v.script {
         ui.label(RichText::new(t("Which agent")).font(font(12.5)).color(pal.subtle));
         if let Some(pick) = segmented(ui, &Agent::ALL.map(|(i, n)| (i, crate::lang::look(n))), v.agent.id(), pal) {
             // (A name the person typed stays.)
@@ -535,8 +571,10 @@ fn key_form(ui: &mut Ui, v: &mut KeysView, places: &[Offer], may_pad: bool, look
         }
         ui.add_space(6.0);
     }
-    field(ui, t("Name"), &mut v.name, false, if v.script { t("Backup script") } else { v.agent.key_name() }, pal);
-    ui.add_space(6.0);
+    if !editing {
+        field(ui, t("Name"), &mut v.name, false, if v.script { t("Backup script") } else { v.agent.key_name() }, pal);
+        ui.add_space(6.0);
+    }
     ui.label(RichText::new(if v.script { t("What it may do") } else { t("What it may see and do") }).font(font(12.5)).color(pal.subtle));
     if v.script {
         let current = if v.change { "change" } else { "look" };
@@ -547,19 +585,26 @@ fn key_form(ui: &mut Ui, v: &mut KeysView, places: &[Offer], may_pad: bool, look
     } else {
         limit_form(ui, v, places, may_pad, look, pal);
     }
-    ui.add_space(6.0);
-    date_field(ui, t("Expires"), &mut v.last_day, t("Never"), pal);
+    if !editing {
+        ui.add_space(6.0);
+        date_field(ui, t("Expires"), &mut v.last_day, t("Never"), pal);
+    }
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         // (Not while a folder is being chosen: the key would be without it.)
         if !v.script && v.looking.is_some() {
             small(ui, t("Choose the folder first, or cancel that."), pal);
+        } else if let Some(id) = &v.editing {
+            if primary_button(ui, t("Save"), None, None).clicked() {
+                ops.push(KeyOp::Edit { id: id.clone(), change: false, limit: v.limit.clone() });
+            }
         } else if primary_button(ui, if v.script { t("Make the key") } else { t("Continue") }, None, None).clicked() {
             ops.push(KeyOp::Make { name: v.name.clone(), change: v.script && v.change, last_day: v.last_day.clone(), limit: (!v.script).then(|| v.limit.clone()) });
         }
         if soft_button(ui, t("Cancel"), None, pal, false).clicked() {
             v.making = false;
+            v.editing = None;
             v.looking = None;
             v.error = None;
         }
@@ -788,6 +833,7 @@ impl FileflopApp {
                                 v.shown[for_script as usize] = a.made;
                                 v.setup = false;
                                 v.making = false;
+                                v.editing = None;
                                 v.come = COME;
                                 v.error = None;
                             }
@@ -1073,6 +1119,18 @@ mod tests {
         assert!(p.contains("reconnect it with /mcp, or to restart"));
         assert!(p.contains("Don't repeat it in your answers"));
         assert!(IN_YOUR_TERMINAL.contains("Don't paste it into a chat with an agent"));
+    }
+
+    #[test]
+    fn editing_preserves_old_access_and_starting_a_new_key_clears_the_edit() {
+        let mut view = KeysView::default();
+        let agent = KeyInfo { id: "k1".into(), name: "Old agent".into(), change: true, made: 1, last_used: 0, last_day: String::new(), start: "ffk_0123".into(), owner: String::new(), limit: None };
+        view.edit(&agent, KeyLimit { pads: true, pads_change: None, places: vec![KeyPlace::default()] });
+        assert_eq!(view.editing.as_deref(), Some("k1"));
+        assert_eq!(view.limit.pads_change, Some(true));
+        assert_eq!(view.limit.places[0].change, Some(true));
+        view.begin(false, true);
+        assert!(view.editing.is_none());
     }
 
     #[test]

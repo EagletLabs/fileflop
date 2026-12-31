@@ -778,6 +778,9 @@ For Codex (macOS and Linux), which keeps it in its own settings:
 
     codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl = "https://files.example.com/mcp"\nhttp_headers = { Authorization = "Bearer ffk_…" }\n' >> "${CODEX_HOME:-$HOME/.codex}/config.toml" && codex mcp list
 
+To change an existing agent’s folders, open My settings → Agents → Edit access. Add or remove folders,
+choose Read or Read and write for each, then Save. The agent uses the same key on its next request.
+
 The command holds your key: don't paste it into a chat with an agent, or the key stays in the chat history. The setup for
 another agent has the key in it too, so it does stay in that chat. An agent's key works at `/mcp` only. It can add a
 file of any kind, such as a PDF, where it may write (`upload_file`), and fetch any file it may read (`download_file`); a

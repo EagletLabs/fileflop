@@ -259,6 +259,30 @@ codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl
   need that. What it reads goes to the company whose model it uses.
 - Clients that only sign in through OAuth (connectors on the claude.ai website) can't connect.
 
+### Editing an agent’s access
+
+In My settings → Agents, choose **Edit access** beside your key. Use **Folder…** to add a folder, the
+× to remove one, or switch between **Read** and **Read and write**. Press **Save**. Removing a folder
+removes its own rule. If a parent folder or the whole place still grants access, that broader rule applies.
+
+With your signed-in page cookie, get your keys from `GET /api/keys`. Send the key’s `id` and the complete
+replacement limit to `POST /api/keys` with `X-Fileflop: 1` and `Content-Type: application/json`. For example,
+to read Notes and write in Drafts, replace the example ids with your key and place ids.
+
+```json
+{"Edit":{"id":"k123","change":false,"limit":{"pads":false,"places":[
+  {"root":"r123","path":"/Notes","change":false},
+  {"root":"r123","path":"/Drafts","change":true}
+]}}}
+```
+
+As with `Make`, the outer `change` supplies the default for omitted folder choices and `pads_change`.
+Include every rule you want to keep, including Scratchpad access. Choose at least one place, folder or
+the Scratchpad. Only the owner can edit an agent key. Script keys and bearer-authenticated requests
+cannot be used for this operation. The response contains the updated `keys` and `"made": null`.
+The name, expiry and secret stay the same. Fileflop checks the new access on the next MCP call,
+including when redeeming an earlier upload or download ticket. No reconnect is needed.
+
 ## When something is refused
 
 The answer is a plain sentence, with:

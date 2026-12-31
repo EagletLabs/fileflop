@@ -72,7 +72,7 @@ pub struct Key {
     /// The id of the person it belongs to.
     pub owner: String,
     pub name: String,
-    /// May change things; false: may only look.
+    /// Default for permissions omitted by older keys. Explicit per-place choices take precedence.
     pub change: bool,
     /// The last day it works, "2027-03-31", in the server's own time zone; empty: no end.
     #[serde(default)]
@@ -165,7 +165,8 @@ fn find<'a>(a: &'a Accounts, secret: &str, today: chrono::NaiveDate) -> (Option<
 }
 
 fn info(a: &Accounts, k: &Key) -> KeyInfo {
-    KeyInfo { id: k.id.clone(), name: k.name.clone(), change: k.change, made: k.made, last_used: k.last_used, last_day: k.last_day.clone(), start: k.start.clone(), owner: a.user(&k.owner).map(|u| u.name.clone()).unwrap_or_default(), limit: k.limit.clone() }
+    let change = k.limit.as_ref().map(|l| l.writes(k.change).contains(&true)).unwrap_or(k.change);
+    KeyInfo { id: k.id.clone(), name: k.name.clone(), change, made: k.made, last_used: k.last_used, last_day: k.last_day.clone(), start: k.start.clone(), owner: a.user(&k.owner).map(|u| u.name.clone()).unwrap_or_default(), limit: k.limit.clone() }
 }
 
 fn of(a: &Accounts, owner: &str) -> Vec<KeyInfo> {
@@ -307,7 +308,7 @@ pub fn all(req: Request, app: &App, user: &User) {
     respond(req, json(&keys));
 }
 
-/// `POST /api/keys`: make a key, or end one (one's own; an admin anyone's).
+/// `POST /api/keys`: make a key, edit its access, or end one (one's own; an admin anyone's).
 pub fn change(mut req: Request, app: &App, user: &User) {
     let op: KeyOp = match read_json(&mut req) {
         Ok(o) => o,
@@ -332,6 +333,30 @@ pub fn change(mut req: Request, app: &App, user: &User) {
             }
             crate::log::key_changed(user, None, &key.name, if each { "Made a key for other programs (read, and write in some places)" } else if key.change { "Made a key for other programs (read and write)" } else { "Made a key for other programs (read only)" });
             Ok(KeyAnswer { made: Some(secret), keys: of(&a, &user.id) })
+        }
+        KeyOp::Edit { id, change, limit } => {
+            let mine = |k: &Key| k.id == id && k.owner == user.id && k.limit.is_some();
+            let missing = || problem(404, "That key isn't there any more.");
+            if !app.accounts.lock().unwrap().keys.iter().any(mine) {
+                return Err(missing());
+            }
+            // Looking up places also takes the accounts lock. Check ownership again in case of revocation.
+            let limit = checked(app, user, limit, change)?;
+            let mut a = app.accounts.lock().unwrap();
+            let i = a.keys.iter().position(mine).ok_or_else(missing)?;
+            let key = &mut a.keys[i];
+            let old = key.clone();
+            // Keep the entire hash, including its prefix. Older servers recognise limited: but ignore
+            // individual permissions, so their fallback must be read-only for a mixed grant.
+            let writes = limit.writes(change);
+            key.change = writes.contains(&true) && !(key.hash.starts_with(LIMITED_HASH) && writes.contains(&false));
+            key.limit = Some(limit);
+            if let Err(e) = saved(&a) {
+                a.keys[i] = old;
+                return Err(e);
+            }
+            crate::log::key_changed(user, None, &old.name, "Changed access for an agent key");
+            Ok(KeyAnswer { made: None, keys: of(&a, &user.id) })
         }
         KeyOp::End { id } => {
             let mut a = app.accounts.lock().unwrap();

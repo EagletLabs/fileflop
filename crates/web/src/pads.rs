@@ -266,6 +266,8 @@ pub struct OpenPad {
     focus: bool,
     /// The title takes the cursor at the next frame: a pad opens with the cursor in its name.
     focus_title: bool,
+    /// A newly created pad can also have a suggested file name or copy title.
+    select_title: bool,
     /// The text read as Markdown for the preview, and the mark of the text it was read from.
     preview: Option<(u64, Vec<crate::markdown::Block>)>,
     /// The boxes of the check lines (`check_boxes`), and the mark of the text they were found in.
@@ -275,7 +277,7 @@ pub struct OpenPad {
 }
 
 impl OpenPad {
-    fn new(open: &PadOpen) -> OpenPad {
+    fn new(open: &PadOpen, created: bool) -> OpenPad {
         OpenPad {
             client: PadClient::new(open, &net::page_name()),
             info: open.info.clone(),
@@ -293,6 +295,7 @@ impl OpenPad {
             cursor_moves: Vec::new(),
             focus: false,
             focus_title: true,
+            select_title: created || open.info.title == NEW_TITLE,
             preview: None,
             boxes: None,
             counted: None,
@@ -378,6 +381,10 @@ impl FileflopApp {
     }
 
     pub fn pad_open(&mut self, id: &str) {
+        self.pad_fetch(id, false);
+    }
+
+    fn pad_fetch(&mut self, id: &str, created: bool) {
         if self.pad_is(id) {
             self.pads.show_list = false;
             return;
@@ -391,7 +398,7 @@ impl FileflopApp {
             app.pads.opening = None;
             match r {
                 Ok(open) => {
-                    app.pads.open = Some(OpenPad::new(&open));
+                    app.pads.open = Some(OpenPad::new(&open, created));
                     app.pads.show_list = false;
                 }
                 Err(e) => {
@@ -421,7 +428,7 @@ impl FileflopApp {
         self.post("/api/pad/new", &PadNew { title: title.to_string(), text: text.to_string() }, |app, r: Result<PadInfo, String>| match r {
             Ok(info) => {
                 app.go(Place::Pads);
-                app.pad_open(&info.id);
+                app.pad_fetch(&info.id, true);
                 app.pads_load();
             }
             Err(e) => app.oops(e),
@@ -437,7 +444,7 @@ impl FileflopApp {
         self.post("/api/pad/from-file", &body, |app, r: Result<PadInfo, String>| match r {
             Ok(info) => {
                 app.go(Place::Pads);
-                app.pad_open(&info.id);
+                app.pad_fetch(&info.id, true);
                 app.pads_load();
             }
             Err(e) => app.oops(e),
@@ -1222,11 +1229,8 @@ impl FileflopApp {
             if std::mem::take(&mut pad.focus_title) {
                 r.request_focus();
                 // A name nobody chose yet is selected, so typing takes its place.
-                if pad.title == NEW_TITLE {
-                    let mut state = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-                    let at = |i: usize| egui::text::CCursor::new(i);
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(0), at(pad.title.chars().count()))));
-                    egui::TextEdit::store_state(ui.ctx(), r.id, state);
+                if pad.select_title {
+                    select_name(&r, &pad.title);
                 }
             }
             rename = r.lost_focus();
@@ -1766,6 +1770,16 @@ impl FileflopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_generated_pad_title_is_selected_on_creation() {
+        let mut open = PadOpen::default();
+        open.info.title = "Report (copy)".into();
+        assert!(OpenPad::new(&open, true).select_title);
+        assert!(!OpenPad::new(&open, false).select_title);
+        open.info.title = NEW_TITLE.into();
+        assert!(OpenPad::new(&open, false).select_title);
+    }
 
     #[test]
     fn finds_are_counted_in_characters_whatever_the_capitals() {

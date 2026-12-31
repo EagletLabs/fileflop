@@ -143,6 +143,12 @@
     "fr": "Un programme qui l'utilise est refusé à partir de là. Cette action est irréversible.",
     "es": "Un programa que la use será rechazado desde entonces. Esto no se puede deshacer."
   },
+  "Edit access": {
+    "nl": "Toegang aanpassen",
+    "de": "Zugriff ändern",
+    "fr": "Modifier l’accès",
+    "es": "Editar acceso"
+  },
   "Revoke": {
     "nl": "Intrekken",
     "de": "Widerrufen",

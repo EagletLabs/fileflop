@@ -6,6 +6,14 @@ use crate::theme::{display, font, mono, Pal};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
 use std::sync::Arc;
 
+/// Select the suggested name once, when its field opens.
+pub fn select_name(r: &Response, name: &str) {
+    let mut state = egui::TextEdit::load_state(&r.ctx, r.id).unwrap_or_default();
+    let at = |i: usize| egui::text::CCursor::new(i);
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(0), at(name.chars().count()))));
+    egui::TextEdit::store_state(&r.ctx, r.id, state);
+}
+
 /// One line of text, cut with "…" when it's wider than `width`.
 pub fn elided(p: &egui::Painter, text: &str, font: egui::FontId, color: Color32, width: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
