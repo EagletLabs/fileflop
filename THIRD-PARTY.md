@@ -14,6 +14,15 @@ Built into Fileflop from `assets/fonts`, each under the SIL Open Font License 1.
 | Manrope (The Manrope Project Authors) | `OFL-Manrope.txt` |
 | JetBrains Mono (The JetBrains Mono Project Authors) | `OFL-JetBrainsMono.txt` |
 
+## The drawing editor
+
+`.excalidraw` drawings are edited with the editor of [Excalidraw RS](https://github.com/Venom-a/excalidraw-rs)
+(MIT License), copied into `crates/draw` without its desktop parts. It is a port of
+[Excalidraw](https://github.com/excalidraw/excalidraw) (MIT) and follows
+[roughjs](https://github.com/rough-stuff/rough) (MIT) and
+[perfect-freehand](https://github.com/steveruizok/perfect-freehand) (MIT). Its hand-drawn and other fonts are
+built into the page. In the image, the licences are in `licenses/draw/`.
+
 ## stl-thumb
 
 3D model thumbnails are drawn by Fileflop's own code with the camera, light, colours and shading of

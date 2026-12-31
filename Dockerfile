@@ -109,6 +109,7 @@ COPY --from=build /out/fileflop /usr/local/bin/fileflop
 COPY --from=build /out/web /usr/share/fileflop/web
 COPY LICENSE THIRD-PARTY.md /usr/share/doc/fileflop/
 COPY assets/fonts/OFL-*.txt /usr/share/doc/fileflop/licenses/
+COPY crates/draw/LICENSE crates/draw/licenses/*.txt /usr/share/doc/fileflop/licenses/draw/
 COPY --from=notices / /usr/share/doc/fileflop/
 
 ENV FILEFLOP_DATA=/data \

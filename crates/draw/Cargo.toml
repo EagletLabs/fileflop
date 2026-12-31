@@ -1,0 +1,27 @@
+[package]
+name = "fileflop-draw"
+description = "Fileflop's drawing editor: the editor of Excalidraw RS (MIT) without its desktop parts"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+repository.workspace = true
+
+[dependencies]
+egui = { version = "0.38.1", features = ["default_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+base64 = "0.22"
+crc32fast = "1.5"
+flate2 = "1.1"
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+resvg = { version = "0.51.0", default-features = false, features = ["fontdb"] }
+rustybuzz = "0.20.1"
+tiny-skia = "0.12.0"
+unicode-bidi = "0.3.18"
+unicode-segmentation = "1.14"
+web-time = "1"
+rand = "0.10.5"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }

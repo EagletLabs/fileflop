@@ -1,0 +1,33 @@
+# Where this editor comes from
+
+Excalidraw RS (<https://github.com/Venom-a/excalidraw-rs>, MIT), version 1.8.0, commit
+`e523854` (its licence is `LICENSE`, and those of what it takes from others are in `licenses/`).
+
+It is copied, not a dependency: the original is a desktop app whose library needs windows, file dialogs, the
+computer's clipboard and fonts, and network code, none of which builds for a web page.
+
+## What was taken
+
+`src/`: canvas, chart, chart_window, color, commands, convert, crop, editor, elbow, embed, export, fill, find,
+flowchart, fonts, freehand, geom, hyperlink, icons, keys, lang, minimap, model, note, numbers, pick, pie,
+raster, recognize, rough, shape, sheets, snapping, text, trail, typing, ui. `assets/fonts`, and of
+`assets/locales` and `assets/ours` the five languages Fileflop has.
+
+## What is different
+
+- `app.rs`: written anew from the original's editing methods; what the page has to do goes out as `Out`.
+- `lib.rs`, `tests.rs`, `fixtures/`: Fileflop's.
+- `present.rs`: only which elements are on which frame. `side.rs`: only the panel for finding words.
+- `ui.rs`: the menu bar is the page's (close, name, save); no tabs, title bar, file and help menus, export,
+  preferences, library, AI or web embed tools; a short list of fonts.
+- `commands.rs`, `keys.rs`: without what was taken out.
+- `text.rs`, `fonts.rs`, `raster.rs`: no fonts of the computer; egui's own font and Noto Emoji stand in.
+  (So letters of scripts neither has, as Arabic, Hebrew and Chinese, show as boxes. The words stay in the file.)
+- `hyperlink.rs`: a link is shown, never opened.
+- Left out: AI, MCP and agents, updates, public libraries, the person's library, slides and presenting, PDF
+  and PowerPoint export, tabs, file windows and everything for one desktop system.
+
+## Updating
+
+Compare the commit above with a newer one of the original (`git diff e523854 <new> -- src assets licenses`),
+bring the changes into the files above, run `cargo test -p fileflop-draw`, and write the new commit here.
