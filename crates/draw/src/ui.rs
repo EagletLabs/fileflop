@@ -594,9 +594,16 @@ impl App {
                         self.out.push(Out::Save);
                     }
                 }
-                if !bar.state.is_empty() && !tight {
+                // (A narrow window keeps what matters: a problem, or that nothing can be saved. Cut short there, so
+                // the name keeps room; the whole of it shows on hovering.)
+                if !bar.state.is_empty() && (!tight || bar.state_bad || !bar.may_save) {
                     let color = if bar.state_bad { BAD } else { ui.visuals().weak_text_color() };
-                    ui.label(RichText::new(&bar.state).size(12.0).color(color));
+                    let text = RichText::new(&bar.state).size(12.0).color(color);
+                    let most = if tight { ui.available_width() * 0.55 } else { ui.available_width() };
+                    ui.scope(|ui| {
+                        ui.set_max_width(most);
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(&bar.state);
+                    });
                 }
                 if !bar.others.is_empty() && !tight {
                     ui.add(egui::Label::new(RichText::new(&bar.others).size(12.0).weak()).truncate()).on_hover_text(&bar.others);

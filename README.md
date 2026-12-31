@@ -755,8 +755,8 @@ person in a shared section, or by another program in a folder that is open (look
 this each page keeps one connection to the server open (`/api/events`). A proxy in front of Fileflop must pass
 that answer on as it comes (no buffering) and not cut it within half a minute; if it can't, the page looks again
 by itself every half minute. Fileflop runs as one server: two copies behind one address wouldn't tell each other.
-Uploads are big requests: a proxy must let `/api/upload`, `/api/upload/piece` (pieces up to 16 MB), `/api/remote/upload`
-and `/api/edit/save` through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
+Uploads are big requests: a proxy must let `/api/upload`, `/api/upload/piece` (pieces up to 16 MB), `/api/remote/upload`,
+`/api/edit/save` and `/api/text/save` (a drawing with pictures) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
 
 **Audit log access.** Only Admins have access by default. In Control panel → Users or Groups, an Admin can
 turn on “Allow viewing the audit log” for a person or group. A direct grant or any group grant is enough.

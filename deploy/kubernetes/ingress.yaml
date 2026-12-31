@@ -31,7 +31,7 @@ spec:
                 port:
                   name: http
 ---
-# Uploads and saves from the editors: big files, passed on as they arrive (Fileflop reads them on threads of
+# Uploads and saves from the editors (a drawing with pictures is saved through /api/text/save): big files, passed on as they arrive (Fileflop reads them on threads of
 # their own), and slow ones given time. The same host; nginx joins the two. Files bigger than 32 MB go up in
 # pieces of 16 MB to /api/upload/piece: these paths are exact, so it is listed on its own (left out, the pieces
 # would meet the 10m limit above and every big upload would fail).
@@ -57,3 +57,4 @@ spec:
           - { path: /api/upload/piece, pathType: Exact, backend: { service: { name: fileflop, port: { name: http } } } }
           - { path: /api/remote/upload, pathType: Exact, backend: { service: { name: fileflop, port: { name: http } } } }
           - { path: /api/edit/save, pathType: Exact, backend: { service: { name: fileflop, port: { name: http } } } }
+          - { path: /api/text/save, pathType: Exact, backend: { service: { name: fileflop, port: { name: http } } } }

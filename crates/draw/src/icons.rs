@@ -196,33 +196,3 @@ pub fn paint(painter: &Painter, rect: Rect, icon: &str, color: Color32, width: f
         }
     }
 }
-
-/// The app's own: a pencil on a rounded square.
-pub fn app_icon(size: u32) -> tiny_skia::Pixmap {
-    use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Transform};
-    let mut pm = Pixmap::new(size, size).expect("a valid size");
-    let paint = |r, g, b| {
-        let mut p = Paint::default();
-        p.set_color_rgba8(r, g, b, 255);
-        p
-    };
-    let path = |pts: &[(f32, f32)]| {
-        let mut b = PathBuilder::new();
-        for (i, (x, y)) in pts.iter().enumerate() {
-            if i == 0 { b.move_to(*x, *y) } else { b.line_to(*x, *y) }
-        }
-        b.close();
-        b.finish().expect("not empty")
-    };
-    let t = Transform::from_scale(size as f32 / 64.0, size as f32 / 64.0);
-    let square = path(&[(10.0, 10.0), (54.0, 10.0), (54.0, 54.0), (10.0, 54.0)]);
-    let round = tiny_skia::Stroke { width: 16.0, line_join: LineJoin::Round, ..Default::default() };
-    let violet = paint(0x69, 0x65, 0xdb);
-    pm.fill_path(&square, &violet, FillRule::Winding, t, None);
-    pm.stroke_path(&square, &violet, &round, t, None);
-    let pencil = path(&[(14.0, 50.0), (18.0, 36.0), (42.0, 12.0), (52.0, 22.0), (28.0, 46.0)]);
-    pm.fill_path(&pencil, &paint(255, 255, 255), FillRule::Winding, t, None);
-    let tip = path(&[(14.0, 50.0), (16.0, 43.0), (21.0, 48.0)]);
-    pm.fill_path(&tip, &paint(0x1e, 0x1e, 0x1e), FillRule::Winding, t, None);
-    pm
-}

@@ -3457,7 +3457,7 @@ impl FileflopApp {
     /// Looks at a file. A name of no known kind is read as text; when it isn't text, the viewer says so, or
     /// (`download_binary`: a double-click) it is downloaded at once instead.
     pub fn look_at(&mut self, e: Entry, download_binary: bool) {
-        if self.draws(&e) {
+        if self.draws(&e) && e.size <= fileflop_shared::api::DRAWING_EDIT_MOST {
             return self.open_drawing(&e);
         }
         // (All the pages, as a PDF, asked for beside the picture of the first.)
