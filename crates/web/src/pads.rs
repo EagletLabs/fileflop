@@ -1595,6 +1595,7 @@ impl FileflopApp {
                     if let Some(t) = fixed {
                         pad.editor = t;
                     }
+                    follow_selection(ui, &out, !wrap, gutter);
                     let r = &out.response;
                     #[cfg(target_arch = "wasm32")]
                     if !read_only && r.enabled() {

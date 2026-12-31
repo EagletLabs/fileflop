@@ -889,6 +889,7 @@ impl FileflopApp {
                             .desired_rows(1)
                             .layouter(&mut layouter)
                             .show(ui);
+                        crate::widgets::follow_selection(ui, &out, wrap.is_infinite(), 0.0);
                         if find.open {
                             // (The text doesn't change while it is looked at: its length tells it.)
                             find.refresh(text, text.len() as u64);
