@@ -321,7 +321,8 @@ fn hatching_is_bounded_in_work() {
     let fill = file_of(vec![with(json!({"type": "line", "points": zigzag, "width": 16_000, "height": 16_000, "strokeWidth": 1, "fillStyle": "cross-hatch"}))], json!({}));
     let started = std::time::Instant::now();
     assert!(safe("fill-10k-16000", &fill));
-    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    // (Only against a hang: a slow test machine takes 25 s. The work itself is bounded in rough.rs's own test.)
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 
 #[test]
