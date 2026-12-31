@@ -459,47 +459,123 @@ window.addEventListener("beforeunload", (e) => {
   if (window.fileflopUploading) { e.preventDefault(); e.returnValue = ""; }
 });
 
+// A tab left open keeps running the version it was opened with, while the server moves on: what is new doesn't
+// work there until a reload. The page's mark is looked at when the tab is come back to, and now and then; never
+// reloaded by itself, for something may be half written.
+// Whether something typed is still on its way to the server (set once the page runs).
+let unsaved = () => false;
+if (VERSION) {
+  const words = {
+    en: ["Fileflop has been updated.", "Reload", "Close", "What you typed isn't saved yet."],
+    nl: ["Fileflop is bijgewerkt.", "Herladen", "Sluiten", "Wat je typte is nog niet bewaard."],
+    de: ["Fileflop wurde aktualisiert.", "Neu laden", "Schließen", "Das Getippte ist noch nicht gespeichert."],
+    fr: ["Fileflop a été mis à jour.", "Recharger", "Fermer", "Votre saisie n’est pas encore enregistrée."],
+    es: ["Fileflop se ha actualizado.", "Recargar", "Cerrar", "Lo que escribiste aún no se ha guardado."],
+  };
+  let asked = 0, bar, latest, dismissed;
+  const show = () => {
+    const [text, reload, shut, notYet] = words[document.documentElement.lang] || words.en;
+    bar = document.createElement("div");
+    bar.setAttribute("role", "status");
+    bar.style.cssText = "position:fixed;left:8px;right:8px;top:12px;margin:0 auto;width:fit-content;box-sizing:border-box;"
+      + "z-index:1000;display:flex;flex-wrap:wrap;justify-content:center;gap:8px 12px;align-items:center;"
+      + "padding:8px 8px 8px 16px;border-radius:10px;background:#1c2030;color:#fff;"
+      + "box-shadow:0 4px 18px rgba(0,0,0,.35);font:14px system-ui,sans-serif;text-align:center";
+    // (A press on the notice leaves the keyboard where it is, in the pad.)
+    bar.addEventListener("mousedown", e => e.preventDefault());
+    const said = document.createElement("span");
+    said.textContent = text;
+    const button = document.createElement("button");
+    button.textContent = reload;
+    button.style.cssText = "border:0;border-radius:6px;padding:6px 14px;font:inherit;cursor:pointer;background:#fff;color:#1c2030";
+    // What was typed last is sent first. When that doesn't work, it says so, and the next press reloads anyway.
+    let anyway = false, waiting = false;
+    button.onclick = async () => {
+      if (waiting) return;
+      waiting = true;
+      const until = Date.now() + 8000;
+      // (A moment first: the last keys may not have been taken in yet.)
+      do await new Promise(done => setTimeout(done, 100));
+      while (!anyway && unsaved() && Date.now() < until);
+      waiting = false;
+      if (!anyway && unsaved()) {
+        anyway = true;
+        said.textContent = notYet;
+        return;
+      }
+      location.reload();
+    };
+    // (Can be put away: it lies over the top line, and the person may want to finish first.)
+    const close = document.createElement("button");
+    close.textContent = "×";
+    close.setAttribute("aria-label", shut);
+    close.style.cssText = "border:0;background:none;color:inherit;font:20px/1 system-ui,sans-serif;cursor:pointer;padding:2px 6px";
+    close.onclick = () => {
+      // (Closed with the keyboard: back to the page.)
+      if (bar.contains(document.activeElement)) document.getElementById("fileflop").focus();
+      dismissed = latest;
+      bar.remove();
+      bar = undefined;
+    };
+    // (The two stay together when the notice wraps.)
+    const both = document.createElement("span");
+    both.style.cssText = "display:flex;gap:6px;align-items:center";
+    both.append(button, close);
+    bar.append(said, both);
+    document.body.append(bar);
+  };
+  const look = async () => {
+    if (document.hidden || Date.now() - asked < 30000) return;
+    asked = Date.now();
+    let mark;
+    try {
+      const answer = await fetch("/", { cache: "no-cache" });
+      if (answer.ok) mark = (await answer.text()).match(/\/start\.js(\?v=[0-9a-f]+)"/)?.[1];
+    } catch { return; }
+    if (!mark || mark === VERSION) return;
+    latest = mark;
+    // Put away for this update; a later one is told again.
+    if (!bar && mark !== dismissed) show();
+  };
+  window.addEventListener("focus", look);
+  document.addEventListener("visibilitychange", look);
+  setInterval(look, 5 * 60000);
+}
+
 try {
-  const { default: init, WebHandle } = await import("./fileflop_web.js" + VERSION);
+  const { default: init, WebHandle, PasteTrouble } = await import("./fileflop_web.js" + VERSION);
   await init({ module_or_path: new URL("./fileflop_web_bg.wasm" + VERSION, import.meta.url) });
   const handle = new WebHandle();
   await handle.start(document.getElementById("fileflop"));
-  // eframe suppresses every canvas menu. Let the native one through on Shift or a known refusal.
-  // Firefox and Safari have no clipboard-read permission query and may offer a Paste button.
+  unsaved = () => handle.pad_unsaved();
+  // Right-click in a pad pastes. eframe suppresses every canvas menu: the browser's own is let through on Shift,
+  // and when the clipboard can't be read (then the page says why, and which keys paste).
+  // Firefox and Safari have no clipboard-read permission query and may show a Paste button.
   let clipboardPermission;
   navigator.permissions?.query({ name: "clipboard-read" }).then(p => { clipboardPermission = p; }).catch(() => {});
-  const canvas = document.getElementById("fileflop");
-  let pending;
-  canvas.addEventListener("mousedown", e => {
-    pending = undefined;
-    if (!e.isTrusted || e.button !== 2 || e.shiftKey || !navigator.clipboard?.readText || clipboardPermission?.state === "denied") return;
+  const mac = /Mac/.test(navigator.platform);
+  const trouble = () => !navigator.clipboard?.readText ? PasteTrouble.Unavailable
+    : clipboardPermission?.state === "denied" ? PasteTrouble.Blocked : undefined;
+  // Everything happens at the menu event. It comes at the press or at the release, by system and setting; a read
+  // started at the press is lost where the browser's Paste button then takes the release and the menu event.
+  document.getElementById("fileflop").addEventListener("contextmenu", e => {
+    // Only the right button: on a Mac, Ctrl + click and Ctrl + drag stay what they were.
+    if (!e.isTrusted || e.button !== 2 || (mac && e.ctrlKey)) return;
     const click = handle.pad_click(e.clientX, e.clientY);
     if (!click) return;
-    // Start during activation. If the read fails before contextmenu, the browser can still show its menu.
-    try {
-      const request = { click, read: navigator.clipboard.readText() };
-      pending = request;
-      request.read.catch(() => { if (pending === request) pending = undefined; });
-    } catch { click.free(); }
-  }, true);
-  // A canceled mouse gesture can end without a menu. Do not retain its clipboard contents.
-  canvas.addEventListener("mouseup", () => {
-    const request = pending;
-    if (request) setTimeout(() => { if (pending === request) pending = undefined; }, 0);
-  }, true);
-  canvas.addEventListener("contextmenu", e => {
-    if (!e.isTrusted || e.button !== 2) return;
-    const request = pending;
-    pending = undefined;
-    if (!request || e.shiftKey) {
-      const click = handle.pad_click(e.clientX, e.clientY);
-      if (click) { click.free(); e.stopImmediatePropagation(); }
+    e.stopImmediatePropagation();
+    const why = trouble();
+    if (e.shiftKey || why !== undefined) {
+      // The browser's menu opens. Without Shift, the person asked for a paste: say why there was none.
+      click.free();
+      if (!e.shiftKey) handle.pad_trouble(why);
       return;
     }
-    e.stopImmediatePropagation();
     e.preventDefault();
-    // A canceled event cannot be replayed if a prompt is dismissed later.
-    request.read.then(text => handle.pad_paste(request.click, text), () => handle.pad_paste(request.click));
+    // A question or a Paste button of the browser can be far from the click, or not noticed: say what is wanted.
+    const slow = setTimeout(() => handle.pad_trouble(PasteTrouble.Waiting), 400);
+    const done = text => { clearTimeout(slow); handle.pad_paste(click, text); };
+    try { navigator.clipboard.readText().then(done, () => done()); } catch { done(); }
   }, true);
   loading.style.display = "none";
   // When the page stops because of a fault, say so instead of showing a frozen picture.

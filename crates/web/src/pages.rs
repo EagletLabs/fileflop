@@ -1819,6 +1819,8 @@ impl FileflopApp {
         }
         let pal = self.pal;
         egui::Area::new(egui::Id::unique("toasts")).anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -crate::uploads::above_uploads(ctx, 22.0))).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
+            // (A long message wraps in a small window: the window less its margins, the dot and the edges.)
+            let room = (ctx.content_rect().width() - 72.0).max(80.0);
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
                 for t in &self.toasts {
                     let fade = ((TOAST_SECONDS - t.at.elapsed().as_secs_f32()) / 0.4).clamp(0.0, 1.0);
@@ -1827,7 +1829,8 @@ impl FileflopApp {
                         ui.horizontal(|ui| {
                             let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 4.0, if t.bad { pal.danger } else { pal.good }.gamma_multiply(fade));
-                            ui.label(RichText::new(&t.text).font(font(13.5)).color(ink.gamma_multiply(fade)));
+                            let words = ui.painter().layout(t.text.clone(), font(13.5), ink.gamma_multiply(fade), room);
+                            ui.label(words);
                         });
                     });
                     ui.add_space(4.0);

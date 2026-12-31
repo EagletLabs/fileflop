@@ -45,10 +45,26 @@ pub struct PadClick {
     at: usize,
 }
 
+/// Why a right-click in a pad hasn't put text there, as start.js sees it.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+#[derive(Clone, Copy)]
+pub enum PasteTrouble {
+    /// The browser is asking: its question or its Paste button can be easy to miss.
+    Waiting,
+    /// The person (or whoever manages the browser) has refused the clipboard.
+    Blocked,
+    /// The browser gives pages no way to read it (no https, or an old browser).
+    Unavailable,
+}
+
 #[derive(Default)]
 pub struct PadsState {
     #[cfg(target_arch = "wasm32")]
     pub(crate) hit: Option<PadHit>,
+    /// What was last said about a paste, to take it away again.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    paste_said: Option<String>,
     pub list: Vec<PadInfo>,
     pub loaded: bool,
     pub open: Option<OpenPad>,
@@ -674,21 +690,64 @@ impl FileflopApp {
         Some(PadClick { pad: p.id().to_owned(), mark: mark_of(hit.galley.text()), at })
     }
 
+    /// The keys that paste in this browser whatever it thinks of the right-click.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn paste_keys(&self) -> &'static str {
+        if self.ctx.os() == egui::os::OperatingSystem::Mac { "Cmd+V" } else { "Ctrl+V" }
+    }
+
+    /// Whether what was typed in the open pad is still to reach the server.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn pad_unsaved(&self) -> bool {
+        self.pads.open.as_ref().is_some_and(|p| !p.client.in_step())
+    }
+
+    /// Takes away what was last said about pasting: there is one such message at a time.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn paste_unsay(&mut self) {
+        if let Some(old) = self.pads.paste_said.take() {
+            self.toasts.retain(|s| s.text != old);
+        }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn paste_say(&mut self, text: String) {
+        self.paste_unsay();
+        self.pads.paste_said = Some(text.clone());
+        self.toast(text);
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn pad_trouble(&mut self, why: PasteTrouble) {
+        let keys: &[(&str, &dyn std::fmt::Display)] = &[("keys", &self.paste_keys())];
+        self.paste_say(match why {
+            PasteTrouble::Waiting => t("To paste, allow the clipboard or press the Paste button your browser shows.").to_string(),
+            PasteTrouble::Blocked => tf("The browser blocks the clipboard. Allow it beside the address, or press {keys}.", keys),
+            PasteTrouble::Unavailable => tf("This browser can't paste with a right-click here. Press {keys}.", keys),
+        });
+    }
+
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn pad_paste(&mut self, click: PadClick, text: Option<String>) {
         use egui::text::{CCursor, CCursorRange};
-        let Some(text) = text.filter(|s| !s.is_empty()) else {
-            self.toast(t("No text pasted. Shift + right-click opens the browser menu."));
+        // (The read has ended: "allow the clipboard" has had its use.)
+        self.paste_unsay();
+        let Some(text) = text else {
+            self.paste_say(tf("No text pasted. Press {keys} to paste.", &[("keys", &self.paste_keys())]));
             return;
         };
+        if text.is_empty() {
+            self.paste_say(t("The clipboard has no text. Copy something first.").to_string());
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         if self.pads.hit.is_none() {
-            self.toast(t("The pad changed. Click again to paste."));
+            self.paste_say(t("The pad changed. Click again to paste.").to_string());
             return;
         }
         let Some(p) = self.pads.open.as_mut().filter(|p| p.id() == click.pad && !p.info.read_only
             && p.looking.is_none() && self.dialog.is_none() && mark_of(&p.editor) == click.mark) else {
-            self.toast(t("The pad changed. Click again to paste."));
+            self.paste_say(t("The pad changed. Click again to paste.").to_string());
             return;
         };
         let text = text.replace("\r\n", "\n");
@@ -1870,6 +1929,37 @@ mod tests {
         // A second answer to the old click must not overwrite an intervening edit.
         app.pad_paste(click(), Some("late".into()));
         assert_eq!(app.pads.open.unwrap().editor, "é🐟ä\nbz");
+    }
+
+    #[test]
+    fn a_right_click_that_cannot_paste_says_so() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Nix);
+        let mut app = FileflopApp::new(&ctx);
+        for why in [PasteTrouble::Waiting, PasteTrouble::Blocked, PasteTrouble::Unavailable] {
+            app.pad_trouble(why);
+        }
+        app.pad_paste(PadClick { pad: "note".into(), mark: 0, at: 0 }, None);
+        let said: Vec<&str> = app.toasts.iter().map(|s| s.text.as_str()).collect();
+        // One at a time, the last.
+        assert_eq!(said, ["No text pasted. Press Ctrl+V to paste."]);
+        app.pad_paste(PadClick { pad: "note".into(), mark: 0, at: 0 }, Some(String::new()));
+        let said: Vec<&str> = app.toasts.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(said, ["The clipboard has no text. Copy something first."]);
+    }
+
+    #[test]
+    fn a_paste_that_worked_takes_the_question_away() {
+        let mut app = FileflopApp::new(&egui::Context::default());
+        let mut open = PadOpen { text: "x".into(), ..Default::default() };
+        open.info.id = "note".into();
+        app.pads.open = Some(OpenPad::new(&open, false));
+        app.toast("something else");
+        app.pad_trouble(PasteTrouble::Waiting);
+        assert!(!app.pad_unsaved());
+        app.pad_paste(PadClick { pad: "note".into(), mark: mark_of("x"), at: 1 }, Some("y".into()));
+        assert_eq!(app.toasts.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["something else"]);
+        assert!(app.pad_unsaved(), "not yet at the server");
     }
 
     #[test]

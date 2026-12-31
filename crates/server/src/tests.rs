@@ -2364,6 +2364,11 @@ fn the_server_lets_in_only_who_signed_in() {
     let (status, tag, first, head) = front("");
     assert!(status == 200 && first.contains("/start.js?v=") && !first.contains("?v=page") && head.contains("Content-Security-Policy: default-src 'self'"), "{first}");
     assert_eq!(front(&tag).0, 304);
+    // The same bytes written at another time (the image for the other kind of processor) are the same version.
+    let script = web.join("fileflop_web.js");
+    let made = std::fs::metadata(&script).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&script).unwrap().set_modified(made - std::time::Duration::from_secs(150)).unwrap();
+    assert_eq!(front(&tag).0, 304, "another time is no update");
     std::fs::write(web.join("fileflop_web.js"), b"another").unwrap();
     let (status, _, second, _) = front(&tag);
     assert!(status == 200 && second != first);
