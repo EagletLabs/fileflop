@@ -699,7 +699,7 @@ fn block(ui: &mut Ui, b: &Block, look: &mut Look, n: usize, depth: usize, d: &mu
         Block::Image { alt, src, link } => match (look.pictures)(src) {
             Pic::Ready(tex) => {
                 d.next();
-                let [w, h] = tex.size();
+                let [w, h] = tex.resolution();
                 let scale = (ui.available_width() / w as f32).min(1.0);
                 let size = egui::vec2(w as f32, h as f32) * scale;
                 let (r, resp) = ui.allocate_exact_size(size, if link.is_some() { Sense::click() } else { Sense::hover() });

@@ -1566,7 +1566,7 @@ impl FileflopApp {
     /// Where the logo goes inside the square `r`: all of it, its sides kept as they are (a picture of its own
     /// needn't be square).
     pub fn logo_in(&self, r: egui::Rect) -> egui::Rect {
-        let [w, h] = self.logo.size();
+        let [w, h] = self.logo.resolution();
         let k = r.width().min(r.height()) / (w.max(h).max(1) as f32);
         egui::Rect::from_center_size(r.center(), egui::vec2(w as f32 * k, h as f32 * k))
     }

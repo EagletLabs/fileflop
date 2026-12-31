@@ -802,7 +802,7 @@ impl FileflopApp {
             ViewContent::Picture(tex) => {
                 ui.painter().rect_filled(area, CornerRadius::same(14), stage);
                 let resp = ui.interact(area, ui.scope_id().with("stage"), Sense::click_and_drag());
-                let [tw, th] = tex.size();
+                let [tw, th] = tex.resolution();
                 let fit = ((area.width() - 24.0) / tw as f32).min((area.height() - 24.0) / th as f32).min(1.0);
                 if resp.hovered() {
                     let scroll = ui.input(|i| i.smooth_scroll_delta.y);

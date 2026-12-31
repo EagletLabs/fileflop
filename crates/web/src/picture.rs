@@ -1547,7 +1547,7 @@ impl eframe::App for Taker {
             ctx.request_screenshot(move |image| {
                 let (w, h) = (image.width() as u32, image.height() as u32);
                 let mut bytes = Vec::with_capacity((w * h * 4) as usize);
-                for p in &image.pixels {
+                for p in image.pixels() {
                     bytes.extend_from_slice(&p.to_array());
                 }
                 let saved = match image::RgbaImage::from_raw(w, h, bytes) {

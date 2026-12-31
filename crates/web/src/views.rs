@@ -43,7 +43,7 @@ pub const ROW_HEIGHT: f32 = 44.0;
 
 /// Paints a picture into `rect`: filling it (cropped) or fitted inside it.
 pub fn paint_texture(ui: &Ui, tex: &egui::TextureHandle, rect: Rect, cover: bool, radius: u8) {
-    let [tw, th] = tex.size();
+    let [tw, th] = tex.resolution();
     if tw == 0 || th == 0 {
         return;
     }
