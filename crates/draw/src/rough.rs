@@ -684,6 +684,18 @@ fn straight_hachure(polys: &[Vec<Pt>], gap: f64, step: f64) -> Vec<[Pt; 2]> {
         a.ymin.total_cmp(&b.ymin).then(a.x.total_cmp(&b.x)).then(a.ymax.total_cmp(&b.ymax))
     });
     let mut lines = vec![];
+    // An outline that goes back and forth cuts every line many times: further apart then, so that there are no
+    // more than this many pieces. (Each line crosses the edges that span its height, two to a piece.)
+    let height: f64 = edges.iter().map(|e| e.ymax - e.ymin).sum();
+    let mut step = step;
+    let spacing = if step == 1.0 { gap } else { step };
+    let most = 2.0 * crate::limits::HATCH_PIECES;
+    if height / spacing > most {
+        step = (height / most).max(1.001);
+    } else if step == 1.0 && height > 4.0 * most {
+        // (and the walk down is in steps of the gap, not of one)
+        step = gap.max(1.001);
+    }
     let Some(first) = edges.first() else { return lines };
     let mut y = first.ymin;
     let mut pending = edges.into_iter().peekable();
@@ -820,4 +832,24 @@ fn points_on_path(segs: &[Seg], tolerance: f64, distance: f64) -> Vec<Pt> {
     }
     flush(&mut pending, &mut pts);
     simplify(&pts, distance)
+}
+
+#[cfg(test)]
+mod bounded {
+    use super::*;
+
+    #[test]
+    fn an_outline_that_goes_back_and_forth_makes_no_more_than_so_many_pieces() {
+        // 9,999 points zigzagging over 16,000 by 16,000: every hatch line is cut thousands of times
+        let zigzag: Vec<Pt> = (0..9999).map(|i| [(i % 2) as f64 * 16_000.0, i as f64 * 1.6]).collect();
+        let across: Vec<Pt> = (0..9999).map(|i| [i as f64 * 1.6, (i % 2) as f64 * 16_000.0]).collect();
+        for poly in [zigzag, across] {
+            for (angle, seed) in (0..20).flat_map(|seed| [(-41.0, seed), (49.0, seed)]) {
+                let mut o = Options::new(seed);
+                (o.hachure_gap, o.roughness) = (4.0, 1.0);
+                let pieces = hachure_lines(std::slice::from_ref(&poly), angle, &o).len();
+                assert!(pieces as f64 <= 1.02 * crate::limits::HATCH_PIECES, "{pieces}");
+            }
+        }
+    }
 }

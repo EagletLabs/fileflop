@@ -2,7 +2,7 @@
 //! the browser's memory or keep it busy for minutes, so these are checked when it is read and after every change.
 //! Outside them it isn't opened (or the change is taken back): its values are never altered.
 
-use crate::model::{Element, Files, Scene};
+use crate::model::{Element, Files, Kind, Scene};
 use base64::Engine;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -12,20 +12,31 @@ pub const ELEMENTS: usize = 50_000;
 pub const PLACE: f64 = 1e7;
 pub const SIZE: f64 = 100_000.0;
 pub const POINTS: usize = 10_000;
+/// Points of all lines and arrows together (their fills are slow to work out), and of all freehand strokes (a
+/// written page is a few thousand).
 pub const ALL_POINTS: usize = 60_000;
+pub const ALL_DRAWN_POINTS: usize = 250_000;
 /// Bytes of the words of one element, and of all of them.
 pub const TEXT: usize = 20_000;
 pub const ALL_TEXT: usize = 200_000;
 pub const STROKE_WIDTH: f64 = 100.0;
 pub const ROUGHNESS: f64 = 10.0;
 pub const FONT_SIZE: f64 = 2_000.0;
-/// Lines that hatched fills and dashed outlines take, all together.
-pub const STROKES: f64 = 200_000.0;
-/// Hatch lines one fill is drawn with at most: further apart beyond that.
-pub const HATCH_LINES: f64 = 4_000.0;
+/// Hatch lines (or the pieces an outline cuts them into) and dashes, all together.
+pub const STROKES: f64 = 500_000.0;
+/// How long the hatch lines of a drawing may be, all together: drawing them takes time by their length.
+pub const HATCH_LENGTH: f64 = 2e8;
+/// Hatch lines one fill is drawn with at most, and pieces they are cut into by its outline: further apart beyond
+/// either.
+pub const HATCH_LINES: f64 = 1_000.0;
+pub const HATCH_PIECES: f64 = 200_000.0;
+/// Bytes beyond which a file is saved without indenting.
+pub const INDENTED: usize = 8_000_000;
 /// Pixels of one picture, and of all that are kept decoded.
-pub const PICTURE: u64 = 40_000_000;
-pub const ALL_PICTURES: u64 = 80_000_000;
+pub const PICTURE: u64 = 64_000_000;
+pub const ALL_PICTURES: u64 = 120_000_000;
+/// Pixels of a picture made of the drawing.
+pub const RENDERED: u64 = 40_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Over {
@@ -58,9 +69,10 @@ fn within(v: f64, least: f64, most: f64) -> bool {
     v >= least && v <= most
 }
 
-/// How many hatch lines or dashes this one takes.
-fn strokes(e: &Element) -> f64 {
+/// How many hatch lines (or pieces of them) and dashes this one takes, and how long its hatch lines are together.
+fn strokes(e: &Element) -> (f64, f64) {
     let (mut w, mut h) = (e.width.abs(), e.height.abs());
+    let mut outline = 2.0 * (w + h);
     if let Some(first) = e.points.first() {
         let (mut min, mut max) = (*first, *first);
         for p in &e.points {
@@ -68,17 +80,23 @@ fn strokes(e: &Element) -> f64 {
             max = [max[0].max(p[0]), max[1].max(p[1])];
         }
         (w, h) = (max[0] - min[0], max[1] - min[1]);
+        outline = e.points.windows(2).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1])).sum();
     }
-    let mut n = 0.0;
+    let (mut n, mut length) = (0.0, 0.0);
     if !crate::color::is_transparent(&e.background_color) && e.fill_style != "solid" {
         let gap = (e.stroke_width * 4.0).max(0.1);
+        // (as rough.rs spaces them; the lines lie across the shape at an angle)
+        let spacing = gap.max((w + h) * 0.75 / HATCH_LINES);
         let ways = if matches!(e.fill_style.as_str(), "cross-hatch" | "zigzag") { 2.0 } else { 1.0 };
-        n += ((w + h) / gap).min(HATCH_LINES) * ways;
+        // an outline that goes back and forth cuts each line many times (0.64: the mean of |sin|)
+        let pieces = (outline * 0.64 / spacing / 2.0).min(HATCH_PIECES);
+        n += ((w + h) / spacing).min(HATCH_LINES).max(pieces) * ways;
+        length += w * h / spacing * ways;
     }
     if e.stroke_style != "solid" {
-        n += 2.0 * (w + h) / 16.0;
+        n += outline / 16.0;
     }
-    n
+    (n, length)
 }
 
 fn element(e: &Element) -> Result<(), Over> {
@@ -123,20 +141,26 @@ pub fn check(scene: &Scene) -> Result<(), Over> {
     if scene.elements.len() > ELEMENTS {
         return Err(Over::Elements);
     }
-    let (mut points, mut text, mut lines) = (0, 0, 0.0);
+    let (mut points, mut drawn, mut text, mut lines, mut length) = (0, 0, 0, 0.0, 0.0);
     for e in &scene.elements {
         element(e)?;
-        points += e.points.len();
+        if e.kind == Kind::Freedraw {
+            drawn += e.points.len();
+        } else {
+            points += e.points.len();
+        }
         text += e.text.as_ref().map_or(0, String::len);
-        lines += strokes(e);
+        let (n, l) = strokes(e);
+        lines += n;
+        length += l;
     }
-    if points > ALL_POINTS {
+    if points > ALL_POINTS || drawn > ALL_DRAWN_POINTS {
         return Err(Over::Points);
     }
     if text > ALL_TEXT {
         return Err(Over::Text);
     }
-    if lines > STROKES {
+    if lines > STROKES || length > HATCH_LENGTH {
         return Err(Over::Fill);
     }
     pictures(scene.elements.iter().filter_map(|e| e.file_id.as_deref()), &scene.files)

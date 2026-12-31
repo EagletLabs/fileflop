@@ -31,6 +31,8 @@ raster, recognize, rough, shape, sheets, snapping, text, trail, typing, ui. `ass
 - `canvas.rs`: the view is fitted to the content on opening; typed text has a longest length.
 - `editor.rs`: a copy for saving (`snapshot_for_save`) and marking it saved (`mark_saved_as`).
 - `model.rs`, `Cargo.toml`: the browser's clock in the page.
+- `model.rs`: a big file is saved without indenting.
+- `rough.rs`: a largest number of pieces a hatched outline is cut into.
 - `icons.rs`: without the app's icon.
 - `ui.rs`: says why a drawing is view-only in a narrow window.
 - `assets/ours`: only the texts that are used. `assets/fonts`: Lilita One is the original file, not the two parts.

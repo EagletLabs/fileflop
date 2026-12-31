@@ -94,7 +94,7 @@ pub fn pixmap(
     let bounds = raster::drawn_bounds(elements, &cx).expand(s.padding);
     let bg = s.background.then(|| color::resolve(canvas, s.dark));
     // a large drawing gets a smaller picture instead of none
-    let most = (crate::limits::PICTURE as f64 / (bounds.width() * bounds.height())).sqrt() * 0.999;
+    let most = (crate::limits::RENDERED as f64 / (bounds.width() * bounds.height())).sqrt() * 0.999;
     raster::render_scene(elements, bounds, s.scale.min(most), bg, &cx)
         .ok_or_else(|| plain("app.too_large", "The image would be too large. Try a smaller scale.").into())
 }

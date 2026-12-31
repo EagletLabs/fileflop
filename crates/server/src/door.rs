@@ -184,14 +184,19 @@ fn with_body(mut req: Request, app: &Arc<App>) {
     }
     // (Saving a drawing carries its pictures. A bigger body, and more time for it, only for a request that may
     // come to something: the page's own, of someone signed in who may upload. Checked before a byte is read.)
-    let big = path == "/api/text/save"
-        && crate::http::has_header(&req, fileflop_shared::api::CHANGE_HEADER)
-        && crate::http::signed_in(app, &req).is_some_and(|u| app.accounts.lock().unwrap().rights_of(&u.id).upload);
+    let save = path == "/api/text/save" && crate::http::has_header(&req, fileflop_shared::api::CHANGE_HEADER);
+    let who = if save { crate::http::signed_in(app, &req) } else { None };
+    // (A session that has ended is said as that, not as a drawing that is too big.)
+    let signed_out = save && who.is_none();
+    let big = who.is_some_and(|u| app.accounts.lock().unwrap().rights_of(&u.id).upload);
     let (most, total) = if big { (crate::editors::MOST_SAVE_REQUEST, DRAWING_TIME) } else { (crate::http::MOST_JSON, BODY_TIME) };
     match read_within(req.as_reader(), most + 1, BODY_TIME, total) {
         Err(a) => crate::http::respond(req, a),
         // (Said here: a handler that takes bigger ones would only see it cut short.)
-        Ok(body) if path == "/api/text/save" && body.len() as u64 > most => crate::http::respond(req, problem(413, "That is too big to save.")),
+        Ok(body) if path == "/api/text/save" && body.len() as u64 > most => {
+            let why = if signed_out { problem(401, "Please sign in again.") } else { problem(413, "That is too big to save.") };
+            crate::http::respond(req, why)
+        }
         Ok(body) => {
             BODY.set(Some(body));
             let _turn = Working::take();

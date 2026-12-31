@@ -707,7 +707,7 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     // Without it, or signed in as nobody, a big body is not taken at all.
     let bigger = TextSave { text: "a".repeat(9_000_000), ..change.clone() };
     assert_eq!(save(&me, &bigger).0, 413);
-    assert_eq!(save(&[(CHANGE_HEADER, "x")], &bigger).0, 413);
+    assert_eq!(save(&[(CHANGE_HEADER, "x")], &bigger).0, 401, "a session that has ended is said as that");
     assert_eq!(save(&riley, &small).0, 404, "not riley's place");
     assert_eq!(std::fs::read_to_string(&drawing).unwrap(), big);
 

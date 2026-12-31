@@ -430,7 +430,7 @@ pub fn render_scene(
     cx: &Context,
 ) -> Option<Pixmap> {
     let (w, h) = ((bounds.width() * scale).ceil(), (bounds.height() * scale).ceil());
-    if !(w >= 1.0 && h >= 1.0 && w * h <= crate::limits::PICTURE as f64) {
+    if !(w >= 1.0 && h >= 1.0 && w * h <= crate::limits::RENDERED as f64) {
         return None;
     }
     let (w, h) = (w as u32, h as u32);

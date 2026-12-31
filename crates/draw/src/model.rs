@@ -672,7 +672,9 @@ impl Scene {
             "appState": self.app_state,
             "files": self.files_json(),
         });
-        serde_json::to_string_pretty(&v).expect("scenes are plain data")
+        // Indented, unless that makes a big drawing (mostly points) too big to save.
+        let indented = serde_json::to_string_pretty(&v).expect("scenes are plain data");
+        if indented.len() <= crate::limits::INDENTED { indented } else { v.to_string() }
     }
 
     /// The payload the web app reads and writes on copy and paste.

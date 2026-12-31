@@ -215,7 +215,7 @@ fn a_change_beyond_the_limits_is_taken_back() {
     show(&ctx, &mut d, vec![egui::Event::Paste(huge.into()), egui::Event::Paste("x".repeat(100_000))]);
     d.insert_picture(&ctx, "image/png", &{
         let mut out = std::io::Cursor::new(vec![]);
-        image::GrayImage::new(8_000, 8_000).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        image::GrayImage::new(9_000, 9_000).write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
     });
     let saved = json(&d.save());
@@ -299,4 +299,48 @@ fn many_small_svg_pictures_are_not_too_much() {
     let files: serde_json::Map<String, serde_json::Value> =
         (0..40).map(|i| (format!("f{i}"), serde_json::json!({"id": format!("f{i}"), "mimeType": "image/svg+xml", "dataURL": icon}))).collect();
     assert!(Drawing::open(&file_of(shown, files.into()), true).is_ok());
+}
+
+/// Small files that are within every other limit, and took gigabytes or half a minute.
+#[test]
+fn hatching_is_bounded_in_work() {
+    use serde_json::json;
+    let cross = |kind: &str, style: &str| {
+        let e = json!({"type": kind, "width": 30_000, "height": 30_000, "strokeWidth": 0.5, "fillStyle": style});
+        file_of((0..24).map(|i| with(json!({"id": format!("e{i}")}))).map(|mut a| {
+            for (k, v) in e.as_object().unwrap() {
+                a[k] = v.clone();
+            }
+            a
+        }).collect(), json!({}))
+    };
+    assert!(!safe("cross-24", &cross("rectangle", "cross-hatch")));
+    assert!(!safe("cross-round-24", &cross("ellipse", "zigzag")));
+    let mut zigzag: Vec<Pt> = (0..9998).map(|i| [(i % 2) as f64 * 16_000.0, i as f64 * 1.6]).collect();
+    zigzag.push([0.0, 0.0]);
+    let fill = file_of(vec![with(json!({"type": "line", "points": zigzag, "width": 16_000, "height": 16_000, "strokeWidth": 1, "fillStyle": "cross-hatch"}))], json!({}));
+    let started = std::time::Instant::now();
+    assert!(safe("fill-10k-16000", &fill));
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+#[test]
+fn written_pages_and_photos_are_within_the_limits() {
+    use serde_json::json;
+    let stroke: Vec<Pt> = (0..40).map(|i| [i as f64, (i % 7) as f64]).collect();
+    let hand = |n: usize| file_of((0..n).map(|i| with(json!({"id": format!("s{i}"), "type": "freedraw", "points": stroke, "backgroundColor": "transparent", "x": (i % 50) * 45, "y": (i / 50) * 20}))).collect(), json!({}));
+    let check = |text: &str| limits::check(&model::Scene::parse(text).unwrap());
+    assert_eq!(check(&hand(5_000)), Ok(()));
+    let saved = Drawing::open(&hand(5_000), true).unwrap().save();
+    assert!(saved.len() < 12_000_000, "{}", saved.len());
+    assert_eq!(check(&hand(6_300)), Err(limits::Over::Points));
+    let photos = |n: usize, w: u32, h: u32| {
+        let url = png(w, h);
+        let shown = (0..n).map(|i| with(json!({"id": format!("i{i}"), "type": "image", "fileId": format!("p{w}-{i}")}))).collect();
+        let files: serde_json::Map<String, Value> = (0..n).map(|i| (format!("p{w}-{i}"), json!({"id": format!("p{w}-{i}"), "mimeType": "image/png", "dataURL": url}))).collect();
+        file_of(shown, files.into())
+    };
+    assert_eq!(check(&photos(1, 8_000, 6_000)), Ok(()));
+    assert_eq!(check(&photos(7, 4_000, 3_000)), Ok(()));
+    assert_eq!(check(&photos(11, 4_000, 3_000)), Err(limits::Over::Pictures));
 }
