@@ -313,7 +313,7 @@ pub fn cookie(req: &Request, name: &str) -> Option<String> {
     req.headers().iter().filter(|h| h.field.equiv("Cookie")).flat_map(|h| h.value.as_str().split(';')).filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
 }
 
-fn has_header(req: &Request, name: &'static str) -> bool {
+pub(crate) fn has_header(req: &Request, name: &'static str) -> bool {
     req.headers().iter().any(|h| h.field.equiv(name))
 }
 
@@ -375,8 +375,13 @@ pub fn problem(status: u16, text: &str) -> Answer {
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<T, Answer> {
-    let body = crate::door::read_body(req, MOST_JSON)?;
-    if body.len() as u64 > MOST_JSON {
+    read_json_most(req, MOST_JSON)
+}
+
+/// The same for a request that may be bigger (a drawing with its pictures being saved).
+pub fn read_json_most<T: serde::de::DeserializeOwned>(req: &mut Request, most: u64) -> Result<T, Answer> {
+    let body = crate::door::read_body(req, most)?;
+    if body.len() as u64 > most {
         return Err(problem(413, "The request is too big."));
     }
     serde_json::from_slice(&body).map_err(|_| problem(400, "The request couldn't be read."))

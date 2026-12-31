@@ -15,9 +15,10 @@ cargo build --profile "$profile" -p fileflop-web --target wasm32-unknown-unknown
 dir="$profile"; [ "$profile" = dev ] && dir=debug
 rm -rf target/web
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir target/web "target/wasm32-unknown-unknown/$dir/fileflop_web.wasm"
-cp crates/web/static/* target/web/
+# (The drawing fonts go beside the page, fetched only when a drawing is opened.)
+cp crates/web/static/* crates/draw/assets/fonts/*.ttf target/web/
 # The packed copies the server sends to browsers that take them (as in the image; without brotli it goes unpacked).
 if command -v brotli >/dev/null; then
-  for f in target/web/*.wasm target/web/*.js; do brotli -q 11 -w 24 -f -o "$f.br" "$f" && touch "$f.br"; done
+  for f in target/web/*.wasm target/web/*.js target/web/*.ttf; do brotli -q 11 -w 24 -f -o "$f.br" "$f" && touch "$f.br"; done
 fi
 echo "The page is in target/web."

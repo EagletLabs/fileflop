@@ -1,0 +1,90 @@
+{
+  "app": {
+    "bad_image": "Die afbeelding kan niet worden gelezen",
+    "drop_hint": "Of sleep hier een afbeelding naartoe",
+    "too_large": "De afbeelding zou te groot worden. Probeer een kleinere schaal.",
+    "not_drawing": "Dit is geen Excalidraw-tekening.",
+    "up": "Omhoog",
+    "down": "Omlaag",
+    "new": "Nieuw",
+    "fill_hint": "Klik in een gesloten gebied om het te vullen. Druk nogmaals op {shortcut} om de kleur te wijzigen.",
+    "lasso_hint": "Teken om de elementen heen die je wilt selecteren",
+    "embed_hint": "Dubbelklik om de webpagina te openen, druk op {shortcut} om het adres te wijzigen",
+    "open_link": "Link openen",
+    "other": "Anders",
+    "next_tab": "Volgend tabblad",
+    "previous_tab": "Vorig tabblad",
+    "slides": "Dia's",
+    "present": "Presentatie starten",
+    "toolbar": "Werkbalk",
+    "toolbar_top": "Boven (klassiek)",
+    "keep_tool": "Geselecteerde tool standaard actief houden",
+    "page_up": "Eén scherm omhoog",
+    "page_down": "Eén scherm omlaag",
+    "page_left": "Eén scherm naar links",
+    "page_right": "Eén scherm naar rechts",
+    "mixed": "Gemengd",
+    "next_result": "Volgend resultaat",
+    "previous_result": "Vorig resultaat",
+    "other_colors": "Andere kleuren",
+    "pick_background": "Achtergrondkleur van het canvas kiezen",
+    "pick_stroke": "Lijnkleur van het canvas kiezen",
+    "insert_chart": "Grafiek invoegen...",
+    "chart_title": "Grafiek invoegen",
+    "chart_example": "Voorbeeld van de tabel",
+    "chart_note": "Hierna vul je een tabel zoals deze in. Je kunt ook cellen uit Excel of Google Sheets kopiëren en ze rechtstreeks in de app plakken.",
+    "chart_limits": "2 tot 50 rijen (radar: minstens 3), tot 10 kolommen met getallen",
+    "chart_next": "Volgende",
+    "chart_back": "Terug",
+    "chart_row": "Rij",
+    "chart_column": "Kolom toevoegen",
+    "chart_remove_row": "Deze rij verwijderen",
+    "chart_remove_column": "Deze kolom verwijderen",
+    "chart_clear": "Tabel leegmaken",
+    "chart_paste": "Plak cellen uit Excel of Google Sheets met Ctrl+V",
+    "chart_used": "{rows} van 50 rijen, {columns} van 10 kolommen",
+    "chart_left_out": "Er passen maar 50 rijen en 10 kolommen. De rest is weggelaten.",
+    "chart_red": "De rode cellen zijn geen getallen.",
+    "chart_few": "Een grafiek heeft minstens 2 rijen nodig.",
+    "chart_few_radar": "Een radardiagram heeft minstens 3 rijen nodig.",
+    "chart_month": "Maand",
+    "chart_tea": "Thee",
+    "chart_coffee": "Koffie",
+    "chart_jan": "Jan",
+    "chart_feb": "Feb",
+    "chart_march": "Maart",
+    "text_direction": "Tekstrichting",
+    "left_to_right": "Van links naar rechts",
+    "right_to_left": "Van rechts naar links",
+    "limit_elements": "Te veel elementen voor één tekening.",
+    "limit_place": "Een vorm is te groot of ligt te ver weg.",
+    "limit_points": "Te veel punten in de lijnen.",
+    "limit_text": "Te veel tekst voor één tekening.",
+    "limit_style": "Een lijndikte, ruwheid of lettergrootte valt buiten het bereik.",
+    "limit_fill": "Te veel arcering of stippellijnen om te tekenen.",
+    "limit_pictures": "De afbeeldingen hebben te veel pixels.",
+    "not_drawn": "Deze tekening heeft meer dan de editor kan tekenen en wordt daarom niet geopend."
+  },
+  "toolBar": {
+    "hand": "Hand (verplaatsen)",
+    "embeddable": "Web-insluiting"
+  },
+  "labels": {
+    "arrange": "Schikken"
+  },
+  "imageExportDialog": {
+    "label": {
+      "scaleMatchesDisplay": "{{scale}}× past bij dit scherm"
+    }
+  },
+  "stats": {
+    "arcSweep": "Deel",
+    "arcStart": "Begin",
+    "arcShowInDegrees": "{{property}} (klik voor graden)",
+    "arcShowInPercent": "{{property}} (klik voor procenten)"
+  },
+  "fontList": {
+    "favoriteFonts": "Favorieten",
+    "removeFromFavorites": "Verwijderen uit favorieten"
+  }
+}

@@ -887,6 +887,7 @@ pub struct FileflopApp {
     pub as_pdf: crate::as_pdf::AsPdf,
     /// The page's own editor for a text or code file (`textedit.rs`), over everything else while open.
     pub text_editor: Option<crate::textedit::TextEditor>,
+    pub draw_editor: Option<crate::draw::DrawEditor>,
     /// Two text files being compared (the whole window).
     pub compare: Option<crate::compare::Compare>,
     /// Markdown is shown as its text, not formatted (the "Formatted | Text" switch; for this visit only).
@@ -1013,6 +1014,7 @@ impl FileflopApp {
             viewer: None,
             as_pdf: None,
             text_editor: None,
+            draw_editor: None,
             compare: None,
             md_as_text: false,
             md_pictures: HashMap::new(),
@@ -1411,6 +1413,8 @@ impl FileflopApp {
         self.user = None;
         self.viewer = None;
         self.text_editor = None;
+        self.draw_editor = None;
+        net::unsaved_asks(false);
         self.md_pictures.clear();
         self.dialog = None;
         self.remote = None;
@@ -1566,7 +1570,7 @@ impl FileflopApp {
     /// Where the logo goes inside the square `r`: all of it, its sides kept as they are (a picture of its own
     /// needn't be square).
     pub fn logo_in(&self, r: egui::Rect) -> egui::Rect {
-        let [w, h] = self.logo.size();
+        let [w, h] = self.logo.resolution();
         let k = r.width().min(r.height()) / (w.max(h).max(1) as f32);
         egui::Rect::from_center_size(r.center(), egui::vec2(w as f32 * k, h as f32 * k))
     }
@@ -2022,7 +2026,7 @@ impl FileflopApp {
         if self.listing && matches!(self.place, Place::Files(_)) && !matches!(self.dialog, Some(Dialog::Target { .. })) {
             return false;
         }
-        let side = self.viewer.is_none() && self.text_editor.is_none() && self.compare.is_none() && self.place != Place::Panel && if self.tiny { self.side_open } else { self.settings.side };
+        let side = self.viewer.is_none() && self.text_editor.is_none() && self.draw_editor.is_none() && self.compare.is_none() && self.place != Place::Panel && if self.tiny { self.side_open } else { self.settings.side };
         self.index_page() || side || matches!(self.dialog, Some(Dialog::Target { .. }))
     }
 
@@ -3453,6 +3457,9 @@ impl FileflopApp {
     /// Looks at a file. A name of no known kind is read as text; when it isn't text, the viewer says so, or
     /// (`download_binary`: a double-click) it is downloaded at once instead.
     pub fn look_at(&mut self, e: Entry, download_binary: bool) {
+        if self.draws(&e) && e.size <= fileflop_shared::api::DRAWING_EDIT_MOST {
+            return self.open_drawing(&e);
+        }
         // (All the pages, as a PDF, asked for beside the picture of the first.)
         if self.shows_as_pdf(&e) {
             self.ask_as_pdf(&e);
@@ -3596,6 +3603,7 @@ impl FileflopApp {
     pub fn settled(&self) -> bool {
         let looking = self.viewer.as_ref().map(|v| matches!(v.content, ViewContent::Loading) || v.shaped.waiting()).unwrap_or(false)
             || self.text_editor.as_ref().map(|t| t.loading || t.saving).unwrap_or(false)
+            || self.draw_editor.as_ref().map(|d| d.loading || d.saving).unwrap_or(false)
             || self.md_pictures.values().any(|p| matches!(p, MdPicture::Asked));
         (self.state.is_some() || self.load_error.is_some())
             && self.busy == 0
@@ -3632,6 +3640,13 @@ impl FileflopApp {
         let files: Vec<(String, Body)> = ctx.input(|i| {
             i.raw.dropped_files.iter().filter_map(|f| Some((f.path().file_name()?.to_string_lossy().to_string(), Body::File(f.web_file()?.clone())))).collect()
         });
+        // On a drawing: pictures go into it, nothing is uploaded.
+        if self.draw_editor.is_some() {
+            for (_, body) in files {
+                self.drawing_takes(body);
+            }
+            return;
+        }
         // On the Scratchpad: into the open pad (kept in "My files"), never into the folder shown before.
         if self.place == Place::Pads {
             if !files.is_empty() && self.dialog.is_none() && self.user.is_some() {
@@ -3662,6 +3677,10 @@ impl FileflopApp {
         }
         if self.text_editor.is_some() {
             self.text_editor_keys(ctx);
+            return;
+        }
+        // The drawing editor takes its own keys, where it is drawn.
+        if self.draw_editor.is_some() {
             return;
         }
         let typing = ctx.text_edit_focused();
@@ -3844,8 +3863,8 @@ impl FileflopApp {
         self.keys(&ctx);
         self.apply_actions();
         self.pad_pump(&ctx);
-        // (A pad, the text editor and a text file looked at have a find of their own.)
-        let text_shown = self.text_editor.is_some() || self.viewer.as_ref().is_some_and(|v| matches!(v.content, ViewContent::Text { .. }));
+        // (A pad, the text editor, a drawing and a text file looked at have a find of their own.)
+        let text_shown = self.text_editor.is_some() || self.draw_editor.is_some() || self.viewer.as_ref().is_some_and(|v| matches!(v.content, ViewContent::Text { .. }));
         let own_find = (self.place == Place::Pads && self.pads.open.is_some() || text_shown) && self.dialog.is_none();
         self.say_open();
         if own_find != self.own_find {

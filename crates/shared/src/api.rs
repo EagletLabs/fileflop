@@ -1470,6 +1470,17 @@ pub struct Head {
 /// A text or code file is opened in the page's own editor only up to this size.
 pub const TEXT_EDIT_MOST: u64 = 2_000_000;
 
+/// The biggest drawing the page edits: pictures are kept inside the file.
+pub const DRAWING_EDIT_MOST: u64 = 12_000_000;
+
+/// Whether a file of this name is a drawing, edited in the drawing editor.
+pub fn is_drawing(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".excalidraw")
+}
+
+/// What a new, empty drawing holds: a file every program that knows the kind opens.
+pub const EMPTY_DRAWING: &str = "{\n  \"type\": \"excalidraw\",\n  \"version\": 2,\n  \"source\": \"fileflop\",\n  \"elements\": [],\n  \"appState\": {\n    \"viewBackgroundColor\": \"#ffffff\"\n  },\n  \"files\": {}\n}\n";
+
 /// A text file to edit (`GET /api/text/open`): all of it, exactly as it is, and its stamp (size, time and
 /// identity) so a save can tell whether it changed meanwhile.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

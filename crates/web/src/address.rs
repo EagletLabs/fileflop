@@ -302,7 +302,7 @@ impl FileflopApp {
         Some(match &self.place {
             Place::Files(dir) => {
                 let path = dir.strip_prefix(&self.home).ok()?.iter().map(|p| p.to_string_lossy().to_string()).collect();
-                let shown = self.viewer.as_ref().map(|v| &v.entry).or(self.text_editor.as_ref().map(|e| &e.entry));
+                let shown = self.viewer.as_ref().map(|v| &v.entry).or(self.text_editor.as_ref().map(|e| &e.entry)).or(self.draw_editor.as_ref().map(|e| &e.entry));
                 let open = shown.filter(|e| e.path.parent() == Some(dir.as_path())).map(|e| e.name.clone());
                 Where::Files { root: root()?, path, open, select: None }
             }
@@ -535,6 +535,17 @@ impl FileflopApp {
                 return;
             }
             self.text_editor = None;
+        }
+        // Nor what isn't saved in a drawing.
+        if let Some(ed) = &self.draw_editor {
+            if ed.changed() {
+                self.close_drawing();
+                if let Some(w) = &self.address.told {
+                    tell(&to_address(w), true);
+                }
+                return;
+            }
+            self.draw_editor = None;
         }
         // (A question asked about things of the place left goes with it; so do two files compared.)
         if !matches!(self.dialog, Some(crate::app::Dialog::Welcome { .. })) {

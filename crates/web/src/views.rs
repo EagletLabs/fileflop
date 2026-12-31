@@ -43,7 +43,7 @@ pub const ROW_HEIGHT: f32 = 44.0;
 
 /// Paints a picture into `rect`: filling it (cropped) or fitted inside it.
 pub fn paint_texture(ui: &Ui, tex: &egui::TextureHandle, rect: Rect, cover: bool, radius: u8) {
-    let [tw, th] = tex.size();
+    let [tw, th] = tex.resolution();
     if tw == 0 || th == 0 {
         return;
     }
@@ -193,6 +193,8 @@ impl FileflopApp {
             egui::CentralPanel::default().frame(Frame::new().fill(pal.bg)).show(ui, |ui| self.compare_ui(ui));
         } else if self.text_editor.is_some() {
             egui::CentralPanel::default().frame(Frame::new().fill(pal.bg)).show(ui, |ui| self.text_editor_ui(ui));
+        } else if self.draw_editor.is_some() {
+            egui::CentralPanel::default().frame(Frame::new().fill(pal.bg)).show(ui, |ui| self.draw_editor_ui(ui));
         } else if self.viewer.is_some() {
             egui::CentralPanel::default().frame(Frame::new().fill(pal.bg)).show(ui, |ui| self.viewer_ui(ui));
         } else {
@@ -357,6 +359,9 @@ impl FileflopApp {
             }
             if menu_row(ui, Icon::File, t("New Markdown file"), &pal, false) {
                 self.dialog = Some(Dialog::NewFile { name: t("New file.md").into() });
+            }
+            if menu_row(ui, Icon::File, t("New drawing"), &pal, false) {
+                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")) });
             }
         }
         if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
@@ -1155,6 +1160,9 @@ impl FileflopApp {
             }
             if may.upload && menu_row(ui, Icon::File, t("New Markdown file"), &pal, false) {
                 self.dialog = Some(Dialog::NewFile { name: t("New file.md").into() });
+            }
+            if may.upload && menu_row(ui, Icon::File, t("New drawing"), &pal, false) {
+                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")) });
             }
             if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
                 self.pad_new("", "");

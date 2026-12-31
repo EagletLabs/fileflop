@@ -18,6 +18,9 @@ use tiny_http::{Request, Response};
 
 /// A body that isn't a file being uploaded must have arrived whole within this long.
 pub const BODY_TIME: Duration = Duration::from_secs(30);
+/// A drawing that is saved, with its pictures, may take longer than `BODY_TIME`: as long as more of it keeps
+/// coming within that time, up to this long in all.
+const DRAWING_TIME: Duration = Duration::from_secs(10 * 60);
 /// An answer longer than this (or of a length not known) is sent on a thread of its own.
 const LONG_ANSWER: usize = 64 * 1024;
 /// Long answers being sent at once: in all, and to one person (or address, before signing in).
@@ -179,8 +182,21 @@ fn with_body(mut req: Request, app: &Arc<App>) {
     if STREAMED.contains(&path.as_str()) || LONG_WORK.contains(&path.as_str()) {
         return crate::http::handle(req, app);
     }
-    match read_within(&mut req, crate::http::MOST_JSON + 1, BODY_TIME) {
+    // (Saving a drawing carries its pictures. A bigger body, and more time for it, only for a request that may
+    // come to something: the page's own, of someone signed in who may upload. Checked before a byte is read.)
+    let save = path == "/api/text/save" && crate::http::has_header(&req, fileflop_shared::api::CHANGE_HEADER);
+    let who = if save { crate::http::signed_in(app, &req) } else { None };
+    // (A session that has ended is said as that, not as a drawing that is too big.)
+    let signed_out = save && who.is_none();
+    let big = who.is_some_and(|u| app.accounts.lock().unwrap().rights_of(&u.id).upload);
+    let (most, total) = if big { (crate::editors::MOST_SAVE_REQUEST, DRAWING_TIME) } else { (crate::http::MOST_JSON, BODY_TIME) };
+    match read_within(req.as_reader(), most + 1, BODY_TIME, total) {
         Err(a) => crate::http::respond(req, a),
+        // (Said here: a handler that takes bigger ones would only see it cut short.)
+        Ok(body) if path == "/api/text/save" && body.len() as u64 > most => {
+            let why = if signed_out { problem(401, "Please sign in again.") } else { problem(413, "That is too big to save.") };
+            crate::http::respond(req, why)
+        }
         Ok(body) => {
             BODY.set(Some(body));
             let _turn = Working::take();
@@ -190,12 +206,13 @@ fn with_body(mut req: Request, app: &Arc<App>) {
     }
 }
 
-/// Reads at most `most` bytes of the body, refused when it takes longer than `limit` in all.
-fn read_within(req: &mut Request, most: u64, limit: Duration) -> Result<Vec<u8>, Answer> {
-    let until = Instant::now() + limit;
+/// Reads at most `most` bytes of the body, refused when nothing of it is done within `idle` of the last part, or
+/// not all of it within `total`.
+fn read_within(r: &mut dyn Read, most: u64, idle: Duration, total: Duration) -> Result<Vec<u8>, Answer> {
+    let end = Instant::now() + total;
+    let mut until = end.min(Instant::now() + idle);
     let mut body = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
-    let r = req.as_reader();
     while (body.len() as u64) < most {
         let want = buf.len().min((most - body.len() as u64) as usize);
         match r.read(&mut buf[..want]) {
@@ -206,6 +223,10 @@ fn read_within(req: &mut Request, most: u64, limit: Duration) -> Result<Vec<u8>,
         }
         if Instant::now() > until {
             return Err(problem(408, TOO_SLOW));
+        }
+        // (`total` as long as `idle`: the whole of it within that, as for every other request.)
+        if total > idle {
+            until = end.min(Instant::now() + idle);
         }
     }
     Ok(body)
@@ -305,5 +326,31 @@ mod tests {
         assert!(G.enter("carol").is_none(), "three in all");
         drop(a1);
         assert!(G.enter("alice").is_some(), "given back");
+    }
+
+    /// Gives a byte after each pause.
+    struct Slow(Vec<u64>);
+
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(pause) = self.0.pop() else { return Ok(0) };
+            std::thread::sleep(Duration::from_millis(pause));
+            buf[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_big_drawing_may_take_long_while_it_keeps_coming() {
+        let ms = Duration::from_millis;
+        let read = |pauses: Vec<u64>, idle, total| read_within(&mut Slow(pauses), 1000, ms(idle), ms(total));
+        // longer than `idle` in all, but never that long without a part
+        assert_eq!(read(vec![30; 20], 300, 10_000).ok().map(|b| b.len()), Some(20));
+        // every other request: the whole within one time
+        assert!(read(vec![30; 20], 300, 300).is_err());
+        // it stopped coming
+        assert!(read(vec![10, 500, 10], 200, 10_000).is_err());
+        // the upper limit holds however steadily it comes
+        assert!(read(vec![30; 20], 300, 400).is_err());
     }
 }

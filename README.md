@@ -716,6 +716,19 @@ rows) in its top line, beside "Copy" and "Edit"; the choice is kept.
 **New** in the sidebar also makes an empty text or Markdown file in the folder shown. A right click on a selection
 has "New folder with these…": a new folder here, with the selection moved into it.
 
+**Drawings** (`.excalidraw` files) open in a drawing editor inside the page: shapes, arrows that stay joined to
+shapes, freehand lines, text, pictures, frames and sticky notes, with the hand-drawn look and undo. "New drawing" is
+in the menus that make new files. "Save" (Ctrl+S) writes the same kind of file that
+[Excalidraw](https://excalidraw.com) opens; if someone changed it meanwhile, you're asked first. Where you may only
+read, a drawing can be looked at and not changed. Older Excalidraw programs (the published package 0.18.1, say)
+leave sticky notes out. The editor's menu also saves a PNG or SVG picture of it. A drawing
+may hold 12 MB, pictures included (each picture up to 6 MB). So that no file can freeze the page, a drawing with
+more than 50,000 elements, 60,000 points in lines and arrows, 250,000 points in freehand strokes or 200,000
+letters, with far more hatching than a drawing has, with pictures of more than 64 million pixels each or 120 million
+together, or with a size, place or style far beyond what an editor makes, isn't opened; the message says which. Links in a drawing are not opened, a drawing with parts
+the editor doesn't know is only shown, and Arabic, Hebrew, Chinese, Japanese and Korean letters show as boxes. The
+editor is taken from [Excalidraw RS](crates/draw/UPSTREAM.md).
+
 The **Scratchpad** (the big button in the sidebar) holds pads of plain text. It can also sit beside your files: pull
 its left edge to the right, or press "Beside your files"; the pad then stays while you browse, with one small mark per
 pad at the right. Right-click a pad card to give it a colour. Right-click in editable pad text to paste plain text at that spot.
@@ -746,8 +759,8 @@ person in a shared section, or by another program in a folder that is open (look
 this each page keeps one connection to the server open (`/api/events`). A proxy in front of Fileflop must pass
 that answer on as it comes (no buffering) and not cut it within half a minute; if it can't, the page looks again
 by itself every half minute. Fileflop runs as one server: two copies behind one address wouldn't tell each other.
-Uploads are big requests: a proxy must let `/api/upload`, `/api/upload/piece` (pieces up to 16 MB), `/api/remote/upload`
-and `/api/edit/save` through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
+Uploads are big requests: a proxy must let `/api/upload`, `/api/upload/piece` (pieces up to 16 MB), `/api/remote/upload`,
+`/api/edit/save` and `/api/text/save` (a drawing with pictures) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
 
 **Audit log access.** Only Admins have access by default. In Control panel → Users or Groups, an Admin can
 turn on “Allow viewing the audit log” for a person or group. A direct grant or any group grant is enough.
@@ -824,7 +837,7 @@ More in [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 Fonts, built in from `assets/fonts`, each under the SIL Open Font License 1.1 (texts beside them):
 Sora (The Sora Project Authors), Manrope (The Manrope Project Authors), JetBrains Mono (The JetBrains Mono
-Project Authors). Rust crates: see the `Cargo.toml` files (eframe/egui, image, zip, tiny_http, argon2, suppaftp, smb, roxmltree, ureq, ldap3, lettre and others, under
+Project Authors). The drawing editor and its fonts: see [THIRD-PARTY.md](THIRD-PARTY.md). Rust crates: see the `Cargo.toml` files (eframe/egui, image, zip, tiny_http, argon2, suppaftp, smb, roxmltree, ureq, ldap3, lettre and others, under
 their MIT/Apache licences). The image carries the WordCraft, GridCraft, DeckCraft and PdfCraft web editors and their
 command-line programs under their own licences (see [THIRD-PARTY.md](THIRD-PARTY.md)).
 

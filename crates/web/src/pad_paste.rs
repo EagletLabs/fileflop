@@ -47,15 +47,32 @@ impl FileflopApp {
         self.user.is_some() && self.place == Place::Pads && self.pads.open.is_some() && self.dialog.is_none()
     }
 
+    /// Whether a picture pasted goes into the drawing that is open.
+    fn drawing_takes_files(&self) -> bool {
+        self.user.is_some() && self.dialog.is_none() && self.draw_editor.as_ref().is_some_and(|d| d.may_save && d.ask.is_none())
+    }
+
+    /// A file pasted or dropped onto a drawing: a picture is read and put in it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn drawing_takes(&mut self, body: Body) {
+        let Body::File(file) = body else { return };
+        let mime = file.type_();
+        if !mime.starts_with("image/") || !self.drawing_takes_files() {
+            return;
+        }
+        let later = self.later();
+        net::read_picture(file, move |bytes| later(Box::new(move |app: &mut FileflopApp| app.drawing_picture(&mime, &bytes))));
+    }
+
     fn folder_takes_files(&self) -> bool {
-        self.user.is_some() && self.dialog.is_none() && self.viewer.is_none()
+        self.user.is_some() && self.draw_editor.is_none() && self.dialog.is_none() && self.viewer.is_none()
             && self.text_editor.is_none() && self.compare.is_none() && !self.ctx.text_edit_focused()
             && matches!(self.place, Place::Files(_) | Place::Remote)
     }
 
     /// Keep ordinary text pastes with the focused widget.
     pub fn file_paste_switch(&self) {
-        let on = self.pad_takes_files() || self.folder_takes_files();
+        let on = self.pad_takes_files() || self.folder_takes_files() || self.drawing_takes_files();
         if TAKES.with(|cell| cell.replace(on)) != on {
             net::takes_paste(on);
         }
@@ -67,7 +84,11 @@ impl FileflopApp {
         let later = self.later();
         net::on_paste(move |files| {
             later(Box::new(move |app: &mut FileflopApp| {
-                if app.pad_takes_files() {
+                if app.drawing_takes_files() {
+                    for (_, _, body) in files {
+                        app.drawing_takes(body);
+                    }
+                } else if app.pad_takes_files() {
                     let named = files.into_iter().map(|(name, kind, body)| (pasted_name(&name, &kind), body)).collect();
                     app.pad_put_files(named);
                 } else if app.folder_takes_files() {

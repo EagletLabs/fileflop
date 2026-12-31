@@ -1024,8 +1024,16 @@ fn too_big(p: &Place, room: Option<(u64, u64)>, freed: u64) -> http::Answer {
 
 const TEXT_ONLY: &str = "Only text and code files can be edited here.";
 
-fn too_big_to_edit() -> http::Answer {
-    problem(413, &format!("This file is too big to edit here: at most {}. You can still look at it and download it.", model::human_size(fileflop_shared::api::TEXT_EDIT_MOST)))
+/// The most a file of this name may hold to be edited in the page: more for a drawing, which carries its pictures.
+fn most_to_edit(name: &str) -> u64 {
+    if fileflop_shared::api::is_drawing(name) { fileflop_shared::api::DRAWING_EDIT_MOST } else { fileflop_shared::api::TEXT_EDIT_MOST }
+}
+
+/// The biggest save request: the biggest drawing, with what JSON adds to it.
+pub(crate) const MOST_SAVE_REQUEST: u64 = fileflop_shared::api::DRAWING_EDIT_MOST * 3 / 2;
+
+fn too_big_to_edit(most: u64) -> http::Answer {
+    problem(413, &format!("This file is too big to edit here: at most {}. You can still look at it and download it.", model::human_size(most)))
 }
 
 pub(crate) fn is_text(name: &str) -> bool {
@@ -1041,7 +1049,7 @@ pub fn open_text(req: Request, app: &App, user: &User) {
         }
         let p = place(app, user, &root)?;
         let real = p.find(&http::query(&req, "path").unwrap_or_default())?;
-        text_of(app, user, &p, &real)
+        text_of_most(app, user, &p, &real, most_to_edit(&model::shown_name(&real)))
     })();
     match r {
         Ok(t) => http::respond(req, json(&t)),
@@ -1051,12 +1059,16 @@ pub fn open_text(req: Request, app: &App, user: &User) {
 
 /// The text of a file found and checked in `p`, its stamp, and whether this person may save it.
 pub(crate) fn text_of(app: &App, user: &User, p: &Place, real: &Path) -> Result<fileflop_shared::api::TextToEdit, http::Answer> {
+    text_of_most(app, user, p, real, fileflop_shared::api::TEXT_EDIT_MOST)
+}
+
+fn text_of_most(app: &App, user: &User, p: &Place, real: &Path, most: u64) -> Result<fileflop_shared::api::TextToEdit, http::Answer> {
     let md = std::fs::metadata(real).map_err(|_| problem(404, "That isn't there any more."))?;
     if !md.is_file() {
         return Err(problem(400, TEXT_ONLY));
     }
     let stamp = stamp_of(&md);
-    let text = read_editable(real)?;
+    let text = read_editable(real, most)?;
     let rights = api::rights(app, user);
     let why = if !p.root.writable {
         api::LOOK_ONLY.to_string()
@@ -1073,15 +1085,15 @@ fn plain_text(text: &str) -> bool {
     !text.bytes().any(|b| matches!(b, 0..=8 | 14..=31 | 127))
 }
 
-fn read_editable(real: &Path) -> Result<String, http::Answer> {
+fn read_editable(real: &Path, most: u64) -> Result<String, http::Answer> {
     let (file, len) = crate::sealed::open_any(real).map_err(|e| problem(409, e.sentence()))?;
-    if len > fileflop_shared::api::TEXT_EDIT_MOST {
-        return Err(too_big_to_edit());
+    if len > most {
+        return Err(too_big_to_edit(most));
     }
     let mut bytes = Vec::new();
-    file.take(fileflop_shared::api::TEXT_EDIT_MOST + 1).read_to_end(&mut bytes).map_err(|e| problem(400, &format!("This file couldn't be read: {e}")))?;
-    if bytes.len() as u64 > fileflop_shared::api::TEXT_EDIT_MOST {
-        return Err(too_big_to_edit());
+    file.take(most + 1).read_to_end(&mut bytes).map_err(|e| problem(400, &format!("This file couldn't be read: {e}")))?;
+    if bytes.len() as u64 > most {
+        return Err(too_big_to_edit(most));
     }
     let text = String::from_utf8(bytes).map_err(|_| problem(400, "This file isn't plain text (UTF-8), so it can't be edited here."))?;
     if !plain_text(&text) {
@@ -1094,7 +1106,11 @@ fn read_editable(real: &Path) -> Result<String, http::Answer> {
 /// whatever happened to it, when `overwrite`).
 pub fn save_text(mut req: Request, app: &App, user: &User) {
     let page = http::page_of(&req);
-    let r = http::read_json(&mut req).and_then(|s| put_text(app, user, s, &page, "in the text editor", false));
+    let r = http::read_json_most(&mut req, MOST_SAVE_REQUEST).and_then(|s: fileflop_shared::api::TextSave| {
+        let by = if fileflop_shared::api::is_drawing(&s.path) { "in the drawing editor" } else { "in the text editor" };
+        let most = most_to_edit(&s.path);
+        put_text_most(app, user, s, &page, by, false, most)
+    });
     match r {
         Ok(s) => http::respond(req, json(&s)),
         Err(a) => http::respond(req, a),
@@ -1104,14 +1120,18 @@ pub fn save_text(mut req: Request, app: &App, user: &User) {
 /// The save itself, for the page's editor and for an agent (mcp.rs); `by`: which of them, for the log.
 /// `copy`: what was there goes to the trash first, also when nobody else changed it.
 pub(crate) fn put_text(app: &App, user: &User, s: fileflop_shared::api::TextSave, page: &str, by: &str, copy: bool) -> Result<fileflop_shared::api::TextSaved, http::Answer> {
-    if s.text.len() as u64 > fileflop_shared::api::TEXT_EDIT_MOST {
-        return Err(too_big_to_edit());
+    put_text_most(app, user, s, page, by, copy, fileflop_shared::api::TEXT_EDIT_MOST)
+}
+
+fn put_text_most(app: &App, user: &User, s: fileflop_shared::api::TextSave, page: &str, by: &str, copy: bool, most: u64) -> Result<fileflop_shared::api::TextSaved, http::Answer> {
+    if s.text.len() as u64 > most {
+        return Err(too_big_to_edit(most));
     }
     if !plain_text(&s.text) {
         return Err(problem(400, TEXT_ONLY));
     }
     let over = Over { root: &s.root, path: &s.path, stamp: &s.stamp, how: if s.overwrite { How::Overwrite } else { How::Save }, copy, page, by };
-    put_over(app, user, over, &mut s.text.as_bytes(), s.text.len() as u64, |path| read_editable(path).map(drop))
+    put_over(app, user, over, &mut s.text.as_bytes(), s.text.len() as u64, |path| read_editable(path, most).map(drop))
 }
 
 /// Puts what a program made of the file at `path` (an agent's change inside a document, mcp_crafts.rs) in its

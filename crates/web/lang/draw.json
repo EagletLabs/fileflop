@@ -1,0 +1,62 @@
+{
+  "New drawing": {
+    "nl": "Nieuwe tekening",
+    "de": "Neue Zeichnung",
+    "fr": "Nouveau dessin",
+    "es": "Nuevo dibujo"
+  },
+  "An empty drawing in this folder. Open it to draw in it.": {
+    "nl": "Een lege tekening in deze map. Open de tekening om erin te tekenen.",
+    "de": "Eine leere Zeichnung in diesem Ordner. Zum Zeichnen öffnen.",
+    "fr": "Un dessin vide dans ce dossier. Ouvrez-le pour y dessiner.",
+    "es": "Un dibujo vacío en esta carpeta. Ábralo para dibujar en él."
+  },
+  "Parts of this drawing aren't understood here, so it can only be looked at.": {
+    "nl": "Delen van deze tekening worden hier niet begrepen, dus je kunt ze alleen bekijken.",
+    "de": "Teile dieser Zeichnung werden hier nicht verstanden, daher kann sie nur angesehen werden.",
+    "fr": "Certaines parties de ce dessin ne sont pas comprises ici : il peut seulement être consulté.",
+    "es": "Aquí no se entienden partes de este dibujo, así que solo se puede ver."
+  },
+  "That picture is too big for a drawing: at most {size}.": {
+    "nl": "Die afbeelding is te groot voor een tekening: hoogstens {size}.",
+    "de": "Das Bild ist zu groß für eine Zeichnung: höchstens {size}.",
+    "fr": "Cette image est trop grande pour un dessin : {size} au plus.",
+    "es": "Esa imagen es demasiado grande para un dibujo: como máximo {size}."
+  },
+  "Save as PNG picture": {
+    "nl": "Opslaan als PNG-afbeelding",
+    "de": "Als PNG-Bild speichern",
+    "fr": "Enregistrer en image PNG",
+    "es": "Guardar como imagen PNG"
+  },
+  "Save as SVG picture": {
+    "nl": "Opslaan als SVG-afbeelding",
+    "de": "Als SVG-Bild speichern",
+    "fr": "Enregistrer en image SVG",
+    "es": "Guardar como imagen SVG"
+  },
+  "This drawing can't be opened": {
+    "nl": "Deze tekening kan niet worden geopend",
+    "de": "Diese Zeichnung kann nicht geöffnet werden",
+    "fr": "Ce dessin ne peut pas être ouvert",
+    "es": "Este dibujo no se puede abrir"
+  },
+  "The browser didn't let the page read the clipboard. Press Ctrl+V instead.": {
+    "nl": "De browser liet de pagina het klembord niet lezen. Druk in plaats daarvan op Ctrl+V.",
+    "de": "Der Browser hat die Seite die Zwischenablage nicht lesen lassen. Stattdessen Strg+V drücken.",
+    "fr": "Le navigateur n'a pas laissé la page lire le presse-papiers. Appuyez plutôt sur Ctrl+V.",
+    "es": "El navegador no dejó que la página leyera el portapapeles. Pulse Ctrl+V."
+  },
+  "Someone changed it since you opened it. Your drawing takes its place; what is there now goes to the trash.": {
+    "nl": "Iemand heeft het gewijzigd sinds je het opende. Jouw tekening komt in de plaats; wat er nu staat gaat naar de prullenbak.",
+    "de": "Jemand hat die Datei seit dem Öffnen geändert. Ihre Zeichnung ersetzt sie; der jetzige Stand kommt in den Papierkorb.",
+    "fr": "Quelqu'un l'a modifié depuis que vous l'avez ouvert. Votre dessin prend sa place ; la version actuelle va à la corbeille.",
+    "es": "Alguien lo cambió desde que lo abrió. Su dibujo ocupa su lugar; lo que hay ahora va a la papelera."
+  },
+  "The drawing fonts couldn't be loaded. Close and try again.": {
+    "nl": "De lettertypen voor tekeningen konden niet worden geladen. Sluit en probeer het opnieuw.",
+    "de": "Die Schriften für Zeichnungen konnten nicht geladen werden. Schließen und erneut versuchen.",
+    "fr": "Les polices de dessin n'ont pas pu être chargées. Fermez et réessayez.",
+    "es": "No se pudieron cargar las fuentes de dibujo. Cierre e inténtelo de nuevo."
+  }
+}

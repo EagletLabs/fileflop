@@ -216,6 +216,10 @@ impl FileflopApp {
     }
 
     pub fn open_text_editor(&mut self, e: &Entry) {
+        // (A drawing is edited as a drawing.)
+        if self.draws(e) {
+            return self.open_drawing(e);
+        }
         if e.size > TEXT_EDIT_MOST {
             self.oops(tf("\"{name}\" is too big to edit here: at most {size}. You can still look at it and download it.", &[("name", &e.name), ("size", &model::human_size(TEXT_EDIT_MOST))]));
             return;

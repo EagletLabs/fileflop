@@ -682,4 +682,53 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     assert_eq!(status, 403, "{}", text(&body));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine", "unchanged");
     assert_eq!(ask(port, "POST", "/api/share", &with, format!(r#"{{"End":{{"id":"{id}"}}}}"#).as_bytes()).0, 200);
+
+    // Drawings. A new one is a drawing from the start, and may hold more than a text file.
+    let new = format!(r#"{{"root":"{home}","op":{{"NewNote":{{"dir":"/Writing","name":"sketch.excalidraw"}}}}}}"#);
+    let (status, _, body) = ask(port, "POST", "/api/op", &with, new.as_bytes());
+    assert_eq!(status, 200, "{}", text(&body));
+    let drawing = disk.join("Writing/sketch.excalidraw");
+    assert_eq!(std::fs::read_to_string(&drawing).unwrap(), fileflop_shared::api::EMPTY_DRAWING);
+    let (status, _, body) = open(&me, home, "/Writing/sketch.excalidraw");
+    assert_eq!(status, 200, "{}", text(&body));
+    let opened: TextToEdit = serde_json::from_slice(&body).unwrap();
+    assert!(opened.may_save);
+    // (Bigger than a text file may be, and than other requests may be.)
+    let big = format!(r#"{{"type":"excalidraw","elements":[],"files":{{"x":"{}"}}}}"#, "A".repeat(9_000_000));
+    let change = TextSave { root: home.into(), path: "/Writing/sketch.excalidraw".into(), text: big.clone(), stamp: opened.stamp, overwrite: false };
+    let (status, _, body) = save(&with, &change);
+    assert_eq!(status, 200, "{}", text(&body));
+    assert_eq!(std::fs::read_to_string(&drawing).unwrap(), big);
+    let saved: TextSaved = serde_json::from_slice(&body).unwrap();
+    let too_big = TextSave { text: "a".repeat(fileflop_shared::api::DRAWING_EDIT_MOST as usize + 1), stamp: saved.stamp.clone(), ..change.clone() };
+    assert_eq!(save(&with, &too_big).0, 413);
+    let small = TextSave { text: "{}".into(), ..change.clone() };
+    assert_eq!(save(&me, &small).0, 403, "a change needs the header");
+    // Without it, or signed in as nobody, a big body is not taken at all.
+    let bigger = TextSave { text: "a".repeat(9_000_000), ..change.clone() };
+    assert_eq!(save(&me, &bigger).0, 413);
+    assert_eq!(save(&[(CHANGE_HEADER, "x")], &bigger).0, 401, "a session that has ended is said as that");
+    assert_eq!(save(&riley, &small).0, 404, "not riley's place");
+    assert_eq!(std::fs::read_to_string(&drawing).unwrap(), big);
+
+    // A drawing in a folder riley may only view: opened to look at, never saved or made.
+    std::fs::write(&drawing, fileflop_shared::api::EMPTY_DRAWING).unwrap();
+    let (status, _, body) = ask(port, "POST", "/api/share", &with, br#"{"Give":{"path":"/Writing","to":["riley"],"writable":false}}"#);
+    assert_eq!(status, 200, "{}", text(&body));
+    let given: Vec<ShareView> = serde_json::from_slice(&body).unwrap();
+    let id = given.iter().find(|g| g.path == "/Writing").unwrap().id.clone();
+    let state: State = serde_json::from_slice(&ask(port, "GET", "/api/state", &[("Cookie", member)], b"").2).unwrap();
+    let shared = state.roots.iter().find(|r| r.kind == RootKind::Shared && r.name == "Writing").expect("riley has it");
+    let (status, _, body) = open(&[("Cookie", member)], &shared.id, "/sketch.excalidraw");
+    assert_eq!(status, 200, "{}", text(&body));
+    let t: TextToEdit = serde_json::from_slice(&body).unwrap();
+    assert!(!t.may_save && !t.why.is_empty());
+    let refused = TextSave { root: shared.id.clone(), path: "/sketch.excalidraw".into(), text: big, stamp: t.stamp, overwrite: true };
+    let (status, _, body) = save(&riley, &refused);
+    assert_eq!(status, 403, "{}", text(&body));
+    let new = format!(r#"{{"root":"{}","op":{{"NewNote":{{"dir":"/","name":"mine.excalidraw"}}}}}}"#, shared.id);
+    assert_eq!(ask(port, "POST", "/api/op", &riley, new.as_bytes()).0, 403);
+    assert_eq!(std::fs::read_to_string(&drawing).unwrap(), fileflop_shared::api::EMPTY_DRAWING, "unchanged");
+    assert!(!disk.join("Writing/mine.excalidraw").exists());
+    assert_eq!(ask(port, "POST", "/api/share", &with, format!(r#"{{"End":{{"id":"{id}"}}}}"#).as_bytes()).0, 200);
 }

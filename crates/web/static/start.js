@@ -454,9 +454,9 @@ window.fileflopDecode = async (bytes, type) => {
   };
 }
 
-// While an upload is on its way (the page sets the flag), leaving or reloading the page asks first.
+// While an upload is on its way, or a drawing isn't saved (the page sets the flags), leaving or reloading asks first.
 window.addEventListener("beforeunload", (e) => {
-  if (window.fileflopUploading) { e.preventDefault(); e.returnValue = ""; }
+  if (window.fileflopUploading || window.fileflopUnsaved) { e.preventDefault(); e.returnValue = ""; }
 });
 
 // A tab left open keeps running the version it was opened with, while the server moves on: what is new doesn't
