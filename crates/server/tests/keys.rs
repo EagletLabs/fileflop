@@ -492,6 +492,36 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     assert_eq!(s.tool(&look, "read_pad", json!({ "pad": "Release plan" })).unwrap()[1], "one\n2\nthree é\nfour");
     assert!(s.tool(&full, "edit_pad", json!({ "pad": "Release plan", "old_text": "nine", "new_text": "9" })).is_err());
     assert!(s.tool(&look, "search_pads", json!({ "query": "THREE release" })).unwrap()[0].contains("three é"));
+    let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let draft = "Draft";
+    s.tool(&full, "create_pad", json!({"title":draft,"text":"# RESULT\none\ntwo\n## End"})).unwrap();
+    let read = || s.tool(&look, "read_pad", json!({"pad":draft})).unwrap();
+    let start = parse(&read()[0])["changed"].clone();
+    assert!(s.tool(&full, "replace_pad", json!({"pad":draft,"text":""})).is_err());
+    let insert = s.tool(&full, "insert_into_pad", json!({"pad":draft,"changed":start,"before_line":1,"text":"top"})).unwrap();
+    assert_eq!(parse(&insert[1])["lines"], 5);
+    let next = parse(&insert[1])["changed"].clone();
+    let stale = s.tool(&full, "replace_pad", json!({"pad":draft,"changed":start,"text":""})).unwrap_err();
+    assert!(stale.contains("pad changed") && stale.contains(next.as_str().unwrap()));
+    assert_eq!(read()[1], "top\n# RESULT\none\ntwo\n## End");
+    let section = s.tool(&full, "edit_pad_lines", json!({"pad":draft,"changed":next,"heading":"# RESULT","new_text":"é"})).unwrap();
+    assert_eq!(read()[1], "top\n# RESULT\né\n## End");
+    s.tool(&full, "edit_pad_lines", json!({"pad":draft,"changed":parse(&section[1])["changed"],"from_line":1,"to_line":2,"new_text":"a"})).unwrap();
+    let before = read();
+    assert_eq!(before[1], "a\né\n## End");
+    let batch = |piece: &str| s.tool(&full, "batch_edit_pad", json!({"pad":draft,"changed":parse(&before[0])["changed"],
+        "edits":[{"before_line":1,"text":"b"},{"from_line":2,"to_line":3,"new_text":"c"},{"old_text":piece,"new_text":"done"}]}));
+    assert!(batch("absent").is_err());
+    assert_eq!(read(), before);
+    let done = batch("c").unwrap();
+    assert_eq!(read()[1], "b\ndone\n## End");
+    s.tool(&full, "replace_pad", json!({"pad":draft,"changed":parse(&done[1])["changed"],"text":""})).unwrap();
+    assert_eq!(read()[1], "");
+    let added = s.tool(&full, "append_to_pad", json!({"pad":draft,"text":"1\n2"})).unwrap();
+    assert_eq!(parse(&added[1])["lines"], 2);
+    let edited = s.tool(&full, "edit_pad", json!({"pad":draft,"old_text":"2","new_text":"3"})).unwrap();
+    assert_eq!(parse(&edited[1])["changed"], parse(&read()[0])["changed"]);
+    assert_eq!(s.tool(&look, "read_pad", json!({"pad":draft,"from_line":2})).unwrap()[1], "3");
     // (The page sees the same text.)
     let (_, pads) = s.as_page(&riley, "GET", "/api/pads", &Value::Null);
     let id = pads.as_array().unwrap().iter().find(|p| p["title"] == "Release plan").unwrap()["id"].as_str().unwrap().to_string();
@@ -575,6 +605,9 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     for (tool, args) in [("list_pads", json!({})), ("read_pad", json!({ "pad": id })), ("search_pads", json!({ "query": "one" })), ("create_pad", json!({ "title": "a", "text": "b" }))] {
         assert!(s.tool(&notes, tool, args).unwrap_err().contains("may not see the Scratchpad"), "{tool}");
     }
+    for name in ["replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
+        assert!(s.tool(&notes, name, json!({})).unwrap_err().contains("may not see the Scratchpad"));
+    }
     // And the rest of the API is closed to it, whatever the route.
     for (method, path) in [("GET", "/api/state".to_string()), ("GET", format!("/api/list?root={home}&path=/Notes")), ("GET", format!("/api/index?root={home}")), ("GET", format!("/api/file?root={home}&path=/Private/diary.md")), ("GET", "/api/pads".into()), ("GET", "/api/starred".into()), ("GET", "/api/events".into()), ("POST", "/api/op".into()), ("POST", format!("/api/upload?root={home}&dir=/Notes&name=x.txt"))] {
         let (status, text) = s.with_key(&notes, method, &path, b"{}", "127.0.0.1");
@@ -591,6 +624,11 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     assert!(v["keys"].as_array().unwrap().iter().any(|k| k["name"] == "Each its own" && k["change"] == true && k["limit"]["pads_change"] == false && k["limit"]["places"][1]["change"] == false));
     let names = s.tool_names(&each);
     assert!(names.contains(&"write_file".to_string()) && names.contains(&"read_pad".to_string()) && !names.contains(&"edit_pad".to_string()), "{names:?}");
+    for name in ["replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
+        assert!(!names.iter().any(|n| n == name));
+        assert!(s.tool(&each, name, json!({})).unwrap_err().contains("only read the Scratchpad"));
+        assert!(s.tool(&look, name, json!({})).is_err());
+    }
     assert!(s.tool(&each, "read_pad", json!({ "pad": "Release plan" })).is_ok());
     for (tool, args) in [("create_pad", json!({ "title": "a", "text": "b" })), ("append_to_pad", json!({ "pad": "Release plan", "text": "b" }))] {
         assert!(s.tool(&each, tool, args).unwrap_err().contains("only read the Scratchpad"), "{tool}");

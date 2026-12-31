@@ -1,0 +1,209 @@
+//! Scratchpad tools that work on a live snapshot.
+use super::*;
+use fileflop_shared::pad::{diff, PadOpen, MOST_TEXT};
+use pulldown_cmark::{Event, Parser, Tag};
+use serde::Deserialize;
+
+pub(super) fn error(e: crate::pads::No) -> String {
+    words_of(api::pad_no(e))
+}
+
+// The clock alone cannot tell two edits in the same second apart.
+pub(super) fn changed(open: &PadOpen) -> String {
+    format!("{}/{}/{}", when(open.info.changed), open.epoch, open.revision)
+}
+
+fn stale(open: &PadOpen) -> String {
+    format!("The pad changed. Read it again. changed = {}", changed(open))
+}
+
+pub(super) fn schema(description: &str) -> Value {
+    let choices: Vec<_> = [
+        ["old_text", "new_text"].as_slice(),
+        &["from_line", "to_line", "new_text"],
+        &["heading", "new_text"],
+        &["before_line", "text"],
+    ]
+    .iter()
+    .map(|names| {
+        let mut props = Map::new();
+        for name in *names {
+            props.insert(
+                name.to_string(),
+                if name.ends_with("_line") {
+                    json!({"type":"integer","minimum":1})
+                } else {
+                    json!({"type":"string"})
+                },
+            );
+        }
+        json!({"type":"object","properties":props,"required":names,"additionalProperties":false})
+    })
+    .collect();
+    json!({"type":"array","description":description,"minItems":1,"maxItems":100,"items":{"oneOf":choices}})
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Edit {
+    Piece { old_text: String, new_text: String },
+    Lines { from_line: usize, to_line: usize, new_text: String },
+    Section { heading: String, new_text: String },
+    Insert { before_line: usize, text: String },
+}
+
+// Top-level ATX headings only. Markdown parsing keeps examples in code blocks out.
+fn headings(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    let mut number = 1;
+    let mut depth = 0;
+    Parser::new(text).into_offset_iter().filter_map(move |(event, range)| {
+        let heading = depth == 0 && matches!(event, Event::Start(Tag::Heading { .. }));
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => (),
+        }
+        if !heading {
+            return None;
+        }
+        number += text[at..range.start].bytes().filter(|&b| b == b'\n').count();
+        at = range.start;
+        let line = text[at..].lines().next()?.trim();
+        line.starts_with('#').then_some((number, line))
+    })
+}
+
+fn splice(text: &str, first: usize, after: usize, new: &str) -> Said<String> {
+    if first == 0 || first > after {
+        return Err("Those lines aren't in the pad.".into());
+    }
+    let mut lines = text.split_inclusive('\n');
+    let mut offset = 0;
+    for _ in 1..first {
+        offset += lines.next().ok_or("Those lines aren't in the pad.")?.len();
+    }
+    let left = &text[..offset];
+    for _ in first..after {
+        offset += lines.next().ok_or("Those lines aren't in the pad.")?.len();
+    }
+    let right = &text[offset..];
+    let mut result = left.to_owned();
+    if !new.is_empty() {
+        if !left.is_empty() && !left.ends_with('\n') {
+            result.push('\n');
+        }
+        result.push_str(new);
+        if !right.is_empty() && !new.ends_with('\n') {
+            result.push('\n');
+        }
+    }
+    result.push_str(right);
+    Ok(result)
+}
+
+impl Edit {
+    fn apply(&self, text: &str) -> Said<String> {
+        match self {
+            Self::Piece { old_text, new_text } => replaced(text, old_text, new_text),
+            Self::Insert { before_line, text: add } => splice(text, *before_line, *before_line, add),
+            Self::Lines {
+                from_line,
+                to_line,
+                new_text,
+            } if from_line <= to_line => splice(text, *from_line, to_line.saturating_add(1), new_text),
+            Self::Lines { .. } => Err("Give the first line before the last.".into()),
+            Self::Section { heading, new_text } => {
+                let mut start = None;
+                let mut after = None;
+                for (line, name) in headings(text) {
+                    if start.is_some() && after.is_none() {
+                        after = Some(line);
+                    }
+                    if name == heading.trim() && start.replace(line + 1).is_some() {
+                        return Err("That heading occurs twice. Use line numbers.".into());
+                    }
+                }
+                splice(
+                    text,
+                    start.ok_or("That heading isn't in the pad.")?,
+                    after.unwrap_or_else(|| text.lines().count() + 1),
+                    new_text,
+                )
+            }
+        }
+    }
+}
+
+fn check_size(text: &str) -> Said<()> {
+    if text.len() > MOST_TEXT {
+        return Err(format!("A pad holds at most {} KB of text.", MOST_TEXT / 1024));
+    }
+    Ok(())
+}
+
+fn prepare(name: &str, a: &Args, old: &str) -> Said<String> {
+    match name {
+        "append_to_pad" => {
+            let add = a.must("text")?;
+            Ok(if old.is_empty() || old.ends_with('\n') {
+                format!("{old}{add}")
+            } else {
+                format!("{old}\n{add}")
+            })
+        }
+        "edit_pad" => replaced(old, a.must("old_text")?, a.must("new_text")?),
+        "replace_pad" => Ok(a.must("text")?.to_owned()),
+        "batch_edit_pad" => {
+            let edits =
+                a.0.get("edits")
+                    .and_then(Value::as_array)
+                    .filter(|v| (1..=100).contains(&v.len()))
+                    .ok_or("Give 1 to 100 edits.")?;
+            let mut text = old.to_owned();
+            for (i, value) in edits.iter().enumerate() {
+                let edit: Edit = serde_json::from_value(value.clone()).map_err(|_| format!("Check the fields of edit {}.", i + 1))?;
+                text = edit.apply(&text).map_err(|e| format!("Edit {}: {e}", i + 1))?;
+                check_size(&text)?;
+            }
+            Ok(text)
+        }
+        _ => {
+            let mut fields = a.0.clone();
+            fields.remove("pad");
+            fields.remove("changed");
+            let edit: Edit = serde_json::from_value(Value::Object(fields)).map_err(|_| "Check the line numbers or heading and text.")?;
+            match (name, &edit) {
+                ("edit_pad_lines", Edit::Lines { .. } | Edit::Section { .. }) | ("insert_into_pad", Edit::Insert { .. }) => edit.apply(old),
+                _ => Err("Check the fields for this tool.".into()),
+            }
+        }
+    }
+}
+
+pub(super) fn write(r: &Reach, name: &str, a: &Args) -> Said<Vec<String>> {
+    let pad = r.pad(a.must("pad")?)?;
+    let access = api::pad_access(r.app, r.user, &pad.id).map_err(words_of)?;
+    access.may_type().map_err(error)?;
+    let snapshot = || r.app.pads.open(&access.owner, &pad.id).map_err(error);
+    let open = snapshot()?;
+    let guarded = !matches!(name, "append_to_pad" | "edit_pad");
+    if guarded && a.must("changed")? != changed(&open) {
+        return Err(stale(&open));
+    }
+    let text = prepare(name, a, &open.text)?;
+    check_size(&text)?;
+    let page = format!("agent-{}", r.key.id);
+    let result = r.app.pads.agent_edit(&access.owner, &page, &open, guarded, diff(&open.text, &text), |e| {
+        crate::pad_share::tell_edit(r.app, &access.audience, &r.user.id, e)
+    });
+    let saved = match result {
+        Err(crate::pads::No::Behind) if guarded => return Err(stale(&snapshot()?)),
+        other => other.map_err(error)?,
+    };
+    let verb = if name == "append_to_pad" { "Added to" } else { "Changed" };
+    Ok(vec![
+        format!("{verb} \"{}\".", pad.title),
+        shown(&json!({"lines":saved.text.lines().count(),"changed":changed(&saved)})),
+    ])
+}

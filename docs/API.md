@@ -160,7 +160,7 @@ codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl
 
 | | Tools |
 |---|---|
-| Pads | `list_pads`, `read_pad`, `search_pads`, `create_pad`, `append_to_pad`, `edit_pad` |
+| Pads | `list_pads`, `read_pad`, `search_pads`, `create_pad`, `append_to_pad`, `edit_pad`, `replace_pad`, `edit_pad_lines`, `insert_into_pad`, `batch_edit_pad` |
 | Files, looking | `list_places`, `list_folder`, `read_file`, `find_files`, `search_files`, `download_file` |
 | Files, writing | `create_file`, `edit_file`, `write_file`, `upload_file` |
 | Files, organising | `create_folder`, `rename_file`, `move_file`, `copy_file` |
@@ -168,6 +168,16 @@ codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl
 | Inside documents | `document_tools`, `document_read`, `document_change` |
 | Files, describing | `set_tags`, `add_comment`, `set_fields`; for an admin's key also `create_field_set` |
 
+- **Changing pads.** Give the pad title or id in `pad` and copy the top-level `changed` from `read_pad` exactly.
+  It includes the time, session and revision, so even two edits in a second are distinct. The shorter
+  `pad.changed` is still the display time. Read again after a conflict or a session restart.
+  `replace_pad` takes `text` (empty clears the text). `edit_pad_lines` takes `new_text` and either `from_line`
+  and `to_line` (both included, starting at 1) or `heading` (a unique top-level Markdown heading line such as
+  `# RESULT`, kept in place, stopping at the next # heading of any level). `insert_into_pad` takes `before_line`
+  and `text`, with 1 for the top and the line count plus one for the end. Whole lines get a separating newline
+  where needed. `batch_edit_pad` takes `edits`, an array of 1–100 such line edits or insertions or pairs of
+  `old_text` and `new_text`. Each works on the previous result. One failure cancels all edits.
+  These tools and `edit_pad` and `append_to_pad` return `lines` and `changed` after the message.
 - **A limited key** sees nothing but what you let it into, also through links, and is refused by the rest of the API. A folder
   that is renamed or removed is gone for the key: make a new one. A key for a script works at `/mcp` too and sees
   everything you see.

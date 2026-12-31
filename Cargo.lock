@@ -1394,6 +1394,7 @@ dependencies = [
  "ldap3",
  "lettre",
  "libc",
+ "pulldown-cmark",
  "rcgen",
  "roxmltree",
  "rustix 1.1.6",

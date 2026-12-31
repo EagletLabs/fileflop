@@ -788,6 +788,10 @@ bigger file goes with a one-time ticket straight to or from the server. It can a
 read the text of PDFs and office files, and add tags, comments and field values. It can't delete or share. What an agent reads goes to the company whose model
 it uses, also from encrypted places.
 
+An agent with write access to the Scratchpad can replace the whole text (`replace_pad`), change lines or a section
+(`edit_pad_lines`), insert lines (`insert_into_pad`) or make several changes together (`batch_edit_pad`). These tools
+stop if someone edited the pad since the agent read it.
+
 It can also work inside Word, Excel, PowerPoint and PDF files: read and change paragraphs, cells and formulas, slides and
 pages, and look at a picture of a page. The image has the command-line programs of the four editors for this, in
 `/usr/share/fileflop/crafts` (`FILEFLOP_CRAFTS` names the folder; without it these tools aren't there). Fileflop gives such a

@@ -17,6 +17,7 @@ default = ["picture"]
 picture = ["dep:fileflop-web", "fileflop-web/picture"]
 
 [dependencies]
+pulldown-cmark.workspace = true
 fileflop-shared.workspace = true
 fileflop-web = { workspace = true, optional = true }
 serde.workspace = true
