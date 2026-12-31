@@ -464,6 +464,43 @@ try {
   await init({ module_or_path: new URL("./fileflop_web_bg.wasm" + VERSION, import.meta.url) });
   const handle = new WebHandle();
   await handle.start(document.getElementById("fileflop"));
+  // eframe suppresses every canvas menu. Let the native one through on Shift or a known refusal.
+  // Firefox and Safari have no clipboard-read permission query and may offer a Paste button.
+  let clipboardPermission;
+  navigator.permissions?.query({ name: "clipboard-read" }).then(p => { clipboardPermission = p; }).catch(() => {});
+  const canvas = document.getElementById("fileflop");
+  let pending;
+  canvas.addEventListener("mousedown", e => {
+    pending = undefined;
+    if (!e.isTrusted || e.button !== 2 || e.shiftKey || !navigator.clipboard?.readText || clipboardPermission?.state === "denied") return;
+    const click = handle.pad_click(e.clientX, e.clientY);
+    if (!click) return;
+    // Start during activation. If the read fails before contextmenu, the browser can still show its menu.
+    try {
+      const request = { click, read: navigator.clipboard.readText() };
+      pending = request;
+      request.read.catch(() => { if (pending === request) pending = undefined; });
+    } catch { click.free(); }
+  }, true);
+  // A canceled mouse gesture can end without a menu. Do not retain its clipboard contents.
+  canvas.addEventListener("mouseup", () => {
+    const request = pending;
+    if (request) setTimeout(() => { if (pending === request) pending = undefined; }, 0);
+  }, true);
+  canvas.addEventListener("contextmenu", e => {
+    if (!e.isTrusted || e.button !== 2) return;
+    const request = pending;
+    pending = undefined;
+    if (!request || e.shiftKey) {
+      const click = handle.pad_click(e.clientX, e.clientY);
+      if (click) { click.free(); e.stopImmediatePropagation(); }
+      return;
+    }
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    // A canceled event cannot be replayed if a prompt is dismissed later.
+    request.read.then(text => handle.pad_paste(request.click, text), () => handle.pad_paste(request.click));
+  }, true);
   loading.style.display = "none";
   // When the page stops because of a fault, say so instead of showing a frozen picture.
   setInterval(() => {

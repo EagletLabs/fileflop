@@ -6,6 +6,64 @@ use crate::theme::{display, font, mono, Pal};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
 use std::sync::Arc;
 
+/// Points per second, including a small strip inside each edge for a window at the screen boundary.
+fn edge_speed(pos: f32, low: f32, high: f32) -> f32 {
+    let strip = 18.0_f32.min((high - low).max(0.0) / 3.0);
+    let distance = (pos - high + strip).max(0.0) - (low + strip - pos).max(0.0);
+    (distance * 12.0).clamp(-1600.0, 1600.0)
+}
+
+/// TextEdit handles pointer selection after its scroll check. Keep moving the paper under the
+/// pointer, even between mouse events. The next frame maps that same pointer to the newly exposed row.
+pub fn follow_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput, sideways: bool, gutter: f32) {
+    use egui::{Key, Modifiers, PointerButton, style::ScrollAnimation};
+    let r = &out.response;
+    if !r.has_focus() { return; }
+    let view = ui.clip_rect();
+    if r.dragged_by(PointerButton::Primary) {
+        if let Some(pos) = r.interact_pointer_pos() {
+            let x = if sideways { edge_speed(pos.x, view.left() + gutter, view.right()) } else { 0.0 };
+            let y = edge_speed(pos.y, view.top(), view.bottom());
+            if x != 0.0 || y != 0.0 {
+                let dt = ui.input(|i| i.stable_dt.min(0.05));
+                ui.scroll_with_delta_animation(-egui::vec2(x, y) * dt, ScrollAnimation::none());
+                ui.ctx().request_repaint();
+            }
+        }
+        return;
+    }
+    let pages = ui.input_mut(|i| i.count_and_consume_key(Modifiers::SHIFT, Key::PageDown) as i32
+        - i.count_and_consume_key(Modifiers::SHIFT, Key::PageUp) as i32);
+    let extend = ui.input(|i| i.modifiers.shift && (i.pointer.primary_pressed()
+        || [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].iter().any(|k| i.key_pressed(*k))));
+    if pages == 0 && !extend { return; }
+    let Some(mut range) = out.state.cursor.range(&out.galley) else { return };
+    let mut at = out.galley.pos_from_cursor(range.primary);
+    if pages != 0 {
+        let x = range.h_pos.unwrap_or(at.center().x);
+        let step = (view.height() - at.height()).max(at.height());
+        range.primary = out.galley.cursor_from_pos(egui::vec2(x, at.center().y + pages as f32 * step));
+        range.h_pos = Some(x);
+        let mut state = out.state.clone();
+        state.cursor.set_char_range(Some(range));
+        state.store(ui.ctx(), r.id);
+        at = out.galley.pos_from_cursor(range.primary);
+        ui.ctx().request_repaint();
+    }
+    at.min.x -= gutter;
+    ui.scroll_to_rect_animation(at.translate(out.galley_pos.to_vec2()), None, ScrollAnimation::none());
+}
+
+#[test]
+fn selection_scroll_speeds_up_outside_each_edge() {
+    let speed = |p| edge_speed(p, 0.0, 200.0);
+    assert_eq!(speed(100.0), 0.0);
+    assert!(speed(195.0) > 0.0 && speed(225.0) > speed(195.0));
+    assert_eq!(speed(-25.0), -speed(225.0));
+    assert_eq!(speed(5.0), -speed(195.0));
+    assert_eq!(speed(5000.0), 1600.0);
+}
+
 /// Select the suggested name once, when its field opens.
 pub fn select_name(r: &Response, name: &str) {
     let mut state = egui::TextEdit::load_state(&r.ctx, r.id).unwrap_or_default();

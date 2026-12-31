@@ -736,6 +736,7 @@ impl FileflopApp {
                     .interactive(interactive)
                     .layouter(&mut layouter)
                     .show(ui);
+                crate::widgets::follow_selection(ui, &out, false, 0.0);
                 if ed.focus && interactive {
                     out.response.request_focus();
                     ed.focus = false;

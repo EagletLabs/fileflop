@@ -88,7 +88,8 @@ impl FileflopApp {
                 } else {
                     // (Selectable, as the text of a file looked at is.)
                     let mut shown: &str = m.body.as_str();
-                    ui.add(egui::TextEdit::multiline(&mut shown).frame(Frame::NONE).margin(Margin::ZERO).desired_width(inner).desired_rows(1).font(font(14.5)).text_color(pal.text));
+                    let out = egui::TextEdit::multiline(&mut shown).frame(Frame::NONE).margin(Margin::ZERO).desired_width(inner).desired_rows(1).font(font(14.5)).text_color(pal.text).show(ui);
+                    crate::widgets::follow_selection(ui, &out, false, 0.0);
                 }
                 if m.cut {
                     ui.add_space(10.0);

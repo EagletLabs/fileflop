@@ -86,6 +86,7 @@ struct Session {
 #[derive(Default)]
 pub struct Pads {
     open: Mutex<HashMap<(String, String), Session>>,
+    changed: std::sync::Condvar,
     /// Held while a pad's files are written, so two writes never cross.
     disk: Mutex<()>,
 }
@@ -281,6 +282,13 @@ impl Session {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum AgentEdit {
+    Fit,
+    Checked,
+    Restore,
+}
+
 impl Pads {
     /// Does something with a pad that is held in memory, reading it from disk first when it isn't.
     fn with<R>(&self, user: &str, pad: &str, f: impl FnOnce(&mut Session) -> R) -> Result<R, No> {
@@ -357,6 +365,38 @@ impl Pads {
         self.with(user, pad, |s| s.opened(pad))
     }
 
+    /// Recheck under the edit lock so typing between opening and waiting cannot be missed.
+    /// The condition variable releases the lock while asleep. Other pads can wake it too.
+    pub fn wait_for_edit(&self, user: &str, base: &PadOpen, timeout: Duration) {
+        let key = (user.to_string(), base.info.id.clone());
+        let open = self.open.lock().unwrap();
+        drop(self.changed.wait_timeout_while(open, timeout, |all| {
+            all.get(&key).is_some_and(|s| s.epoch == base.epoch && s.revision == base.revision)
+        }).unwrap());
+    }
+
+    /// One live edit prepared outside the lock. A guarded edit must still fit exactly the
+    /// snapshot it was made on. Older, unguarded tools still fit over concurrent typing.
+    pub fn agent_edit(&self, owner: &str, page: &str, base: &PadOpen, mode: AgentEdit, op: Option<OperationSeq>, tell: impl FnOnce(&PadEdit)) -> Result<PadOpen, No> {
+        let pad = &base.info.id;
+        self.with(owner, pad, |s| {
+            if base.epoch != s.epoch || (mode != AgentEdit::Fit && base.revision != s.revision) {
+                return Err(No::Behind);
+            }
+            if let Some(op) = op {
+                if mode == AgentEdit::Restore {
+                    // Same lock order as write_all_then. A refused restore saves nothing.
+                    let _disk = self.disk.lock().unwrap();
+                    keep_version(&s.dir, &s.text, crate::model::now()).map_err(refused)?;
+                }
+                let edit = s.take(pad, page, s.revision as u64 + 1, base.revision, op)?;
+                self.changed.notify_all();
+                tell(&edit);
+            }
+            Ok(s.opened(pad))
+        })?
+    }
+
     /// Takes an edit from a page of the person `by` in the pad of `user` (its owner; the same person
     /// unless it is shared). `tell` is called with the edit as everyone hears it, before any later edit
     /// can be taken, so the news stays in order. The same edit sent twice is taken once.
@@ -382,6 +422,7 @@ impl Pads {
                 s.seen.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(3600));
             }
             s.seen.insert(page_key, (send.counter, edit.revision, Instant::now()));
+            self.changed.notify_all();
             tell(&edit);
             Ok(edit.revision)
         })?
@@ -424,6 +465,7 @@ impl Pads {
     pub fn remove(&self, user: &str, pad: &str) -> Result<(), No> {
         let dir = pad_dir(user, pad)?;
         let last = self.open.lock().unwrap().remove(&(user.to_string(), pad.to_string()));
+        self.changed.notify_all();
         let _disk = self.disk.lock().unwrap();
         if let Some(s) = last {
             // What was typed last goes along.
@@ -510,6 +552,7 @@ impl Pads {
         self.with(user, pad, |s| {
             let Some(op) = diff(&s.text, &old) else { return Ok(()) };
             let edit = s.take(pad, "", 0, s.revision, op)?;
+            self.changed.notify_all();
             tell(&edit);
             Ok(())
         })?
@@ -689,6 +732,25 @@ mod tests {
         assert_eq!(next.counter, first.counter);
         assert_eq!(pads.edit("alice01", "alice01", "one", &next, |_| {}).unwrap(), 2);
         assert_eq!(pads.text("alice01", &made.id).unwrap().1, "milk\neggs\nbread\n");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn guarded_edit_cannot_pass_typing_between_read_and_commit() {
+        let root = scratch("agent");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "List", "milk").unwrap();
+        let base = pads.open("alice01", &made.id).unwrap();
+        let mut page = PadClient::new(&base, "one");
+        page.typed("milk and eggs");
+        let send = page.to_send().unwrap();
+        pads.edit("alice01", "alice01", "one", &send, |e| { page.server(e); }).unwrap();
+        let result = pads.agent_edit("alice01", "agent", &base, AgentEdit::Checked, diff(&base.text, ""), |_| panic!("sent stale edit"));
+        assert!(matches!(result, Err(No::Behind)));
+        let current = pads.open("alice01", &made.id).unwrap();
+        assert_eq!(current.text, "milk and eggs");
+        pads.agent_edit("alice01", "agent", &current, AgentEdit::Checked, diff(&current.text, "bread"), |e| { page.server(e); }).unwrap();
+        assert_eq!(page.text, "bread");
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -717,7 +717,8 @@ has "New folder with these…": a new folder here, with the selection moved into
 
 The **Scratchpad** (the big button in the sidebar) holds pads of plain text. It can also sit beside your files: pull
 its left edge to the right, or press "Beside your files"; the pad then stays while you browse, with one small mark per
-pad at the right. A right click on a pad gives it a colour. A pad has two ways out: "Download"
+pad at the right. Right-click a pad card to give it a colour. Right-click in editable pad text to paste plain text at that spot.
+The browser may ask permission or show a Paste button. Shift + right-click opens the browser menu. A pad has two ways out: "Download"
 hands the text to your browser as a file, without keeping it in Fileflop; "Save a copy in your files" makes a file of
 it in the folder you were in. What you type is kept by itself and
 shows at once in every browser you have a pad open in; two browsers can type at the same time. A pad keeps its
@@ -728,6 +729,7 @@ of its lines are no longer in the pad. The eye button in a pad's top line choose
 big the text is, and whether the text is shown as Markdown beside it (in a narrow window, instead of it). A line
 starting with `- [ ]` or `- [x]` gets a box, in the text and in the preview: a click ticks or unticks it, as an edit
 like any other. Under the text, a quiet line counts its words and characters (of the selection, when there is one).
+Drag near an edge to scroll while selecting text. Shift + click, Shift + arrows and Shift + Page Up or Page Down extend the selection.
 Keys: Alt+Enter makes a new pad, Alt+Up and Alt+Down open the pad above or below in the list (Option on a Mac). A pad can be pinned to the top of the list (the pin on its card, kept with the pad), and with more
 than eight pads a field above the list filters them by title and first lines. A removed pad stays under "Removed pads" for 30 days and can be brought back.
 A pad can be shared with people and groups
@@ -787,6 +789,14 @@ file of any kind, such as a PDF, where it may write (`upload_file`), and fetch a
 bigger file goes with a one-time ticket straight to or from the server. It can also make folders, move, rename and copy,
 read the text of PDFs and office files, and add tags, comments and field values. It can't delete or share. What an agent reads goes to the company whose model
 it uses, also from encrypted places.
+
+An agent can find headings and line numbers (`list_pad_headings`) and read just a few lines (`read_pad`).
+An agent with write access to the Scratchpad can replace the whole text (`replace_pad`), change lines or a section
+(`edit_pad_lines`), insert lines (`insert_into_pad`) or make several changes together (`batch_edit_pad`). These tools
+stop if someone edited the pad since the agent read it. For your own pads an agent can list saved versions
+(`list_pad_versions`), read one (`read_pad_version`), see changes since one (`read_pad` with `since_version`)
+and put one back (`restore_pad_version`). Recent typing may have no saved version yet.
+An agent can wait up to 30 seconds for an edit (`wait_for_pad_change`) without sending anything outside Fileflop.
 
 It can also work inside Word, Excel, PowerPoint and PDF files: read and change paragraphs, cells and formulas, slides and
 pages, and look at a picture of a page. The image has the command-line programs of the four editors for this, in

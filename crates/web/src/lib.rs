@@ -90,6 +90,18 @@ mod in_the_browser {
             self.runner.start(canvas, eframe::WebOptions::default(), Box::new(|cc| Ok(Box::new(app::FileflopApp::new(&cc.egui_ctx))))).await
         }
 
+        /// Resolve the click while the browser still counts it as a user gesture.
+        pub fn pad_click(&self, x: f32, y: f32) -> Option<crate::pads::PadClick> {
+            self.runner.app_mut::<app::FileflopApp>()?.pad_click(egui::pos2(x, y))
+        }
+
+        pub fn pad_paste(&self, click: crate::pads::PadClick, text: Option<String>) {
+            if let Some(mut app) = self.runner.app_mut::<app::FileflopApp>() {
+                app.pad_paste(click, text);
+                app.ctx.request_repaint();
+            }
+        }
+
         /// What went wrong, when the page stopped.
         pub fn panic_message(&self) -> Option<String> {
             self.runner.panic_summary().map(|s| s.message())
