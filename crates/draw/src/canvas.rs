@@ -2560,7 +2560,7 @@ impl App {
             painter.text(
                 c + vec2(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
-                t("app.drop_hint", "Or drop an .excalidraw file or an image here"),
+                t("app.drop_hint", "Or drop an image here"),
                 small,
                 grey,
             );

@@ -43,7 +43,7 @@
     "cant_export": "Impossible d'exporter : {reason}",
     "bad_image": "Cette image est illisible",
     "ai": "IA",
-    "drop_hint": "Ou déposez ici un fichier .excalidraw ou une image",
+    "drop_hint": "Ou déposez ici une image",
     "chats": "Discussions Claude",
     "refused": "{app} a refusé : {reason}",
     "cant_start": "Impossible de démarrer {app} : {reason}",

@@ -43,7 +43,7 @@
     "cant_export": "Export fehlgeschlagen: {reason}",
     "bad_image": "Dieses Bild kann nicht gelesen werden",
     "ai": "KI",
-    "drop_hint": "Oder ziehe eine .excalidraw-Datei oder ein Bild hierher",
+    "drop_hint": "Oder ziehe ein Bild hierher",
     "chats": "Claude-Chats",
     "refused": "{app} hat abgelehnt: {reason}",
     "cant_start": "{app} konnte nicht gestartet werden: {reason}",

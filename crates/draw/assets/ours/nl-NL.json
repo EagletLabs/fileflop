@@ -43,7 +43,7 @@
     "cant_export": "Kan niet exporteren: {reason}",
     "bad_image": "Die afbeelding kan niet worden gelezen",
     "ai": "AI",
-    "drop_hint": "Of sleep een .excalidraw-bestand of een afbeelding hierheen",
+    "drop_hint": "Of sleep hier een afbeelding naartoe",
     "chats": "Claude-chats",
     "refused": "{app} weigerde: {reason}",
     "cant_start": "{app} kon niet worden gestart: {reason}",

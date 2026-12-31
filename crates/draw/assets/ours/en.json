@@ -43,7 +43,7 @@
     "cant_export": "Couldn't export: {reason}",
     "bad_image": "That image can't be read",
     "ai": "AI",
-    "drop_hint": "Or drop an .excalidraw file or an image here",
+    "drop_hint": "Or drop an image here",
     "chats": "Claude chats",
     "refused": "{app} refused: {reason}",
     "cant_start": "{app} couldn't be started: {reason}",
