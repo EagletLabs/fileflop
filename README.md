@@ -788,6 +788,7 @@ bigger file goes with a one-time ticket straight to or from the server. It can a
 read the text of PDFs and office files, and add tags, comments and field values. It can't delete or share. What an agent reads goes to the company whose model
 it uses, also from encrypted places.
 
+An agent can find headings and line numbers (`list_pad_headings`) and read just a few lines (`read_pad`).
 An agent with write access to the Scratchpad can replace the whole text (`replace_pad`), change lines or a section
 (`edit_pad_lines`), insert lines (`insert_into_pad`) or make several changes together (`batch_edit_pad`). These tools
 stop if someone edited the pad since the agent read it.

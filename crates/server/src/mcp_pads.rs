@@ -74,6 +74,34 @@ fn headings(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
+pub(super) fn read(text: &str, a: &Args, outline: bool) -> Said<(String, Value)> {
+    let from = a.from_line();
+    let to = a.number("to_line")?.unwrap_or(u64::MAX) as usize;
+    let limit = a.number("limit")?.unwrap_or(u64::MAX) as usize;
+    if to < from || limit == 0 {
+        return Err("Give a positive limit and an end at or after the first line.".into());
+    }
+    if !outline {
+        return Ok(part_until(text, from, to.min(from.saturating_add(limit - 1))));
+    }
+    let mut about = json!({"lines":text.lines().count()});
+    let mut found = Vec::new();
+    let mut bytes = 0;
+    for (line, heading) in headings(text).filter(|(n, _)| (from..=to).contains(n)) {
+        if found.len() >= limit.min(MOST_LISTED) || bytes + heading.len() > MOST_READ {
+            if found.is_empty() {
+                return Err(format!("The heading on line {line} is too long. Use line numbers."));
+            }
+            about["more"] = json!(format!("Go on with from_line {line}."));
+            break;
+        }
+        bytes += heading.len();
+        found.push(json!({"line":line,"heading":heading}));
+    }
+    about["headings"] = json!(found);
+    Ok((String::new(), about))
+}
+
 fn splice(text: &str, first: usize, after: usize, new: &str) -> Said<String> {
     if first == 0 || first > after {
         return Err("Those lines aren't in the pad.".into());
@@ -206,4 +234,19 @@ pub(super) fn write(r: &Reach, name: &str, a: &Args) -> Said<Vec<String>> {
         format!("{verb} \"{}\".", pad.title),
         shown(&json!({"lines":saved.text.lines().count(),"changed":changed(&saved)})),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headings_and_section_edits_agree() {
+        let text = "# A\n```\n# B\n```\n> # B\n## Next";
+        assert_eq!(headings(text).collect::<Vec<_>>(), vec![(1, "# A"), (6, "## Next")]);
+        let edit = Edit::Section { heading: "# A".into(), new_text: "answer".into() };
+        assert_eq!(edit.apply(text).unwrap(), "# A\nanswer\n## Next");
+        assert!(edit.apply("# A\n# A").is_err());
+        assert_eq!(edit.apply("# A").unwrap(), "# A\nanswer");
+    }
 }

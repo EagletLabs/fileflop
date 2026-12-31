@@ -160,7 +160,7 @@ codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl
 
 | | Tools |
 |---|---|
-| Pads | `list_pads`, `read_pad`, `search_pads`, `create_pad`, `append_to_pad`, `edit_pad`, `replace_pad`, `edit_pad_lines`, `insert_into_pad`, `batch_edit_pad` |
+| Pads | `list_pads`, `read_pad`, `list_pad_headings`, `search_pads`, `create_pad`, `append_to_pad`, `edit_pad`, `replace_pad`, `edit_pad_lines`, `insert_into_pad`, `batch_edit_pad` |
 | Files, looking | `list_places`, `list_folder`, `read_file`, `find_files`, `search_files`, `download_file` |
 | Files, writing | `create_file`, `edit_file`, `write_file`, `upload_file` |
 | Files, organising | `create_folder`, `rename_file`, `move_file`, `copy_file` |
@@ -168,6 +168,9 @@ codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl
 | Inside documents | `document_tools`, `document_read`, `document_change` |
 | Files, describing | `set_tags`, `add_comment`, `set_fields`; for an admin's key also `create_field_set` |
 
+- **Reading pads.** `read_pad` and `list_pad_headings` take `pad`, optional `from_line` and `to_line` (both
+  included, starting at 1) and a positive `limit` on lines or headings returned. The earlier bound wins.
+  The outline lists top-level Markdown # headings outside code blocks, with their line numbers.
 - **Changing pads.** Give the pad title or id in `pad` and copy the top-level `changed` from `read_pad` exactly.
   It includes the time, session and revision, so even two edits in a second are distinct. The shorter
   `pad.changed` is still the display time. Read again after a conflict or a session restart.

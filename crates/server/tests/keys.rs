@@ -496,6 +496,13 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     let draft = "Draft";
     s.tool(&full, "create_pad", json!({"title":draft,"text":"# RESULT\none\ntwo\n## End"})).unwrap();
     let read = || s.tool(&look, "read_pad", json!({"pad":draft})).unwrap();
+    let range = s.tool(&look, "read_pad", json!({"pad":draft,"from_line":2,"to_line":3})).unwrap();
+    assert_eq!(range[1], "one\ntwo\n");
+    assert_eq!(parse(&range[0])["lines"], 4);
+    assert_eq!(s.tool(&look, "read_pad", json!({"pad":draft,"from_line":2,"limit":1})).unwrap()[1], "one\n");
+    assert!(s.tool(&look, "read_pad", json!({"pad":draft,"limit":0})).is_err());
+    let outline = s.tool(&look, "list_pad_headings", json!({"pad":draft})).unwrap();
+    assert_eq!(parse(&outline[0])["headings"], json!([{"line":1,"heading":"# RESULT"},{"line":4,"heading":"## End"}]));
     let start = parse(&read()[0])["changed"].clone();
     assert!(s.tool(&full, "replace_pad", json!({"pad":draft,"text":""})).is_err());
     let insert = s.tool(&full, "insert_into_pad", json!({"pad":draft,"changed":start,"before_line":1,"text":"top"})).unwrap();
@@ -605,7 +612,7 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     for (tool, args) in [("list_pads", json!({})), ("read_pad", json!({ "pad": id })), ("search_pads", json!({ "query": "one" })), ("create_pad", json!({ "title": "a", "text": "b" }))] {
         assert!(s.tool(&notes, tool, args).unwrap_err().contains("may not see the Scratchpad"), "{tool}");
     }
-    for name in ["replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
+    for name in ["list_pad_headings", "replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
         assert!(s.tool(&notes, name, json!({})).unwrap_err().contains("may not see the Scratchpad"));
     }
     // And the rest of the API is closed to it, whatever the route.
