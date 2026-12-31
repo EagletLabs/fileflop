@@ -1,9 +1,27 @@
 {
-  "No text pasted. Shift + right-click opens the browser menu.": {
-    "nl": "Geen tekst geplakt. Shift + rechtsklik opent het browsermenu.",
-    "de": "Kein Text eingefügt. Umschalt + Rechtsklick öffnet das Browsermenü.",
-    "fr": "Aucun texte collé. Maj + clic droit ouvre le menu du navigateur.",
-    "es": "No se pegó texto. Mayús + clic derecho abre el menú del navegador."
+  "No text pasted. Press {keys} to paste.": {
+    "nl": "Geen tekst geplakt. Druk op {keys} om te plakken.",
+    "de": "Kein Text eingefügt. Zum Einfügen {keys} drücken.",
+    "fr": "Aucun texte collé. Appuyez sur {keys} pour coller.",
+    "es": "No se pegó texto. Pulsa {keys} para pegar."
+  },
+  "To paste, allow the clipboard or press the Paste button your browser shows.": {
+    "nl": "Sta het klembord toe of druk op de plakknop van de browser om te plakken.",
+    "de": "Zum Einfügen die Zwischenablage erlauben oder auf den Einfügen-Knopf des Browsers klicken.",
+    "fr": "Pour coller, autorisez le presse-papiers ou cliquez sur le bouton Coller du navigateur.",
+    "es": "Para pegar, permite el portapapeles o pulsa el botón Pegar del navegador."
+  },
+  "The browser blocks the clipboard. Allow it beside the address, or press {keys}.": {
+    "nl": "De browser blokkeert het klembord. Sta het toe naast het adres, of druk op {keys}.",
+    "de": "Der Browser sperrt die Zwischenablage. Neben der Adresse erlauben oder {keys} drücken.",
+    "fr": "Le navigateur bloque le presse-papiers. Autorisez-le à côté de l’adresse, ou appuyez sur {keys}.",
+    "es": "El navegador bloquea el portapapeles. Permítelo junto a la dirección o pulsa {keys}."
+  },
+  "This browser can't paste with a right-click here. Press {keys}.": {
+    "nl": "Deze browser kan hier niet plakken met rechtsklikken. Druk op {keys}.",
+    "de": "Dieser Browser kann hier nicht per Rechtsklick einfügen. {keys} drücken.",
+    "fr": "Ce navigateur ne peut pas coller ici avec un clic droit. Appuyez sur {keys}.",
+    "es": "Este navegador no puede pegar aquí con el clic derecho. Pulsa {keys}."
   },
   "The pad changed. Click again to paste.": {
     "nl": "De notitie is gewijzigd. Klik opnieuw om te plakken.",

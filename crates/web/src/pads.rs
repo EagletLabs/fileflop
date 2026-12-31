@@ -45,6 +45,19 @@ pub struct PadClick {
     at: usize,
 }
 
+/// Why a right-click in a pad hasn't put text there, as start.js sees it.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+#[derive(Clone, Copy)]
+pub enum PasteTrouble {
+    /// The browser is asking: its question or its Paste button can be easy to miss.
+    Waiting,
+    /// The person (or whoever manages the browser) has refused the clipboard.
+    Blocked,
+    /// The browser gives pages no way to read it (no https, or an old browser).
+    Unavailable,
+}
+
 #[derive(Default)]
 pub struct PadsState {
     #[cfg(target_arch = "wasm32")]
@@ -674,11 +687,27 @@ impl FileflopApp {
         Some(PadClick { pad: p.id().to_owned(), mark: mark_of(hit.galley.text()), at })
     }
 
+    /// The keys that paste in this browser whatever it thinks of the right-click.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn paste_keys(&self) -> &'static str {
+        if self.ctx.os() == egui::os::OperatingSystem::Mac { "Cmd+V" } else { "Ctrl+V" }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn pad_trouble(&mut self, why: PasteTrouble) {
+        let keys: &[(&str, &dyn std::fmt::Display)] = &[("keys", &self.paste_keys())];
+        self.toast(match why {
+            PasteTrouble::Waiting => t("To paste, allow the clipboard or press the Paste button your browser shows.").to_string(),
+            PasteTrouble::Blocked => tf("The browser blocks the clipboard. Allow it beside the address, or press {keys}.", keys),
+            PasteTrouble::Unavailable => tf("This browser can't paste with a right-click here. Press {keys}.", keys),
+        });
+    }
+
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn pad_paste(&mut self, click: PadClick, text: Option<String>) {
         use egui::text::{CCursor, CCursorRange};
         let Some(text) = text.filter(|s| !s.is_empty()) else {
-            self.toast(t("No text pasted. Shift + right-click opens the browser menu."));
+            self.toast(tf("No text pasted. Press {keys} to paste.", &[("keys", &self.paste_keys())]));
             return;
         };
         #[cfg(target_arch = "wasm32")]
@@ -1870,6 +1899,20 @@ mod tests {
         // A second answer to the old click must not overwrite an intervening edit.
         app.pad_paste(click(), Some("late".into()));
         assert_eq!(app.pads.open.unwrap().editor, "é🐟ä\nbz");
+    }
+
+    #[test]
+    fn a_right_click_that_cannot_paste_says_so() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Nix);
+        let mut app = FileflopApp::new(&ctx);
+        for why in [PasteTrouble::Waiting, PasteTrouble::Blocked, PasteTrouble::Unavailable] {
+            app.pad_trouble(why);
+        }
+        app.pad_paste(PadClick { pad: "note".into(), mark: 0, at: 0 }, None);
+        let said: Vec<&str> = app.toasts.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(said.len(), 4);
+        assert!(said[1..].iter().all(|s| s.contains("Ctrl+V")), "{said:?}");
     }
 
     #[test]
