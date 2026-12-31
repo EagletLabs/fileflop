@@ -13,7 +13,7 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = value; }
   append(...more) { for (const one of more) { this.children.push(one); if (one instanceof Element) one.parent = this; } }
   remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = undefined; }
-  contains(other) { return other === this || this.children.includes(other); }
+  contains(other) { return other === this || this.children.some((one) => one.contains?.(other)); }
   focus() {}
   fire(kind, event = {}) { for (const run of this.listeners[kind] || []) run(event); }
 }
@@ -110,7 +110,7 @@ test("the notice: put away for one update, back for the next", async () => {
   let kept = false;
   bar.fire("mousedown", { preventDefault: () => { kept = true; } });
   assert.ok(kept, "the keyboard stays in the pad");
-  bar.children[2].onclick();
+  bar.children[1].children[1].onclick();
   await p.look("?v=bb");
   assert.equal(p.body.children.length, 0);
   await p.look("?v=cc");
@@ -120,7 +120,7 @@ test("the notice: put away for one update, back for the next", async () => {
 test("Reload waits for what is typed, and says so when it can't be saved", async () => {
   const p = await page();
   await p.look("?v=bb");
-  const [said, button] = p.body.children[0].children;
+  const [said, { children: [button] }] = p.body.children[0].children;
   p.state.unsaved = true;
   button.onclick();
   await p.settle(20);

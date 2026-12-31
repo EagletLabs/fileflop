@@ -517,7 +517,11 @@ if (VERSION) {
       bar.remove();
       bar = undefined;
     };
-    bar.append(said, button, close);
+    // (The two stay together when the notice wraps.)
+    const both = document.createElement("span");
+    both.style.cssText = "display:flex;gap:6px;align-items:center";
+    both.append(button, close);
+    bar.append(said, both);
     document.body.append(bar);
   };
   const look = async () => {
