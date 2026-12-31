@@ -794,6 +794,7 @@ An agent with write access to the Scratchpad can replace the whole text (`replac
 stop if someone edited the pad since the agent read it. For your own pads an agent can list saved versions
 (`list_pad_versions`), read one (`read_pad_version`), see changes since one (`read_pad` with `since_version`)
 and put one back (`restore_pad_version`). Recent typing may have no saved version yet.
+An agent can wait up to 30 seconds for an edit (`wait_for_pad_change`) without sending anything outside Fileflop.
 
 It can also work inside Word, Excel, PowerPoint and PDF files: read and change paragraphs, cells and formulas, slides and
 pages, and look at a picture of a page. The image has the command-line programs of the four editors for this, in

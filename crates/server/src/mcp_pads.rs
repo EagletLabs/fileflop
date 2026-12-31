@@ -210,6 +210,40 @@ fn prepare(name: &str, a: &Args, old: &str) -> Said<String> {
     }
 }
 
+pub(super) fn wait(r: &Reach, a: &Args) -> Said<Value> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let seconds = a.number("timeout_seconds")?.unwrap_or(15);
+    if seconds > 30 {
+        return Err("Wait for at most 30 seconds.".into());
+    }
+    let previous = a.must("changed")?;
+    let pad = r.pad(a.must("pad")?)?;
+    let access = api::pad_access(r.app, r.user, &pad.id).map_err(words_of)?;
+    let open = r.app.pads.open(&access.owner, &pad.id).map_err(error)?;
+    let mut stamp = changed(&open);
+    if stamp == previous && seconds > 0 {
+        // Leave workers free for the edits that end these waits.
+        static WAITING: AtomicUsize = AtomicUsize::new(0);
+        struct Slot;
+        impl Drop for Slot {
+            fn drop(&mut self) { WAITING.fetch_sub(1, Ordering::Relaxed); }
+        }
+        WAITING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < http::WORKERS / 4).then_some(n + 1))
+            .map_err(|_| "Too many agents are waiting. Try again later.")?;
+        let _slot = Slot;
+        r.app.pads.wait_for_edit(&access.owner, &open, Duration::from_secs(seconds));
+        // A key, account or share can change during a wait.
+        let (user, key) = crate::keys::still_good(r.app, &r.user.id, &r.key.id).ok_or(NOT_SEEN)?;
+        Reach { app: r.app, user: &user, key: &key }.pads()?;
+        let now = api::pad_access(r.app, &user, &pad.id).map_err(words_of)?;
+        if now.owner != access.owner { return Err(NOT_SEEN.into()); }
+        stamp = changed(&r.app.pads.open(&now.owner, &pad.id).map_err(error)?);
+    }
+    Ok(json!({"different":stamp != previous,"changed":stamp}))
+}
+
 pub(super) fn history(r: &Reach, name: &str, a: &Args) -> Said<Vec<String>> {
     let pad = r.pad(a.must("pad")?)?;
     let access = api::pad_access(r.app, r.user, &pad.id).map_err(words_of)?;

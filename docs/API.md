@@ -160,7 +160,7 @@ codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl
 
 | | Tools |
 |---|---|
-| Pads | `list_pads`, `read_pad`, `list_pad_headings`, `search_pads`, `create_pad`, `append_to_pad`, `edit_pad`, `replace_pad`, `edit_pad_lines`, `insert_into_pad`, `batch_edit_pad` |
+| Pads | `list_pads`, `read_pad`, `list_pad_headings`, `wait_for_pad_change`, `search_pads`, `create_pad`, `append_to_pad`, `edit_pad`, `replace_pad`, `edit_pad_lines`, `insert_into_pad`, `batch_edit_pad` |
 | Pad history | `list_pad_versions`, `read_pad_version`, `restore_pad_version` |
 | Files, looking | `list_places`, `list_folder`, `read_file`, `find_files`, `search_files`, `download_file` |
 | Files, writing | `create_file`, `edit_file`, `write_file`, `upload_file` |
@@ -179,6 +179,10 @@ codex mcp remove fileflop >/dev/null 2>&1; printf '\n[mcp_servers.fileflop]\nurl
   lines with their current number (+). Ranges then count entries in that list. Versions are snapshots after
   three quiet minutes or ten minutes of typing and on clean shutdown of an edited pad. Older versions thin out.
   Check for a saved copy before clearing a pad. There may be no version for a recent edit.
+- **Waiting for typing.** Give `wait_for_pad_change` the `pad` and top-level `changed` from `read_pad`.
+  It answers immediately if different, otherwise after an edit or `timeout_seconds` (0–30, default 15).
+  The answer gives `different` and the current `changed`. Read again when different. Four waits can run
+  together so the server can still handle edits. This uses the same connection and makes no outgoing calls.
 - **Changing pads.** Give the pad title or id in `pad` and copy the top-level `changed` from `read_pad` exactly.
   It includes the time, session and revision, so even two edits in a second are distinct. The shorter
   `pad.changed` is still the display time. Read again after a conflict or a session restart.

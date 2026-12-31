@@ -557,6 +557,19 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
         assert!(s.tool(&full, tool, json!({"pad":shared,"version":version,"changed":stamp})).is_err());
     }
     assert!(s.tool(&full, "read_pad", json!({"pad":shared,"since_version":version})).is_err());
+    let last = parse(&read()[0])["changed"].clone();
+    let wait = |seconds: u64| parse(&s.tool(&look, "wait_for_pad_change", json!({"pad":draft,"changed":last,"timeout_seconds":seconds})).unwrap()[0]);
+    assert_eq!(wait(0)["different"], false);
+    assert!(s.tool(&look, "wait_for_pad_change", json!({"pad":draft,"changed":last,"timeout_seconds":31})).is_err());
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| wait(3));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        s.tool(&full, "append_to_pad", json!({"pad":draft,"text":"pasted"})).unwrap();
+        let woke = waiting.join().unwrap();
+        assert_eq!(woke["different"], true);
+        assert_eq!(woke["changed"], parse(&read()[0])["changed"]);
+        assert_eq!(woke, wait(0));
+    });
     // (The page sees the same text.)
     let (_, pads) = s.as_page(&riley, "GET", "/api/pads", &Value::Null);
     let id = pads.as_array().unwrap().iter().find(|p| p["title"] == "Release plan").unwrap()["id"].as_str().unwrap().to_string();
@@ -640,7 +653,7 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     for (tool, args) in [("list_pads", json!({})), ("read_pad", json!({ "pad": id })), ("search_pads", json!({ "query": "one" })), ("create_pad", json!({ "title": "a", "text": "b" }))] {
         assert!(s.tool(&notes, tool, args).unwrap_err().contains("may not see the Scratchpad"), "{tool}");
     }
-    for name in ["list_pad_versions", "read_pad_version", "restore_pad_version", "list_pad_headings", "replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
+    for name in ["wait_for_pad_change", "list_pad_versions", "read_pad_version", "restore_pad_version", "list_pad_headings", "replace_pad", "edit_pad_lines", "insert_into_pad", "batch_edit_pad"] {
         assert!(s.tool(&notes, name, json!({})).unwrap_err().contains("may not see the Scratchpad"));
     }
     // And the rest of the API is closed to it, whatever the route.

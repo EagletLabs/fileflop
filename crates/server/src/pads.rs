@@ -86,6 +86,7 @@ struct Session {
 #[derive(Default)]
 pub struct Pads {
     open: Mutex<HashMap<(String, String), Session>>,
+    changed: std::sync::Condvar,
     /// Held while a pad's files are written, so two writes never cross.
     disk: Mutex<()>,
 }
@@ -364,6 +365,16 @@ impl Pads {
         self.with(user, pad, |s| s.opened(pad))
     }
 
+    /// Recheck under the edit lock so typing between opening and waiting cannot be missed.
+    /// The condition variable releases the lock while asleep. Other pads can wake it too.
+    pub fn wait_for_edit(&self, user: &str, base: &PadOpen, timeout: Duration) {
+        let key = (user.to_string(), base.info.id.clone());
+        let open = self.open.lock().unwrap();
+        drop(self.changed.wait_timeout_while(open, timeout, |all| {
+            all.get(&key).is_some_and(|s| s.epoch == base.epoch && s.revision == base.revision)
+        }).unwrap());
+    }
+
     /// One live edit prepared outside the lock. A guarded edit must still fit exactly the
     /// snapshot it was made on. Older, unguarded tools still fit over concurrent typing.
     pub fn agent_edit(&self, owner: &str, page: &str, base: &PadOpen, mode: AgentEdit, op: Option<OperationSeq>, tell: impl FnOnce(&PadEdit)) -> Result<PadOpen, No> {
@@ -379,6 +390,7 @@ impl Pads {
                     keep_version(&s.dir, &s.text, crate::model::now()).map_err(refused)?;
                 }
                 let edit = s.take(pad, page, s.revision as u64 + 1, base.revision, op)?;
+                self.changed.notify_all();
                 tell(&edit);
             }
             Ok(s.opened(pad))
@@ -410,6 +422,7 @@ impl Pads {
                 s.seen.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(3600));
             }
             s.seen.insert(page_key, (send.counter, edit.revision, Instant::now()));
+            self.changed.notify_all();
             tell(&edit);
             Ok(edit.revision)
         })?
@@ -452,6 +465,7 @@ impl Pads {
     pub fn remove(&self, user: &str, pad: &str) -> Result<(), No> {
         let dir = pad_dir(user, pad)?;
         let last = self.open.lock().unwrap().remove(&(user.to_string(), pad.to_string()));
+        self.changed.notify_all();
         let _disk = self.disk.lock().unwrap();
         if let Some(s) = last {
             // What was typed last goes along.
@@ -538,6 +552,7 @@ impl Pads {
         self.with(user, pad, |s| {
             let Some(op) = diff(&s.text, &old) else { return Ok(()) };
             let edit = s.take(pad, "", 0, s.revision, op)?;
+            self.changed.notify_all();
             tell(&edit);
             Ok(())
         })?
