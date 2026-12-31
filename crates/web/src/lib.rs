@@ -109,6 +109,14 @@ mod in_the_browser {
             }
         }
 
+        /// Whether something typed is still to reach the server.
+        pub fn pad_unsaved(&self) -> bool {
+            self.runner.app_mut::<app::FileflopApp>().is_some_and(|app| {
+                app.ctx.request_repaint();
+                app.pad_unsaved()
+            })
+        }
+
         /// What went wrong, when the page stopped.
         pub fn panic_message(&self) -> Option<String> {
             self.runner.panic_summary().map(|s| s.message())

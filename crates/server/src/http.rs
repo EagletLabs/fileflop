@@ -443,17 +443,27 @@ fn content_type(name: &str) -> &'static str {
 
 /// What marks the page as it is now: another once its script, its WebAssembly or `start.js` is another.
 /// `index.html` names them with it ("?v=…"), so a browser or a proxy that keeps them longer than it is told
-/// (Cloudflare makes it hours for scripts) never brings parts of two versions together. (Size and time only, both
-/// kept in the image: an open page takes another mark for an update, so another node or copy must give the same.)
+/// (Cloudflare makes it hours for scripts) never brings parts of two versions together. It is made from what the
+/// files hold: an open page takes another mark for an update, so another node, a copy or the image for the other
+/// kind of processor (built apart, so with other times) gives the same. Worked out anew only when a size or a
+/// time changes.
 fn page_mark(web: &std::path::Path) -> String {
     use sha2::Digest;
-    let mut all = sha2::Sha256::new();
-    for name in ["index.html", "start.js", "fileflop_web.js", "fileflop_web_bg.wasm"] {
-        let stamp = std::fs::metadata(web.join(name)).map(|md| (md.len(), md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())));
-        all.update(format!("{:?}", stamp.ok()));
-        all.update(b"/");
+    static LAST: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    let names = ["index.html", "start.js", "fileflop_web.js", "fileflop_web_bg.wasm"];
+    let now = format!("{web:?} {:?}", names.map(|n| std::fs::metadata(web.join(n)).ok().map(|md| (md.len(), md.modified().ok()))));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, mark)) = last.as_ref().filter(|(seen, _)| *seen == now) {
+        return mark.clone();
     }
-    all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+    let mut all = sha2::Sha256::new();
+    for name in names {
+        // (Each file's own hash, so two files can't run into one another.)
+        all.update(sha2::Sha256::digest(std::fs::read(web.join(name)).unwrap_or_default()));
+    }
+    let mark: String = all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    *last = Some((now, mark.clone()));
+    mark
 }
 
 /// The page's own files: only names made of plain characters, only from the page's folder.

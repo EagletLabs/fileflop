@@ -23,6 +23,12 @@
     "fr": "Ce navigateur ne peut pas coller ici avec un clic droit. Appuyez sur {keys}.",
     "es": "Este navegador no puede pegar aquí con el clic derecho. Pulsa {keys}."
   },
+  "The clipboard has no text. Copy something first.": {
+    "nl": "Er staat geen tekst op het klembord. Kopieer eerst iets.",
+    "de": "Die Zwischenablage enthält keinen Text. Zuerst etwas kopieren.",
+    "fr": "Le presse-papiers ne contient pas de texte. Copiez d’abord quelque chose.",
+    "es": "El portapapeles no tiene texto. Copia algo primero."
+  },
   "The pad changed. Click again to paste.": {
     "nl": "De notitie is gewijzigd. Klik opnieuw om te plakken.",
     "de": "Die Notiz hat sich geändert. Zum Einfügen erneut klicken.",

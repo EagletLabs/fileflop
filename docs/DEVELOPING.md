@@ -59,6 +59,7 @@ Then open http://localhost:8080. `scripts/web.sh dev` builds the page faster, un
 ```sh
 cargo test                # the tests; they use scratch folders only, and start their own servers on free ports
 cargo run -p fileflop-server -- --version
+node --test crates/web/tests/start.test.mjs   # start.js: the right-click paste and the update notice (needs Node)
 cargo test --release -p fileflop-web --features picture -- --ignored --nocapture measure_frames   # how long a frame of the list takes (crates/web/src/measure.rs)
 ```
 

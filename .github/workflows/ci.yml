@@ -35,6 +35,8 @@ jobs:
           key: tests-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Tests
         run: cargo test --workspace
+      - name: The page's script
+        run: node --test crates/web/tests/start.test.mjs
 
   image:
     if: github.event_name == 'workflow_dispatch' && inputs.image
