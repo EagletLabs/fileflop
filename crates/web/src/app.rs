@@ -127,8 +127,8 @@ pub enum Dialog {
     NewFolder { name: String },
     /// A new folder in the folder shown, with the selected files and folders moved into it.
     NewFolderWith { name: String, paths: Vec<PathBuf> },
-    /// An empty text file in the folder shown ("notes.txt", "notes.md").
-    NewFile { name: String },
+    /// An empty file in the folder shown; `ending` is the kind asked for (".md", ".excalidraw").
+    NewFile { name: String, ending: &'static str },
     PadToFile { name: String },
     PadRemove { pad: String, title: String },
     Rename { path: PathBuf, name: String },
@@ -3420,15 +3420,18 @@ impl FileflopApp {
         Ok(())
     }
 
-    /// An empty text file in the folder shown. Without an ending it is a ".txt".
-    pub fn do_new_file(&mut self, name: &str) -> Result<(), String> {
+    /// An empty file in the folder shown, of the kind that was asked for (`ending`) unless the name says
+    /// another.
+    pub fn do_new_file(&mut self, name: &str, ending: &str) -> Result<(), String> {
         valid_name(name)?;
+        if name.trim() == ending {
+            return Err(t("Give it a name first.").into());
+        }
         self.check_writable()?;
         if self.shown_collection().is_some() {
             self.go(Place::Files(self.home.clone()));
         }
-        let name = name.trim();
-        let name = if std::path::Path::new(name).extension().is_some() { name.to_string() } else { format!("{name}.txt") };
+        let name = new_file_name(name, ending);
         if self.items.iter().any(|e| e.name == name) {
             return Err(tf("\"{name}\" already exists here.", &[("name", &name)]));
         }
@@ -3777,6 +3780,17 @@ impl FileflopApp {
             self.detail = None;
         }
     }
+}
+
+/// The name a new file gets: what was typed, with `ending` when it has none. (What follows a dot counts as an
+/// ending only if it looks like one, so "notes 31.12" still gets it.)
+pub fn new_file_name(typed: &str, ending: &str) -> String {
+    let name = typed.trim();
+    let has_one = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| !e.contains(char::is_whitespace) && e.chars().any(char::is_alphabetic));
+    if has_one { name.to_string() } else { format!("{}{ending}", name.trim_end_matches('.')) }
 }
 
 /// Names can't be empty, hold a slash or be "." / ".." (the server checks again).

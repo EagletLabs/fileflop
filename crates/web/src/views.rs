@@ -355,13 +355,13 @@ impl FileflopApp {
                 self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
             }
             if menu_row(ui, Icon::File, t("New text file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.txt").into() });
+                self.dialog = Some(Dialog::NewFile { name: t("New file.txt").into(), ending: ".txt" });
             }
             if menu_row(ui, Icon::File, t("New Markdown file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.md").into() });
+                self.dialog = Some(Dialog::NewFile { name: t("New file.md").into(), ending: ".md" });
             }
             if menu_row(ui, Icon::File, t("New drawing"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")) });
+                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")), ending: ".excalidraw" });
             }
         }
         if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
@@ -1156,13 +1156,13 @@ impl FileflopApp {
                 self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
             }
             if may.upload && menu_row(ui, Icon::File, t("New text file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.txt").into() });
+                self.dialog = Some(Dialog::NewFile { name: t("New file.txt").into(), ending: ".txt" });
             }
             if may.upload && menu_row(ui, Icon::File, t("New Markdown file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.md").into() });
+                self.dialog = Some(Dialog::NewFile { name: t("New file.md").into(), ending: ".md" });
             }
             if may.upload && menu_row(ui, Icon::File, t("New drawing"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")) });
+                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")), ending: ".excalidraw" });
             }
             if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
                 self.pad_new("", "");
