@@ -443,12 +443,14 @@ fn content_type(name: &str) -> &'static str {
 
 /// What marks the page as it is now: another once its script, its WebAssembly or `start.js` is another.
 /// `index.html` names them with it ("?v=…"), so a browser or a proxy that keeps them longer than it is told
-/// (Cloudflare makes it hours for scripts) never brings parts of two versions together.
+/// (Cloudflare makes it hours for scripts) never brings parts of two versions together. (Size and time only, both
+/// kept in the image: an open page takes another mark for an update, so another node or copy must give the same.)
 fn page_mark(web: &std::path::Path) -> String {
     use sha2::Digest;
     let mut all = sha2::Sha256::new();
     for name in ["index.html", "start.js", "fileflop_web.js", "fileflop_web_bg.wasm"] {
-        all.update(std::fs::metadata(web.join(name)).map(|md| crate::editors::stamp_of(&md)).unwrap_or_default());
+        let stamp = std::fs::metadata(web.join(name)).map(|md| (md.len(), md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())));
+        all.update(format!("{:?}", stamp.ok()));
         all.update(b"/");
     }
     all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
