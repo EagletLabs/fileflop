@@ -1076,9 +1076,16 @@ impl FileflopApp {
             let body = |ui: &mut Ui, text: &str| {
                 ui.add(egui::Label::new(RichText::new(text).font(font(13.5)).color(pal.subtle)).wrap());
             };
+            let creating = matches!(d, Dialog::NewFolder { .. } | Dialog::NewFolderWith { .. } | Dialog::NewFile { .. }
+                | Dialog::PadToFile { .. } | Dialog::ZipName { .. } | Dialog::RemoteNewFolder { .. });
             let name_box = |ui: &mut Ui, name: &mut String| {
-                let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).font(font(14.5)).margin(Margin::symmetric(10, 8)));
-                if fresh {
+                let edit = egui::TextEdit::singleline(name).desired_width(f32::INFINITY).font(font(14.5)).margin(Margin::symmetric(10, 8));
+                // Keep the selection out of the rename fields, even after cancelling a new item.
+                let r = ui.add(if creating { edit.id_salt("new-name") } else { edit });
+                if creating && first {
+                    r.request_focus();
+                    select_name(&r, name);
+                } else if fresh {
                     r.request_focus();
                 }
             };
@@ -1991,4 +1998,37 @@ pub fn theme_chooser(ui: &mut egui::Ui, current: &str, auto_label: &str, pal: &t
     group(ui, t("Light"), crate::themes::THEMES.iter().filter(|t| !t.dark).map(|t| (t.id, [rgb(t.swatches[0]), rgb(t.swatches[1]), rgb(t.swatches[2])])).collect());
     group(ui, t("Dark"), crate::themes::THEMES.iter().filter(|t| t.dark).map(|t| (t.id, [rgb(t.swatches[0]), rgb(t.swatches[1]), rgb(t.swatches[2])])).collect());
     pick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_replaces_the_suggested_name_only_once() {
+        for dialog in [
+            Dialog::NewFolder { name: "Dossier été".into() },
+            Dialog::NewFolderWith { name: "New folder".into(), paths: vec!["a".into()] },
+            Dialog::NewFile { name: "New file.md".into() },
+            Dialog::PadToFile { name: "Notes.md".into() },
+            Dialog::ZipName { name: "Archive.zip".into(), paths: vec!["a".into()] },
+            Dialog::RemoteNewFolder { name: "New folder".into() },
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = FileflopApp::new(&ctx);
+            app.dialog = Some(dialog);
+            for text in ["", "", "a", "b"] {
+                let mut input = egui::RawInput::default();
+                if !text.is_empty() {
+                    input.events.push(egui::Event::Text(text.into()));
+                }
+                ctx.run_ui(input, |_| app.dialogs(&ctx)).textures_delta.clear();
+            }
+            match app.dialog.unwrap() {
+                Dialog::NewFolder { name } | Dialog::NewFolderWith { name, .. } | Dialog::NewFile { name }
+                | Dialog::PadToFile { name } | Dialog::ZipName { name, .. } | Dialog::RemoteNewFolder { name } => assert_eq!(name, "ab"),
+                _ => unreachable!(),
+            }
+        }
+    }
 }
