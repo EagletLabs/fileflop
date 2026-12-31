@@ -31,3 +31,7 @@ raster, recognize, rough, shape, sheets, snapping, text, trail, typing, ui. `ass
 
 Compare the commit above with a newer one of the original (`git diff e523854 <new> -- src assets licenses`),
 bring the changes into the files above, run `cargo test -p fileflop-draw`, and write the new commit here.
+
+In a browser the fonts aren't built into the program: `scripts/web.sh` and the Dockerfile put `assets/fonts/*.ttf`
+beside the page, and they're fetched from there when the first drawing is opened (`give_font`). A new font file
+goes into `text::FILES`. SVG text support of resvg is off: there are no fonts of the computer to draw it with.

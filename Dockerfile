@@ -40,8 +40,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
  && mkdir -p /out && cp "target/$T/release/fileflop" /out/fileflop \
  && cargo build --profile page --locked -p fileflop-web --target wasm32-unknown-unknown \
  && wasm-bindgen --target web --no-typescript --remove-name-section --out-dir /out/web target/wasm32-unknown-unknown/page/fileflop_web.wasm \
- && cp crates/web/static/* /out/web/ \
- && for f in /out/web/*.wasm /out/web/*.js; do brotli -q 11 -w 24 -f -o "$f.br" "$f" && touch "$f.br"; done
+ && cp crates/web/static/* crates/draw/assets/fonts/*.ttf /out/web/ \
+ && for f in /out/web/*.wasm /out/web/*.js /out/web/*.ttf; do brotli -q 11 -w 24 -f -o "$f.br" "$f" && touch "$f.br"; done
 
 # ---- The editors: the four web editors "Edit in …" opens, as their releases publish them (plan 026) ----------
 # Pinned by SHA-256 in editors.lock; scripts/editors.sh stops on a mismatch, unpacks, keeps the licence files

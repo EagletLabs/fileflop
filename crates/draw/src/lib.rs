@@ -219,6 +219,8 @@ impl Drawing {
     }
 }
 
+pub use text::{give as give_font, missing as missing_fonts, FILES as FONT_FILES};
+
 /// Adds the drawing fonts beside the page's own, once. Says whether they can be used now.
 fn add_fonts(ctx: &Context, asked: &mut bool) -> bool {
     let name = |id: i64| FontFamily::Name(id.to_string().into());
@@ -230,7 +232,7 @@ fn add_fonts(ctx: &Context, asked: &mut bool) -> bool {
     }
     let mut all = ctx.fonts(|f| f.definitions().clone());
     let mut fallback = all.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    all.font_data.insert("draw-emoji".into(), Arc::new(egui::FontData::from_static(text::EMOJI)));
+    all.font_data.insert("draw-emoji".into(), Arc::new(egui::FontData::from_static(text::emoji())));
     fallback.push("draw-emoji".into());
     for (id, _) in text::FONTS {
         let mut names = vec![];

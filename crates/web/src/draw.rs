@@ -25,6 +25,30 @@ pub enum Ask {
     Reload,
 }
 
+thread_local! {
+    /// The drawing fonts being fetched now.
+    static FONTS_COMING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The drawing fonts aren't built into the page: the server has them beside it, and they're fetched when the first
+/// drawing is opened.
+fn fetch_fonts(ctx: &egui::Context) {
+    if FONTS_COMING.get() > 0 {
+        return;
+    }
+    for name in fileflop_draw::missing_fonts() {
+        FONTS_COMING.set(FONTS_COMING.get() + 1);
+        let ctx = ctx.clone();
+        net::spawn(async move {
+            if let Ok((200, _, bytes)) = net::fetch_picture(&format!("/{name}")).await {
+                fileflop_draw::give_font(name, bytes);
+            }
+            FONTS_COMING.set(FONTS_COMING.get() - 1);
+            ctx.request_repaint();
+        });
+    }
+}
+
 pub struct DrawEditor {
     pub entry: Entry,
     /// The place and path the server knows the file by.
@@ -34,6 +58,8 @@ pub struct DrawEditor {
     /// Why it couldn't be opened.
     pub failed: Option<String>,
     pub drawing: Option<Drawing>,
+    /// What the server sent, until the fonts have come too.
+    file: Option<TextToEdit>,
     pub stamp: String,
     pub may_save: bool,
     pub saving: bool,
@@ -74,6 +100,7 @@ impl FileflopApp {
             loading: true,
             failed: None,
             drawing: None,
+            file: None,
             stamp: String::new(),
             may_save: false,
             saving: false,
@@ -92,26 +119,45 @@ impl FileflopApp {
         let (root, path) = (ed.root.clone(), ed.path.clone());
         self.get(net::url("/api/text/open", &[("root", &root), ("path", &path)]), move |app, r: Result<TextToEdit, String>| {
             let Some(ed) = app.draw_editor.as_mut().filter(|ed| ed.path == path && ed.root == root) else { return };
-            ed.loading = false;
-            let opened = r.and_then(|file| {
-                let drawing = Drawing::open(&file.text, file.may_save).map_err(|e| e.0)?;
-                ed.may_save = drawing.may_edit();
-                ed.stamp = file.stamp;
-                ed.problem = drawing.is_partial().then(|| t("Parts of this drawing aren't understood here, so it can only be looked at.").to_string());
-                Ok(drawing)
-            });
-            match opened {
-                Ok(d) => {
-                    ed.drawing = Some(d);
-                    ed.conflict = None;
-                    ed.failed = None;
-                }
+            match r {
+                Ok(file) => ed.file = Some(file),
                 Err(e) => {
+                    ed.loading = false;
                     ed.drawing = None;
                     ed.failed = Some(e);
                 }
             }
         });
+        fetch_fonts(&self.ctx);
+    }
+
+    /// Makes the drawing once the file and the fonts are both here.
+    fn drawing_arrived(&mut self) {
+        let Some(ed) = self.draw_editor.as_mut() else { return };
+        if ed.file.is_none() {
+            return;
+        }
+        let ready = fileflop_draw::missing_fonts().is_empty();
+        if !ready && FONTS_COMING.get() > 0 {
+            return;
+        }
+        let Some(file) = ed.file.take() else { return };
+        ed.loading = false;
+        let opened = if ready { Drawing::open(&file.text, file.may_save).map_err(|e| e.0) } else { Err(t("The drawing fonts couldn't be loaded. Close and try again.").to_string()) };
+        match opened {
+            Ok(d) => {
+                ed.may_save = d.may_edit();
+                ed.stamp = file.stamp;
+                ed.problem = d.is_partial().then(|| t("Parts of this drawing aren't understood here, so it can only be looked at.").to_string());
+                ed.drawing = Some(d);
+                ed.conflict = None;
+                ed.failed = None;
+            }
+            Err(e) => {
+                ed.drawing = None;
+                ed.failed = Some(e);
+            }
+        }
     }
 
     fn drawing_save(&mut self, overwrite: bool) {
@@ -192,6 +238,7 @@ impl FileflopApp {
     }
 
     pub fn draw_editor_ui(&mut self, ui: &mut Ui) {
+        self.drawing_arrived();
         let pal = self.pal;
         let ctx = ui.ctx().clone();
         let others = self.draw_editor.as_ref().map(|ed| (ed.root.clone(), ed.path.clone())).and_then(|(root, path)| crate::opens::editing_too(&self.others_in(&root, &path)));

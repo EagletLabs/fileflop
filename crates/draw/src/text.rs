@@ -25,39 +25,100 @@ pub const FONTS: [(i64, &str); 7] = [
     (3, "Cascadia"),
 ];
 
-macro_rules! font {
-    ($f:literal) => {
-        include_bytes!(concat!("../assets/fonts/", $f)) as &'static [u8]
-    };
+/// The font files of `assets/fonts`. In a browser they aren't part of the program: the page serves them beside
+/// itself and hands them over with `give` before the first drawing is opened.
+pub const FILES: [&str; 20] = [
+    "ComicShanns-0.ttf",
+    "ComicShanns-1.ttf",
+    "ComicShanns-2.ttf",
+    "ComicShanns-3.ttf",
+    "Excalifont-0.ttf",
+    "Excalifont-1.ttf",
+    "Excalifont-2.ttf",
+    "Excalifont-3.ttf",
+    "Excalifont-4.ttf",
+    "Excalifont-5.ttf",
+    "Excalifont-6.ttf",
+    "Lilita-0.ttf",
+    "Lilita-1.ttf",
+    "NotoEmoji.ttf",
+    "Nunito-0.ttf",
+    "Nunito-1.ttf",
+    "Nunito-2.ttf",
+    "Nunito-3.ttf",
+    "Nunito-4.ttf",
+    "Virgil-0.ttf",
+];
+
+#[cfg(not(target_arch = "wasm32"))]
+fn file(name: &str) -> &'static [u8] {
+    macro_rules! built_in {
+        ($($f:literal)*) => {
+            match name {
+                $($f => include_bytes!(concat!("../assets/fonts/", $f)),)*
+                _ => unreachable!("not one of the font files: {name}"),
+            }
+        };
+    }
+    built_in!("ComicShanns-0.ttf" "ComicShanns-1.ttf" "ComicShanns-2.ttf" "ComicShanns-3.ttf" "Excalifont-0.ttf" "Excalifont-1.ttf" "Excalifont-2.ttf" "Excalifont-3.ttf" "Excalifont-4.ttf" "Excalifont-5.ttf" "Excalifont-6.ttf" "Lilita-0.ttf" "Lilita-1.ttf" "NotoEmoji.ttf" "Nunito-0.ttf" "Nunito-1.ttf" "Nunito-2.ttf" "Nunito-3.ttf" "Nunito-4.ttf" "Virgil-0.ttf")
 }
 
-const EXCALIFONT: &[&[u8]] = &[
-    font!("Excalifont-0.ttf"),
-    font!("Excalifont-1.ttf"),
-    font!("Excalifont-2.ttf"),
-    font!("Excalifont-3.ttf"),
-    font!("Excalifont-4.ttf"),
-    font!("Excalifont-5.ttf"),
-    font!("Excalifont-6.ttf"),
-];
-const NUNITO: &[&[u8]] = &[
-    // the others have an A as well, which wouldn't go together with what's around it
-    font!("Nunito-1.ttf"),
-    font!("Nunito-0.ttf"),
-    font!("Nunito-2.ttf"),
-    font!("Nunito-3.ttf"),
-    font!("Nunito-4.ttf"),
-];
-const COMIC_SHANNS: &[&[u8]] = &[
-    font!("ComicShanns-0.ttf"),
-    font!("ComicShanns-1.ttf"),
-    font!("ComicShanns-2.ttf"),
-    font!("ComicShanns-3.ttf"),
-];
-const VIRGIL: &[&[u8]] = &[font!("Virgil-0.ttf")];
-const LILITA: &[&[u8]] = &[font!("Lilita-0.ttf"), font!("Lilita-1.ttf")];
+#[cfg(target_arch = "wasm32")]
+static GIVEN: [std::sync::OnceLock<Vec<u8>>; FILES.len()] = [const { std::sync::OnceLock::new() }; FILES.len()];
 
-pub const EMOJI: &[u8] = font!("NotoEmoji.ttf");
+#[cfg(target_arch = "wasm32")]
+fn file(name: &str) -> &'static [u8] {
+    let i = FILES.iter().position(|f| *f == name).expect("one of the font files");
+    GIVEN[i].get().expect("given before a drawing is opened")
+}
+
+/// Hands over one of `FILES`.
+pub fn give(name: &str, bytes: Vec<u8>) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(i) = FILES.iter().position(|f| *f == name) {
+        let _ = GIVEN[i].set(bytes);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (name, bytes);
+}
+
+/// The files that still have to be handed over.
+pub fn missing() -> Vec<&'static str> {
+    #[cfg(target_arch = "wasm32")]
+    return FILES.iter().zip(&GIVEN).filter(|(_, g)| g.get().is_none()).map(|(f, _)| *f).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    Vec::new()
+}
+
+const EXCALIFONT: &[&str] = &[
+    "Excalifont-0.ttf",
+    "Excalifont-1.ttf",
+    "Excalifont-2.ttf",
+    "Excalifont-3.ttf",
+    "Excalifont-4.ttf",
+    "Excalifont-5.ttf",
+    "Excalifont-6.ttf",
+];
+const NUNITO: &[&str] = &[
+    // the others have an A as well, which wouldn't go together with what's around it
+    "Nunito-1.ttf",
+    "Nunito-0.ttf",
+    "Nunito-2.ttf",
+    "Nunito-3.ttf",
+    "Nunito-4.ttf",
+];
+const COMIC_SHANNS: &[&str] = &[
+    "ComicShanns-0.ttf",
+    "ComicShanns-1.ttf",
+    "ComicShanns-2.ttf",
+    "ComicShanns-3.ttf",
+];
+const VIRGIL: &[&str] = &["Virgil-0.ttf"];
+const LILITA: &[&str] = &["Lilita-0.ttf", "Lilita-1.ttf"];
+
+pub fn emoji() -> &'static [u8] {
+    file("NotoEmoji.ttf")
+}
 
 /// What stands in for letters a font lacks. A browser gives a page no fonts of the computer.
 mod system {
@@ -68,7 +129,7 @@ mod system {
 
     pub fn font(name: &str) -> Option<(&'static [u8], u32)> {
         if name == EMOJI {
-            return Some((super::EMOJI, 0));
+            return Some((super::emoji(), 0));
         }
         static EGUI: std::sync::LazyLock<egui::FontDefinitions> = std::sync::LazyLock::new(egui::FontDefinitions::default);
         let egui: &'static egui::FontDefinitions = &EGUI;
@@ -91,7 +152,7 @@ pub fn family_files(id: i64) -> Vec<fonts::Data> {
         8 => COMIC_SHANNS.to_vec(),
         _ => EXCALIFONT.to_vec(),
     };
-    files.into_iter().map(|f| (f, 0)).collect()
+    files.into_iter().map(|f| (file(f), 0)).collect()
 }
 
 /// Font metrics as listed in the web app: (ascender, descender, line height), in ems.

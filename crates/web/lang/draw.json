@@ -52,5 +52,11 @@
     "de": "Jemand hat die Datei seit dem Öffnen geändert. Deine Zeichnung ersetzt sie; der jetzige Stand kommt in den Papierkorb.",
     "fr": "Quelqu'un l'a modifié depuis que vous l'avez ouvert. Votre dessin prend sa place ; la version actuelle va à la corbeille.",
     "es": "Alguien lo cambió desde que lo abriste. Tu dibujo ocupa su lugar; lo que hay ahora va a la papelera."
+  },
+  "The drawing fonts couldn't be loaded. Close and try again.": {
+    "nl": "De lettertypen voor tekeningen konden niet worden geladen. Sluit en probeer het opnieuw.",
+    "de": "Die Schriften für Zeichnungen konnten nicht geladen werden. Schließen und erneut versuchen.",
+    "fr": "Les polices de dessin n'ont pas pu être chargées. Fermez et réessayez.",
+    "es": "No se pudieron cargar las fuentes de dibujo. Cierra e inténtalo de nuevo."
   }
 }
