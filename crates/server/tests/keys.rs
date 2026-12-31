@@ -1267,6 +1267,66 @@ fn with_files(tag: &str, folders: &[(&str, &str)], files: &[(&str, &str, &str)])
 const NOT_SEEN: &str = "That isn't there, or this key may not see it.";
 
 #[test]
+fn editing_agent_access_applies_to_the_next_call_and_outstanding_tickets() {
+    let (dir, s, admin, riley, home) = with_files("access", &[("/", "Old"), ("/", "Keep"), ("/", "New")], &[("/Old", "a.txt", "old"), ("/New", "b.txt", "new")]);
+    let initial = json!({"pads": false, "places": [{"root": home, "path": "/Old"}, {"root": home, "path": "/Keep"}]});
+    let (_, made) = s.limited_key(&riley, "Agent", true, initial.clone());
+    let key = made["made"].as_str().unwrap();
+    let id = &made["keys"][0]["id"];
+    let (_, second) = s.limited_key(&riley, "Other", true, initial);
+    let other = second["made"].as_str().unwrap();
+    let stored = || -> Value { serde_json::from_slice(&std::fs::read(s.data.join("config/accounts.json")).unwrap()).unwrap() };
+    // MCP is stateless. Initialise once, then keep using the same client and bearer across edits.
+    assert!(s.mcp(key, "initialize", json!({"protocolVersion": "2025-06-18"})).1["result"].is_object());
+    let old = json!({"path": "/Old/a.txt"});
+    let new = json!({"path": "/New/b.txt"});
+    let write = json!({"path": "/Keep/test.txt", "text": "test"});
+    assert!(s.tool(key, "read_file", new.clone()).is_err());
+    let (download, _) = s.fetch_ticket(key, old.clone()).unwrap();
+    let (upload, _) = s.ticket(key, json!({"path": "/Keep/t.bin", "size": 1})).unwrap();
+    let before = stored();
+    let edit = |who: &str, id: &Value, places: Value| s.as_page(who, "POST", "/api/keys", &json!({"Edit": {"id": id, "change": false, "limit": {"pads": false, "places": places}}}));
+    let places = json!([{"root": home, "path": "/Keep"}, {"root": home, "path": "/New", "change": true}]);
+    let admin_home = home_of(&s.as_page(&admin, "GET", "/api/state", &Value::Null).1.to_string());
+    let (_, theirs) = s.limited_key(&admin, "Admin", false, json!({"pads": true, "places": []}));
+    let script = s.make_key(&riley, "Script", true, "");
+    let (_, mine) = s.as_page(&riley, "GET", "/api/keys", &Value::Null);
+    assert_eq!(edit(&riley, &mine[2]["id"], places.clone()).0, 404);
+    let request = json!({"Edit": {"id": id, "change": true, "limit": {"pads": true, "places": []}}});
+    assert_eq!(s.with_key(&script, "POST", "/api/keys", request.to_string().as_bytes(), "127.0.0.1").0, 403);
+    assert_eq!(edit(&riley, &theirs["keys"][0]["id"], places.clone()).0, 404);
+    assert_eq!(edit(&admin, id, json!([{"root": admin_home, "path": "/"}])).0, 404);
+    assert_eq!(edit(&riley, id, json!([{"root": admin_home, "path": "/"}])).0, 404);
+    assert_eq!(edit(&riley, id, json!([])).0, 400);
+    assert_eq!(edit(&riley, id, json!([{"root": home, "path": "/Missing"}])).0, 400);
+    assert_eq!(stored()["keys"][0], before["keys"][0]);
+    let (status, answer) = edit(&riley, id, places);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer["made"].is_null() && !answer.to_string().contains(key));
+    assert_eq!(answer["keys"][0]["change"], true);
+    assert_eq!(s.tool(key, "read_file", old.clone()).unwrap_err(), NOT_SEEN);
+    assert!(s.tool(key, "read_file", new.clone()).is_ok());
+    assert!(s.tool(key, "create_file", write.clone()).is_err());
+    s.tool(key, "create_file", json!({"path": "/New/c.txt", "text": "ok"})).unwrap();
+    assert_eq!(s.fetch(&download, "127.0.0.1").0, 404);
+    assert_eq!(s.put(&upload, b"x", "127.0.0.1").0, 403);
+    let after = stored();
+    assert!(before["keys"][0]["hash"].as_str().unwrap().starts_with("limited:"));
+    assert_eq!(after["keys"][0]["hash"], before["keys"][0]["hash"]);
+    assert_eq!(after["keys"][0]["change"], false, "read-only fallback on older servers");
+    assert_eq!(after["keys"][1], before["keys"][1]);
+    assert!(s.tool(other, "read_file", old.clone()).is_ok());
+    assert!(s.tool(other, "read_file", new.clone()).is_err());
+    s.tool(other, "create_file", write).unwrap();
+    s.stop();
+    let s = Server::start(&dir);
+    assert!(s.tool(key, "read_file", old).is_err());
+    assert!(s.tool(key, "read_file", new).is_ok());
+    s.stop();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_agent_organises_files_only_where_its_key_may_write() {
     let (dir, s, admin, riley, home) = with_files(
         "organise",

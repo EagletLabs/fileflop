@@ -1674,6 +1674,8 @@ pub enum KeyOp {
         #[serde(default)]
         limit: Option<KeyLimit>,
     },
+    /// Replace the access of one's own agent key. As for Make, change fills in missing choices.
+    Edit { id: String, change: bool, limit: KeyLimit },
     /// One's own; an admin's, anyone's.
     End { id: String },
 }
