@@ -1188,8 +1188,9 @@ impl FileflopApp {
                     let about = if fileflop_shared::api::is_drawing(&made) { t("An empty drawing in this folder. Open it to draw in it.") } else { t("An empty text file in this folder. Open it to write in it.") };
                     body(ui, about);
                     let r = name_box(ui, name);
-                    // (Typing replaces the name and leaves the ending.)
-                    if first {
+                    // Typing replaces the name and leaves the ending, except of a text file: ".txt" is added anyway,
+                    // and this is where a "config.json" is made.
+                    if first && *ending != ".txt" {
                         select_name(&r, name.strip_suffix(*ending).unwrap_or(name));
                     }
                     show_error(ui);
@@ -1204,7 +1205,10 @@ impl FileflopApp {
                     let dir = self.current_dir();
                     let folder = if dir == self.home { self.root_name() } else { dir.file_name().unwrap_or_default().to_string_lossy().to_string() };
                     body(ui, &tf("The pad's text goes into \"{folder}\" as a file. The pad stays as it is. A name that is taken isn't overwritten.", &[("folder", &folder)]));
-                    name_box(ui, name);
+                    let r = name_box(ui, name);
+                    if first {
+                        select_name(&r, name.strip_suffix(".md").unwrap_or(name));
+                    }
                     show_error(ui);
                     let (ok, cancel) = buttons(ui, t("Save a copy"), false);
                     if ok || enter {
@@ -2046,7 +2050,9 @@ mod tests {
             (Dialog::NewFolderWith { name: "New folder".into(), paths: vec!["a".into()] }, "ab"),
             // (a new file keeps its ending)
             (Dialog::NewFile { name: "Nouveau été.md".into(), ending: ".md" }, "ab.md"),
-            (Dialog::PadToFile { name: "Notes.md".into() }, "ab"),
+            (Dialog::PadToFile { name: "Notes.md".into() }, "ab.md"),
+            // (a text file's whole name is replaced)
+            (Dialog::NewFile { name: "New file.txt".into(), ending: ".txt" }, "ab"),
             (Dialog::ZipName { name: "Archive.zip".into(), paths: vec!["a".into()] }, "ab"),
             (Dialog::RemoteNewFolder { name: "New folder".into() }, "ab"),
         ] {
@@ -2073,5 +2079,53 @@ mod tests {
         assert_eq!(made("New file.md", ".md", other), "plan.csv");
         // a folder has no ending: the whole name is replaced
         assert_eq!(typed(Dialog::NewFolder { name: "New.folder".into() }, vec![text("plan")]), "plan");
+    }
+
+    /// What a box makes of a typed name: the name in it, finished as confirming does.
+    fn confirmed(dialog: Dialog, events: Vec<egui::Event>) -> Option<String> {
+        let ending = match &dialog {
+            Dialog::NewFile { ending, .. } => *ending,
+            _ => ".md",
+        };
+        crate::app::finished_name(&typed(dialog, events), ending).ok()
+    }
+
+    #[test]
+    fn an_ending_typed_in_full_is_not_doubled() {
+        let new = |ending: &'static str| Dialog::NewFile { name: format!("New{ending}"), ending };
+        let pad = || Dialog::PadToFile { name: "My pad.md".into() };
+        let made = |dialog, typed: &str| confirmed(dialog, vec![text(typed)]);
+        for (dialog, typed, expected) in [
+            (new(".txt"), "config.json", "config.json"),
+            (new(".txt"), "readme.md", "readme.md"),
+            (new(".txt"), "plan", "plan.txt"),
+            (new(".md"), "plan.md", "plan.md"),
+            (new(".md"), "plan.MD", "plan.MD"),
+            (new(".excalidraw"), "plan.excalidraw", "plan.excalidraw"),
+            (new(".excalidraw"), "plan.EXCALIDRAW", "plan.EXCALIDRAW"),
+            (pad(), "abc", "abc.md"),
+            (pad(), "abc.md", "abc.md"),
+            // (the ".md" stays in the box, as for a new Markdown file)
+            (pad(), "abc.txt", "abc.txt.md"),
+            (new(".md"), "plan.txt", "plan.txt.md"),
+        ] {
+            assert_eq!(made(dialog, typed).as_deref(), Some(expected), "{typed}");
+        }
+        // another ending is kept once the box's own is gone
+        let cleared = |then: &str| {
+            let delete = |key| std::iter::repeat_with(move || press(key)).take(12);
+            delete(egui::Key::Delete).chain(delete(egui::Key::Backspace)).chain([text(then)]).collect()
+        };
+        assert_eq!(confirmed(pad(), cleared("abc.txt")).as_deref(), Some("abc.txt"));
+        assert_eq!(confirmed(pad(), cleared("abc")).as_deref(), Some("abc.md"));
+        assert_eq!(confirmed(pad(), cleared("...")), None);
+        // only dots, or only the ending, is no name
+        for ending in [".txt", ".md", ".excalidraw"] {
+            for typed in ["...", ending] {
+                assert_eq!(crate::app::finished_name(typed, ending).ok(), None, "{typed} {ending}");
+            }
+        }
+        assert_eq!(crate::app::finished_name(".env", ".txt").unwrap(), ".env.txt");
+        assert_eq!(crate::app::finished_name(".txt", ".md").unwrap(), ".txt.md");
     }
 }
