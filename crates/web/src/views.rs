@@ -17,6 +17,8 @@ use std::path::Path;
 pub const SIDE_WIDTH: f32 = 236.0;
 /// With less height than this under the name, everything above the places scrolls with them.
 const SIDE_SHORT: f32 = 620.0;
+const SIDE_LOWEST: f32 = 400.0;
+const FOLDER_MENU_WIDTH: f32 = 240.0;
 pub const TOP_HEIGHT: f32 = 58.0;
 pub const DETAILS_WIDTH: f32 = 300.0;
 /// The room at the left of the details panel where its edge is pulled.
@@ -371,13 +373,15 @@ impl FileflopApp {
 
         // In a short window the "New" box and the Scratchpad scroll with the places, so these keep their room.
         let short = ui.available_height() < SIDE_SHORT;
+        // Lower still (a phone on its side), the lines under the places scroll too, or no place would show.
+        let lowest = ui.available_height() < SIDE_LOWEST;
         if !short {
             self.side_top(ui, short);
         }
 
         let at_home = matches!(&self.place, Place::Files(_));
         // Everything between the button and the bottom lines scrolls together, however many places there are.
-        let bottom = 84.0 + (crate::room::HEIGHT - 30.0) + if self.is_admin() || self.may_open_panel_page("log") { 36.0 } else { 0.0 };
+        let bottom = if lowest { 0.0 } else { 84.0 + (crate::room::HEIGHT - 30.0) + if self.is_admin() || self.may_open_panel_page("log") { 36.0 } else { 0.0 } };
         let scrolled = ScrollArea::vertical().id_salt("side").max_height((ui.available_height() - bottom).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         if short {
@@ -387,6 +391,9 @@ impl FileflopApp {
         // the folders of the place shown: all as the person put them (places.rs).
         self.side_main(ui, at_home);
         self.side_parts(ui, at_home);
+        if lowest {
+            self.side_bottom(ui);
+        }
         });
         // More below than fits: the list fades out at the bottom, so a row is never cut with a hard edge.
         let view = scrolled.inner_rect;
@@ -403,6 +410,14 @@ impl FileflopApp {
             ui.painter().add(mesh);
         }
 
+        if !lowest {
+            self.side_bottom(ui);
+        }
+    }
+
+    /// The lines under the places: how full the place is, the control panel or the log, the settings.
+    fn side_bottom(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
         ui.add_space(8.0);
         if !self.no_places() {
         // How full the place shown is and whether it is encrypted (room.rs); while that isn't known, how many files
@@ -1121,6 +1136,10 @@ impl FileflopApp {
     fn folder_menu(&mut self, ui: &mut Ui, from_path: bool) {
         // In a low window the menu scrolls, so its last rows are never off the bottom.
         let room = (ui.ctx().content_rect().height() - 32.0).max(120.0);
+        // (A popup is as wide as it is told to be: without this the rows stretch it.)
+        ui.set_width(FOLDER_MENU_WIDTH);
+        // (A popup is 400 high unless told otherwise.)
+        ui.set_max_height(room);
         ScrollArea::vertical().id_salt("folder-menu").max_height(room).show(ui, |ui| self.folder_menu_rows(ui, from_path));
     }
 
