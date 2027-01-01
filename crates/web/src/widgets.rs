@@ -176,7 +176,9 @@ pub fn soft_button(ui: &mut Ui, label: &str, icon: Option<Icon>, pal: &Pal, dang
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), Sense::click());
     let ink = if danger { pal.danger } else { pal.text };
     let fill = if resp.hovered() { pal.hover } else { pal.raised };
-    ui.painter().rect(rect, CornerRadius::same(9), fill, Stroke::new(1.0, if danger && resp.hovered() { pal.danger } else { pal.border }), StrokeKind::Inside);
+    // (Which one the keyboard is on shows.)
+    let edge = if resp.has_focus() { pal.accent } else if danger && resp.hovered() { pal.danger } else { pal.border };
+    ui.painter().rect(rect, CornerRadius::same(9), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
     let mut x = rect.min.x + 13.0;
     if let Some(i) = icon {
         icons::draw(ui.painter(), Rect::from_min_size(Pos2::new(x - 2.0, rect.center().y - 8.0), egui::vec2(16.0, 16.0)), i, ink);
