@@ -88,7 +88,7 @@ HAVE_LIST=1
 if [ ! -s "$WORK/words" ]; then
     HAVE_LIST=0
     if [ "$REQUIRE" = 1 ]; then
-        printf 'never-publish: there is no %s with a word in it, so nothing was checked.\n' "$LIST_NAME" >&2
+        printf 'never-publish: there is no %s with a word in it, so nothing was checked.\nPut your list there, or release unchecked with --no-list.\n' "$LIST_NAME" >&2
         exit 3
     fi
     cat >&2 <<EOF
@@ -211,7 +211,7 @@ for dir in ${BUILT[@]+"${BUILT[@]}"}; do
         esac
         if [ "$program" = 1 ]; then
             programs=$((programs + 1))
-            for own_path in "${HOME:-/nonexistent}/" "/Users/${USER:-nobody}/"; do
+            for own_path in "${HOME:-/nonexistent}" "/Users/${USER:-nobody}/"; do
                 n=0
                 n="$(grep -a -c -F -e "$own_path" < "$dir/$path")" || [ $? = 1 ] || bad "the search failed at $label"
                 if [ "$n" != 0 ]; then
