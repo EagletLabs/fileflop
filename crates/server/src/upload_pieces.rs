@@ -285,12 +285,17 @@ const OTHER_FILE: &str = "That once was used for another file. Nothing was store
 /// What the tries on their way asked for, and how many they are.
 static ASKING: Mutex<Vec<(String, Asked)>> = Mutex::new(Vec::new());
 
-/// Receipts of uploads sent whole that are kept for one person; beyond, the oldest goes. (A page that lost
-/// its connection asks again about the few files on their way, never about thousands back.)
+/// Receipts of uploads sent whole that are kept for one person; beyond, the oldest goes, but never one younger
+/// than `KEPT_ANYWAY`: its upload may still be asked again.
 #[cfg(not(test))]
 const RECEIPTS_EACH: usize = 10_000;
 #[cfg(test)]
 pub(crate) const RECEIPTS_EACH: usize = 40;
+
+#[cfg(not(test))]
+const KEPT_ANYWAY: Duration = Duration::from_secs(60 * 60);
+#[cfg(test)]
+pub(crate) const KEPT_ANYWAY: Duration = Duration::from_secs(3);
 
 /// Each person's receipts on the disk, oldest first, read from the folder when first needed.
 static KEPT: Mutex<Option<HashMap<String, VecDeque<String>>>> = Mutex::new(None);
@@ -309,9 +314,13 @@ fn keep_at_most(dir: &Path, user: &str, receipt: &str) {
     });
     list.push_back(receipt.to_string());
     while list.len() > RECEIPTS_EACH {
-        if let Some(oldest) = list.pop_front() {
-            let _ = std::fs::remove_file(dir.join(oldest));
+        let Some(oldest) = list.front() else { break };
+        let young = std::fs::metadata(dir.join(oldest)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < KEPT_ANYWAY);
+        if young {
+            break;
         }
+        let _ = std::fs::remove_file(dir.join(oldest));
+        list.pop_front();
     }
 }
 
@@ -412,7 +421,8 @@ fn remembered(key: &str, receipt: &str) -> Result<Option<Receipt>, Answer> {
     }
     let path = crate::store::parts_dir().join(".completed").join(receipt);
     if path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REMEMBERED) {
-        return crate::store::own_json::<Option<Receipt>>(&path).map_err(|e| problem(500, &e));
+        // (One that can't be read, as a crash of the machine may leave it, is none: the file is stored again.)
+        return Ok(crate::store::own_json::<Option<Receipt>>(&path).ok().flatten());
     }
     Ok(None)
 }

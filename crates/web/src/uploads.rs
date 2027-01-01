@@ -111,7 +111,7 @@ pub struct Batch {
     waiting: Vec<usize>,
     /// Since when no file that waited has arrived, nor a piece of one got through (seconds since the start).
     failing_since: Option<f64>,
-    /// Files whose bytes had all gone when the connection broke: the server may have them.
+    /// Files the server may have although no answer said so: sent whole, and the try broke off or was stopped.
     maybe: Vec<usize>,
     line: Rc<RefCell<Line>>,
 }
@@ -648,8 +648,12 @@ impl Batch {
             line.stopped = true;
             line.queue.clear();
             let (keep, stop): (Vec<_>, Vec<_>) = std::mem::take(&mut line.running).into_iter().partition(|(i, _)| whole(*i));
-            for (_, w) in stop {
+            for (i, w) in stop {
                 w.borrow_mut().stop();
+                // (How far the browser says it got lags behind on a fast line: not certain that not all went.)
+                if !self.maybe.contains(&i) {
+                    self.maybe.push(i);
+                }
             }
             // (One left to finish isn't sent again if its answer is lost.)
             for (_, w) in &keep {
@@ -753,11 +757,14 @@ impl Batch {
         let not: Vec<&str> = self.states.iter().zip(&self.names).filter(|(s, _)| **s != State::Arrived).map(|(_, n)| n.as_str()).collect();
         let arrived = self.arrived();
         let all = files(self.names.len());
-        // (One of which all bytes had gone isn't said to be lost: sent again, there could be two.)
-        if let Some(i) = self.maybe.iter().copied().find(|i| self.states[*i] != State::Arrived) {
+        // (One the server may have isn't said to be lost: sent again, there could be two.)
+        let mut may: Vec<usize> = self.maybe.iter().copied().filter(|i| self.states[*i] != State::Arrived).collect();
+        may.sort_unstable();
+        if !may.is_empty() {
+            let named = may.iter().map(|i| format!("\"{}\"", self.names[*i])).collect::<Vec<_>>().join(", ");
             return match self.names.len() {
-                1 => tf("\"{name}\" may have arrived. Look in the folder before sending it again.", &[("name", &self.names[i])]),
-                _ => tf("{arrived} of {files} arrived for certain; \"{name}\" may have too. Look in the folder before sending it again.", &[("arrived", &arrived), ("files", &all), ("name", &self.names[i])]),
+                1 => tf("\"{name}\" may have arrived. Look in the folder before sending it again.", &[("name", &self.names[may[0]])]),
+                _ => tf("{arrived} of {files} arrived for certain. These may have too: {names}. Look in the folder before sending them again.", &[("arrived", &arrived), ("files", &all), ("names", &named)]),
             };
         }
         match not.len() {
@@ -987,6 +994,10 @@ impl FileflopApp {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.sent[i] = sent;
+            // (Bytes are going again: it doesn't keep failing.)
+            if sent > 0 {
+                b.failing_since = None;
+            }
             // (One that waited is moving again.)
             if sent > 0 && b.waiting.contains(&i) {
                 b.waiting.retain(|j| *j != i);
@@ -1010,7 +1021,7 @@ impl FileflopApp {
             }
             // (One sent whole starts over: not counted as there, and Cancel stops it.)
             if b.line.borrow().running.iter().any(|(j, _)| *j == i) {
-                if b.sent[i] >= b.sizes[i] && !b.maybe.contains(&i) {
+                if !b.maybe.contains(&i) {
                     b.maybe.push(i);
                 }
                 b.sent[i] = 0;
@@ -1032,6 +1043,8 @@ impl FileflopApp {
     }
 
     fn upload_done(&mut self, id: u64, i: usize, answer: Result<(u16, Vec<u8>), String>) {
+        // (409 is also what the page says itself of a file it can't read any more.)
+        let refused = matches!(answer, Ok((400..=408 | 410..=428 | 430..=499 | 507, _)));
         let (signed_out, result) = crate::app::answer_of(answer);
         let Some(b) = self.uploads.find(id) else { return };
         {
@@ -1068,6 +1081,10 @@ impl FileflopApp {
                 }
             }
             Err(e) if b.states[i] == State::Sending => {
+                // (The server said no: it doesn't have it.)
+                if refused {
+                    b.maybe.retain(|j| *j != i);
+                }
                 b.states[i] = State::Failed(e);
                 // (Refused for good: nothing waits for it any more.)
                 if b.waiting.is_empty() && b.gap == Some(Gap::Waiting) {
@@ -1666,6 +1683,7 @@ mod tests {
         app.upload_waiting(id, 0);
         app.upload_waiting(id, 1);
         app.upload_progress(id, 1, 7);
+        assert_eq!(app.uploads.batches[0].failing_since, None, "bytes are going: it doesn't keep failing");
         assert!(matches!(app.uploads.batches[0].gap, Some(Gap::GoingOn(..))), "sent again: no more waiting");
         app.upload_waiting(id, 1);
         app.upload_done(id, 1, Ok((403, b"That doesn't fit.".to_vec())));
@@ -1684,6 +1702,14 @@ mod tests {
         let b = app.uploads.batches.last_mut().unwrap();
         b.stop_sending();
         assert_eq!(b.stopped_text(), "\"f0.bin\" may have arrived. Look in the folder before sending it again.");
+
+        // Stopped on its way, whatever the browser says of how far it is: every such file is named.
+        let mut c = batch(&[10, 20, 30]);
+        c.states = vec![State::Sending, State::Sending, State::Waiting];
+        c.sent = vec![3, 0, 0];
+        c.line.borrow_mut().running = vec![(0, whole()), (1, whole())];
+        c.stop_sending();
+        assert_eq!(c.stopped_text(), "0 of 3 files arrived for certain. These may have too: \"f0.bin\", \"f1.bin\". Look in the folder before sending them again.");
     }
 
     fn file(text: &str) -> Body {

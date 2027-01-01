@@ -1849,6 +1849,9 @@ fn remote_upload(mut req: Request, app: &App, user: &User) {
         if m.sealed && sealed::shown_name(&name).is_some() {
             return Err(bad(sealed::OWN_ENDING));
         }
+        if remote::is_temporary(&name) {
+            return Err(bad(remote::RESERVED));
+        }
         // Where encrypting is on, nothing is sent without the key: never readable by mistake.
         let key = if m.encrypt { Some(app.keys.for_sealing().map_err(|e| problem(409, e))?) } else { None };
         let scratch = Scratch::new()?;
@@ -1863,9 +1866,13 @@ fn remote_upload(mut req: Request, app: &App, user: &User) {
         }
         // A taken name is never replaced: the file gets the next free one ("name (2)"), as in every other place.
         // (500, not 502: the page waits and sends again on 502, which a proxy says, not on the storage's no.)
-        let name = remote::upload(&m, &tmp, &q(&req, "path"), &name).map_err(|e| problem(500, &e))?;
+        let (name, besides) = remote::upload_noting(&m, &tmp, &q(&req, "path"), &name).map_err(|e| problem(500, &e))?;
         crate::log::file(user, crate::log::Kind::Upload, &m.name, &join(&q(&req, "path"), &name));
-        let result = OpResult { text: format!("Sent \"{name}\" to {}", there(&m)), problems: Vec::new(), select: Vec::new(), meta: Meta::default() };
+        let mut text = format!("Sent \"{name}\" to {}", there(&m));
+        if let Some(besides) = besides {
+            text = format!("{text}. {besides}");
+        }
+        let result = OpResult { text, problems: Vec::new(), select: Vec::new(), meta: Meta::default() };
         if let Some(once) = once {
             once.done(&result);
         }
@@ -2277,7 +2284,10 @@ fn admin_post(mut req: Request, app: &App, user: &User) {
                 crate::mount_edit::connection(&a, &mut m, &n, admin)?;
                 a.mounts.push(m);
             }
-            AdminOp::EditMount { id, mount } => crate::mount_edit::edit(&mut a, user, &id, mount)?,
+            AdminOp::EditMount { id, mount } => {
+                crate::remote::may_rename_again(&id);
+                crate::mount_edit::edit(&mut a, user, &id, mount)?
+            }
             AdminOp::RemovePlace { id, section } => {
                 if section {
                     only_admin()?;

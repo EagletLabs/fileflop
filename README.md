@@ -685,8 +685,11 @@ Holding Alt copies instead of moving; a move can be taken back for a few seconds
 never overwritten: both are kept, on FTP, S3 and SMB storage too. (FTP has no way to create a file only when the
 name is free, so something else writing to the same server in that very moment can still be replaced.) On FTP
 and SMB storage a file arrives under a temporary name (`fileflop-unfinished-….part`, not shown in Fileflop) and gets
-its own name only when it is whole, so the account there needs the right to rename. What a stop or a lost
-connection leaves under such a name is removed at once when possible, else at the next start or within an hour. Files dragged in from your computer land in the folder they are dropped on.
+its own name only when it is whole. An FTP account that may not rename gets files sent straight to their own name,
+so there a send that breaks off can leave half a file if the account may not remove it either; Fileflop says so, and
+names a temporary file it could not remove. What a stop or a lost connection leaves under a temporary name is removed
+at once when possible, else by a later hourly clean-up once it is a few hours old. Names of the temporary form are
+refused for uploads and renames. Files dragged in from your computer land in the folder they are dropped on.
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the

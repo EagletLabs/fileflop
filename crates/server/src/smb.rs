@@ -271,7 +271,8 @@ pub fn upload(t: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Opt
             match file.set_info(FileRenameInformation { replace_if_exists: false.into(), root_directory: 0, file_name: item.as_str().into() }) {
                 Ok(()) => return Ok(Some(candidate.shown)),
                 Err(e) if status_of(&e) == Some(NAME_COLLISION) => {}
-                Err(e) => return Err(said(e, no)),
+                // (The answer may have been lost with the connection: asked on a new one whether it was done.)
+                Err(e) => return if renamed(t, &temp, &item) { Ok(Some(candidate.shown)) } else { Err(said(e, no)) },
             }
         }
         Ok(None)
@@ -280,13 +281,23 @@ pub fn upload(t: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Opt
     sent
 }
 
-/// Removes what a send left under a temporary name; Ok also when there is nothing.
-pub fn discard(t: &Target, path: &str) -> Result<(), String> {
+/// Whether the temporary file has gone to `item`, asked over a new connection.
+fn renamed(t: &Target, temp: &str, item: &str) -> bool {
+    Conn::open(t).is_ok_and(|c| c.there(temp) == Ok(false) && c.there(item) == Ok(true))
+}
+
+/// Removes what a send left under a temporary name. True: nothing is there (any more); false: the server won't
+/// remove it; an error: it couldn't be asked.
+pub fn discard(t: &Target, path: &str) -> Result<bool, String> {
     let item = item_path(t, path)?;
-    if !Conn::open(t)?.there(&item)? {
-        return Ok(());
+    let c = Conn::open(t)?;
+    if !c.there(&item)? {
+        return Ok(true);
     }
-    remove(t, path, false)
+    match remove(t, path, false) {
+        Ok(()) => Ok(true),
+        Err(_) => c.there(&item).map(|there| !there),
+    }
 }
 
 pub fn make_dir(t: &Target, path: &str) -> Result<(), String> {

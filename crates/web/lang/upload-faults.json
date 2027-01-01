@@ -5,16 +5,16 @@
     "fr": "\"{name}\" est peut-être arrivé. Regardez dans le dossier avant de le renvoyer.",
     "es": "Puede que \"{name}\" haya llegado. Mira en la carpeta antes de volver a enviarlo."
   },
-  "{arrived} of {files} arrived for certain; \"{name}\" may have too. Look in the folder before sending it again.": {
-    "nl": "{arrived} van {files} zijn zeker aangekomen; \"{name}\" misschien ook. Kijk in de map voordat je het opnieuw stuurt.",
-    "de": "{arrived} von {files} sind sicher angekommen; \"{name}\" vielleicht auch. Sieh im Ordner nach, bevor du die Datei erneut sendest.",
-    "fr": "{arrived} sur {files} sont arrivés à coup sûr ; \"{name}\" peut-être aussi. Regardez dans le dossier avant de le renvoyer.",
-    "es": "{arrived} de {files} llegaron con seguridad; puede que \"{name}\" también. Mira en la carpeta antes de volver a enviarlo."
-  },
   "This keeps failing. It is tried again until you press Cancel.": {
     "nl": "Het blijft mislukken. Er wordt opnieuw geprobeerd tot je op Annuleren drukt.",
     "de": "Es schlägt immer wieder fehl. Es wird weiter versucht, bis du auf Abbrechen drückst.",
     "fr": "L’échec persiste. De nouveaux essais ont lieu jusqu’à ce que vous appuyiez sur Annuler.",
     "es": "Sigue fallando. Se volverá a intentar hasta que pulses Cancelar."
+  },
+  "{arrived} of {files} arrived for certain. These may have too: {names}. Look in the folder before sending them again.": {
+    "nl": "{arrived} van {files} zijn zeker aangekomen. Deze misschien ook: {names}. Kijk in de map voordat je ze opnieuw stuurt.",
+    "de": "{arrived} von {files} sind sicher angekommen. Diese vielleicht auch: {names}. Sieh im Ordner nach, bevor du sie erneut sendest.",
+    "fr": "{arrived} sur {files} sont arrivés à coup sûr. Ceux-ci peut-être aussi : {names}. Regardez dans le dossier avant de les renvoyer.",
+    "es": "{arrived} de {files} llegaron con seguridad. Puede que estos también: {names}. Mira en la carpeta antes de volver a enviarlos."
   }
 }

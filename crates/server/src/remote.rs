@@ -205,48 +205,146 @@ pub struct Candidate {
 ///
 /// Onto an FTP server or a share the bytes go to a temporary name in the same folder and get their name only
 /// when all are there, so nothing half is ever under a real name. (A bucket stores a file whole or not at all.)
+#[cfg(test)]
 pub fn upload(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<String, String> {
+    upload_noting(m, from, dir, name).map(|sent| sent.0)
+}
+
+/// `upload`, which also says what the person should know besides: a temporary file that stays on the server.
+pub fn upload_noting(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<(String, Option<String>), String> {
     if m.sealed && sealed::shown_name(name).is_some() {
         return Err(sealed::OWN_ENDING.into());
     }
+    if is_temporary(name) {
+        return Err(RESERVED.into());
+    }
+    let none = || "No free name was found for it.".to_string();
+    match m.kind {
+        MountKind::S3 => {
+            let mut next = candidates(m, dir, name);
+            while let Some(c) = next() {
+                if s3::upload(&m.s3, from, &c.path, c.other.as_deref())? {
+                    return Ok((c.shown, None));
+                }
+            }
+            Err(none())
+        }
+        // (An account that was found not to rename: straight to the name.)
+        MountKind::Ftp if cannot_rename(m) => ftp::upload_direct(&m.ftp, from, &mut candidates(m, dir, name))?.map(|s| (s, None)).ok_or_else(none),
+        MountKind::Ftp => {
+            let temp = Temporary::new(m, dir)?;
+            match ftp::upload(&m.ftp, from, &temp.path, &mut candidates(m, dir, name)) {
+                Ok(ftp::Sent::As(shown)) => {
+                    temp.done(m, true);
+                    Ok((shown, None))
+                }
+                Ok(ftp::Sent::NoName) => {
+                    let left = temp.done(m, false);
+                    Err(with(none(), left))
+                }
+                Ok(ftp::Sent::NoRename(why)) => {
+                    let left = temp.done(m, false);
+                    match ftp::upload_direct(&m.ftp, from, &mut candidates(m, dir, name)) {
+                        Ok(Some(shown)) => {
+                            // (Only now is it sure that renaming was the trouble, not the name.)
+                            remember_no_rename(m);
+                            Ok((shown, left))
+                        }
+                        Ok(None) => Err(with(none(), left)),
+                        Err(_) => Err(with(why, left)),
+                    }
+                }
+                Err(why) => {
+                    let left = temp.done(m, false);
+                    Err(with(why, left))
+                }
+            }
+        }
+        MountKind::Smb => {
+            let temp = Temporary::new(m, dir)?;
+            let sent = smb::upload(&m.smb, from, &temp.path, &mut candidates(m, dir, name));
+            let left = temp.done(m, matches!(sent, Ok(Some(_))));
+            match sent {
+                Ok(Some(shown)) => Ok((shown, None)),
+                Ok(None) => Err(with(none(), left)),
+                Err(why) => Err(with(why, left)),
+            }
+        }
+        _ => Err(NOT_REMOTE.into()),
+    }
+}
+
+/// `why`, and what stays on the server.
+fn with(why: String, left: Option<String>) -> String {
+    match left {
+        Some(left) => format!("{why} {left}"),
+        None => why,
+    }
+}
+
+/// The names to try for `name` in `dir`, one after the other, each held while it is tried.
+fn candidates<'a>(m: &'a Mount, dir: &'a str, name: &'a str) -> impl FnMut() -> Option<Candidate> + 'a {
     let mut n = 0;
-    let mut next = || {
+    move || {
         while n < 999 {
             n += 1;
             let shown = crate::ops::numbered(name, n);
             let Some(mine) = Name::take(m, dir, &shown) else { continue };
             let plain = join(dir, &shown);
-            let with = format!("{plain}{}", sealed::ENDING);
+            let sealed_one = format!("{plain}{}", sealed::ENDING);
             let (path, other) = match (m.sealed, m.encrypt) {
-                (true, true) => (with, Some(plain)),
-                (true, false) => (plain, Some(with)),
+                (true, true) => (sealed_one, Some(plain)),
+                (true, false) => (plain, Some(sealed_one)),
                 _ => (plain, None),
             };
             return Some(Candidate { shown, path, other, _mine: mine });
         }
         None
-    };
-    let none = || "No free name was found for it.".to_string();
-    match m.kind {
-        MountKind::S3 => {
-            while let Some(c) = next() {
-                if s3::upload(&m.s3, from, &c.path, c.other.as_deref())? {
-                    return Ok(c.shown);
-                }
-            }
-            Err(none())
-        }
-        MountKind::Ftp | MountKind::Smb => {
-            let temp = Temporary::new(m, dir)?;
-            let sent = match m.kind {
-                MountKind::Ftp => ftp::upload(&m.ftp, from, &temp.path, &mut next),
-                _ => smb::upload(&m.smb, from, &temp.path, &mut next),
-            };
-            temp.done(m, matches!(sent, Ok(Some(_))));
-            sent?.ok_or_else(none)
-        }
-        _ => Err(NOT_REMOTE.into()),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Accounts that may not rename
+// ---------------------------------------------------------------------------------------------
+
+/// The FTP places found not to let this account rename, as "id|host|port|user|folder": changed settings ask
+/// again. Kept beside the notes of temporary files, so a restart doesn't leave one more file on such a server.
+static NO_RENAME: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+fn no_rename_key(m: &Mount) -> String {
+    format!("{}|{}|{}|{}|{}", m.id, m.ftp.host, m.ftp.port, m.ftp.user, m.ftp.dir)
+}
+
+/// (A name with a dot, so that `clean_left` doesn't take it for a note.)
+fn no_rename_path() -> PathBuf {
+    left_dir().join("cannot.rename")
+}
+
+fn no_rename<R>(f: impl FnOnce(&mut Vec<String>) -> R) -> R {
+    let mut kept = NO_RENAME.lock().unwrap_or_else(|e| e.into_inner());
+    f(kept.get_or_insert_with(|| crate::store::own_json::<Vec<String>>(&no_rename_path()).unwrap_or_default()))
+}
+
+fn cannot_rename(m: &Mount) -> bool {
+    no_rename(|all| all.contains(&no_rename_key(m)))
+}
+
+fn remember_no_rename(m: &Mount) {
+    no_rename(|all| {
+        all.push(no_rename_key(m));
+        let _ = crate::store::write_own_json(&no_rename_path(), all);
+    });
+}
+
+/// The place was changed in the control panel: its account may rename now.
+pub fn may_rename_again(id: &str) {
+    no_rename(|all| {
+        let before = all.len();
+        all.retain(|k| !k.starts_with(&format!("{id}|")));
+        if all.len() != before {
+            let _ = crate::store::write_own_json(&no_rename_path(), all);
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -254,6 +352,9 @@ pub fn upload(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<String, S
 // ---------------------------------------------------------------------------------------------
 
 const TEMPORARY: &str = "fileflop-unfinished-";
+
+/// A person's file under such a name would not be shown.
+pub const RESERVED: &str = "Names like \"fileflop-unfinished-….part\" are kept for files that are still arriving. Choose another name.";
 
 /// Is this the name of a file still being sent (or left by a send that broke off)?
 pub fn is_temporary(name: &str) -> bool {
@@ -266,6 +367,12 @@ struct Left {
     mount: String,
     path: String,
 }
+
+/// The notes of sends this server knows have ended, and could not clean up after.
+static ENDED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A note this young that this server doesn't know of may belong to a send that another one is making.
+const LEFT_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 60 * 60);
 
 /// The notes of temporary files being written now: not to be cleaned up.
 static WRITING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -299,11 +406,17 @@ impl Temporary {
     }
 
     /// `renamed`: the file has its real name now. Else what is left of it goes, over a new connection; when
-    /// that can't be done now, the note stays and it is tried again later.
-    fn done(self, m: &Mount, renamed: bool) {
-        if renamed || discard(m, &self.path).is_ok() {
+    /// that can't be done now, the note stays and it is tried again later. Gives the words for a file the
+    /// server won't let go of.
+    fn done(self, m: &Mount, renamed: bool) -> Option<String> {
+        let removed = if renamed { Ok(true) } else { discard(m, &self.path) };
+        if removed == Ok(true) {
             let _ = std::fs::remove_file(&self.note);
+            return None;
         }
+        ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(self.note.clone());
+        let name = self.path.rsplit('/').next().unwrap_or_default();
+        (removed == Ok(false)).then(|| format!("The temporary file \"{name}\" could not be removed from the server; remove it there."))
     }
 }
 
@@ -319,19 +432,20 @@ pub fn test_candidate(path: &str, other: Option<&str>) -> Candidate {
     Candidate { shown: path.into(), path: path.into(), other: other.map(str::to_string), _mine: Name((crate::share::new_token(), String::new(), String::new())) }
 }
 
-/// (For tests: the note a server stopped while sending leaves; gives the temporary file's path.)
+/// (For tests: the note a server stopped while sending leaves, made `ago`; gives the temporary file's path.)
 #[cfg(test)]
-pub fn test_left(m: &Mount) -> String {
+pub fn test_left(m: &Mount, ago: std::time::Duration) -> String {
     let t = Temporary::new(m, "").unwrap();
+    std::fs::File::options().write(true).open(&t.note).unwrap().set_modified(std::time::SystemTime::now() - ago).unwrap();
     t.path.clone()
 }
 
 /// Removes a temporary file; Ok also when there is none.
-fn discard(m: &Mount, path: &str) -> Result<(), String> {
+fn discard(m: &Mount, path: &str) -> Result<bool, String> {
     match m.kind {
         MountKind::Ftp => ftp::discard(&m.ftp, path),
         MountKind::Smb => smb::discard(&m.smb, path),
-        _ => Ok(()),
+        _ => Ok(true),
     }
 }
 
@@ -348,13 +462,17 @@ pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
         if item.file_name().to_string_lossy().contains('.') {
             continue;
         }
+        let young = item.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age < LEFT_FOR);
+        if young && !ENDED.lock().unwrap_or_else(|e| e.into_inner()).contains(&note) {
+            continue;
+        }
         // (One that can't be read now, for want of a key, is kept.)
         let Ok(left) = crate::store::own_json::<Left>(&note) else { continue };
         let name = left.path.rsplit('/').next().unwrap_or_default();
         if !is_temporary(name) {
             continue;
         }
-        if mount(&left.mount).is_none_or(|m| discard(&m, &left.path).is_ok()) && std::fs::remove_file(&note).is_ok() {
+        if mount(&left.mount).is_none_or(|m| discard(&m, &left.path) == Ok(true)) && std::fs::remove_file(&note).is_ok() {
             gone += 1;
         }
     }
@@ -372,6 +490,9 @@ pub fn make_dir(m: &Mount, path: &str) -> Result<(), String> {
 
 /// Renames, or moves into another folder of the same mount. A sealed file stays one under its new name.
 pub fn rename(m: &Mount, from: &str, to: &str) -> Result<(), String> {
+    if is_temporary(split(to).1) {
+        return Err(RESERVED.into());
+    }
     if !m.sealed {
         return rename_stored(m, from, to);
     }

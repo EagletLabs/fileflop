@@ -146,8 +146,22 @@ pub(crate) fn uploads_hold(port: u16, session: &str, member: &str) {
     for i in 0..crate::upload_pieces::RECEIPTS_EACH + 5 {
         assert_eq!(ask(port, "POST", &once(&format!("many-{i}.txt"), &numbered(i)), &riley, b"x").0, 200);
     }
-    let receipts = std::fs::read_dir(crate::store::parts_dir().join(".completed")).unwrap().count();
-    assert!(receipts <= crate::upload_pieces::RECEIPTS_EACH + 5, "{receipts}");
+    // (Young ones are all kept; once they are older, only so many.)
+    let count = || std::fs::read_dir(crate::store::parts_dir().join(".completed")).unwrap().count();
+    assert!(count() > crate::upload_pieces::RECEIPTS_EACH, "{}", count());
+    std::thread::sleep(crate::upload_pieces::KEPT_ANYWAY);
+    assert_eq!(ask(port, "POST", &once("many-last.txt", &numbered(999)), &riley, b"x").0, 200);
+    assert!(count() <= crate::upload_pieces::RECEIPTS_EACH + 5, "{}", count());
+
+    // ── A receipt that can't be read is none ──
+    for e in std::fs::read_dir(crate::store::parts_dir().join(".completed")).unwrap().flatten() {
+        if e.file_name().to_string_lossy().ends_with(&numbered(999)) {
+            std::fs::write(e.path(), b"").unwrap();
+        }
+    }
+    let (status, _, said) = ask(port, "POST", &once("many-last.txt", &numbered(999)), &riley, b"x");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&said));
+    assert!(text(&said).contains("many-last (2).txt"), "{}", text(&said));
     delete(&["once.txt", "once (2).txt", "slow.txt", "slow (2).txt"]);
 }
 
