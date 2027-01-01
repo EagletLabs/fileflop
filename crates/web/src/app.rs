@@ -133,6 +133,8 @@ pub enum Dialog {
     Drafts { sure: Option<String> },
     /// Closing an editor on an unsaved file.
     CloseDraft,
+    /// Another tab changed the draft in the editor (drafts.rs).
+    DraftChanged,
     PadToFile { name: String },
     PadRemove { pad: String, title: String },
     Rename { path: PathBuf, name: String },

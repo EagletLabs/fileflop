@@ -260,6 +260,7 @@ pub fn start(addr: &str, alone: bool, env: &crate::env::Env) -> Result<(u16, Vec
     crate::editors::pack_all();
     if !alone {
         crate::mail::watch(app.clone());
+        crate::drafts::watch(app.clone());
         crate::newer::watch(app.clone());
     }
     // One thread takes every request (door.rs): the health check is answered there; a request whose body is

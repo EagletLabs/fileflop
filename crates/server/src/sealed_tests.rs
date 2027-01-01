@@ -998,3 +998,26 @@ fn the_room_says_whether_new_files_are_encrypted_and_what_is_left_from_before() 
     assert!(arch.encrypted && arch.encryption_note.is_empty(), "{arch:?}");
     end_server(&d);
 }
+
+#[test]
+fn drafts_are_among_fileflops_own_files_for_a_new_key_and_at_a_start_with_a_key() {
+    use fileflop_shared::encryption::EncOp;
+    let (d, app, alice) = server("draftkey");
+    let draft = alice.home.canonicalize().unwrap().join(".fileflop/drafts/0123456789abcdef");
+    std::fs::create_dir_all(&draft).unwrap();
+    // One part kept with the key, one made before there was one.
+    sealed::own_write(&draft.join("content"), b"FFDRAFT\nmade up words").unwrap();
+    std::fs::write(draft.join("draft.json"), b"{}").unwrap();
+    let own = || crate::convert::own_files(&app.accounts.lock().unwrap());
+    assert!(!is_sealed_on_disk(&draft.join("draft.json")));
+    sealed::seal_own(&own().0, &[]);
+    assert!(is_sealed_on_disk(&draft.join("draft.json")) && is_sealed_on_disk(&draft.join("content")), "sealed at a start");
+
+    let new = || Key::from_bytes([9u8; 32]);
+    sealed::set_keys(Keys::changed(new(), Key::from_bytes([7u8; 32])));
+    assert_eq!(ask(&app, EncOp::NewKey), Ok(()));
+    sealed::set_keys(Keys::of(new()));
+    assert_eq!(sealed::own_read(&draft.join("content")).unwrap(), b"FFDRAFT\nmade up words");
+    assert_eq!(sealed::own_read(&draft.join("draft.json")).unwrap(), b"{}");
+    end_server(&d);
+}

@@ -47,11 +47,53 @@
     "fr": "Ajouter un dossier…",
     "es": "Añadir una carpeta…"
   },
+  "Changed in another tab": {
+    "nl": "Gewijzigd in een ander tabblad",
+    "de": "In einem anderen Tab geändert",
+    "fr": "Modifié dans un autre onglet",
+    "es": "Cambiado en otra pestaña"
+  },
+  "Keep both": {
+    "nl": "Beide houden",
+    "de": "Beide behalten",
+    "fr": "Garder les deux",
+    "es": "Conservar los dos"
+  },
+  "Kept again as a new unsaved file.": {
+    "nl": "Opnieuw bewaard als een nieuw niet-opgeslagen bestand.",
+    "de": "Erneut als neue ungespeicherte Datei aufbewahrt.",
+    "fr": "Conservé à nouveau comme un nouveau fichier non enregistré.",
+    "es": "Conservado de nuevo como un archivo sin guardar nuevo."
+  },
+  "Not kept yet": {
+    "nl": "Nog niet bewaard",
+    "de": "Noch nicht aufbewahrt",
+    "fr": "Pas encore conservé",
+    "es": "Aún no conservado"
+  },
+  "Replace with mine": {
+    "nl": "Vervangen door het mijne",
+    "de": "Durch meine ersetzen",
+    "fr": "Remplacer par le mien",
+    "es": "Sustituir por el mío"
+  },
   "Search folders": {
     "nl": "Mappen zoeken",
     "de": "Ordner suchen",
     "fr": "Rechercher des dossiers",
     "es": "Buscar carpetas"
+  },
+  "That doesn't fit. Your files may hold {limit}, and {left} is left.": {
+    "nl": "Dat past niet. Je bestanden mogen {limit} bevatten en er is nog {left} vrij.",
+    "de": "Das passt nicht. Deine Dateien dürfen {limit} belegen, und {left} sind frei.",
+    "fr": "Cela ne rentre pas. Vos fichiers peuvent occuper {limit} et il reste {left}.",
+    "es": "No cabe. Tus archivos pueden ocupar {limit} y quedan {left}."
+  },
+  "This unsaved file was changed in another tab or window.": {
+    "nl": "Dit niet-opgeslagen bestand is in een ander tabblad of venster gewijzigd.",
+    "de": "Diese ungespeicherte Datei wurde in einem anderen Tab oder Fenster geändert.",
+    "fr": "Ce fichier non enregistré a été modifié dans un autre onglet ou une autre fenêtre.",
+    "es": "Este archivo sin guardar se cambió en otra pestaña o ventana."
   },
   "Upload files…": {
     "nl": "Bestanden uploaden…",
@@ -1900,5 +1942,11 @@
     "de": "Neue Dateien, die du noch nicht gespeichert hast",
     "fr": "Les nouveaux fichiers pas encore enregistrés",
     "es": "Archivos nuevos que aún no has guardado"
+  },
+  "A new file can't be saved straight into a connected folder. Save it here, then move it.": {
+    "nl": "Een nieuw bestand kan niet rechtstreeks in een verbonden map worden opgeslagen. Sla het hier op en verplaats het daarna.",
+    "de": "Eine neue Datei kann nicht direkt in einem verbundenen Ordner gespeichert werden. Speichere sie hier und verschiebe sie dann.",
+    "fr": "Un nouveau fichier ne peut pas être enregistré directement dans un dossier connecté. Enregistrez-le ici, puis déplacez-le.",
+    "es": "Un archivo nuevo no se puede guardar directamente en una carpeta conectada. Guárdalo aquí y muévelo después."
   }
 }

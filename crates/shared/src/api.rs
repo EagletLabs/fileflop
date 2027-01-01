@@ -1933,6 +1933,12 @@ pub struct DraftItem {
     /// When its content was last kept (seconds).
     pub changed_at: u64,
     pub size: u64,
+    /// Which content it is (a keeping says which one it was made from).
+    #[serde(default)]
+    pub stamp: String,
+    /// The first words of it.
+    #[serde(default)]
+    pub peek: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1954,6 +1960,9 @@ pub struct DraftWhere {
     pub places: Vec<DraftPlace>,
     pub may_save: bool,
     pub why: String,
+    /// The person has connected folders they can write to, which aren't among the places: the box says so.
+    #[serde(default)]
+    pub remote: bool,
     /// The editor it opens in (empty for text and drawings, which the page edits itself).
     pub editor: String,
     pub editor_name: String,
@@ -1961,6 +1970,14 @@ pub struct DraftWhere {
     pub author: String,
     /// The language the person's pages are shown in.
     pub lang: String,
+    /// Something was kept in it, ever.
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub stamp: String,
+    /// It is a file by now.
+    #[serde(default)]
+    pub saved: Option<DraftSaved>,
 }
 
 /// The file a draft became.

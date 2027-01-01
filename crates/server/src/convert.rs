@@ -162,6 +162,7 @@ pub fn own_files(a: &Accounts) -> (Vec<PathBuf>, Vec<PathBuf>) {
     for place in places {
         files.extend(["meta.json", "comments.json", "collections.json", "authors.json"].map(|f| place.join(OWN_DIR).join(f)));
     }
+    files.extend(crate::drafts::files_of(&a.homes().cloned().collect::<Vec<_>>()));
     (files, vec![store::pads_dir()].into_iter().chain(store::cache_path()).chain([store::index_dir()]).collect())
 }
 

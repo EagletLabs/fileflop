@@ -1190,6 +1190,7 @@ impl FileflopApp {
                 Dialog::SaveDraft(b) => keep = self.save_box(ui, b, first, enter),
                 Dialog::Drafts { sure } => keep = self.drafts_box(ui, sure),
                 Dialog::CloseDraft => keep = self.close_draft_box(ui),
+                Dialog::DraftChanged => keep = self.draft_changed_box(ui),
                 Dialog::PadToFile { name } => {
                     title(ui, t("Save a copy in your files"));
                     let folder = self.pad_copy_target().map(|c| c.2).unwrap_or_else(|| t("My files").into());

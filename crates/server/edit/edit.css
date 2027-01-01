@@ -93,4 +93,5 @@ button.main:hover, .button.main:hover { filter: brightness(1.08); }
 .folders { max-height: 180px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .folders button { flex: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folders p { margin: 0; font-size: 12.5px; }
+#save-remote { margin: 8px 0 0; font-size: 12.5px; color: var(--subtle); }
 .error { color: var(--danger); font-size: 12.5px; min-height: 1.4em; margin: 8px 0; overflow-wrap: anywhere; }

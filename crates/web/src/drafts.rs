@@ -40,11 +40,17 @@ pub struct InDraft {
     pub not_kept: Option<String>,
     /// When the person last did something.
     touched: f64,
+    /// Which content of the draft this editor's work was made from.
+    stamp: String,
+    /// Refused keepings in a row: each waits longer.
+    refused: u32,
+    /// Another tab changed it: asked about, and nothing is kept until answered.
+    other: bool,
 }
 
 impl InDraft {
-    fn new(id: &str, ext: &str, ever: bool) -> InDraft {
-        InDraft { id: id.into(), ext: ext.into(), ever, keeping: false, not_kept: None, touched: 0.0 }
+    fn new(id: &str, ext: &str, ever: bool, stamp: &str) -> InDraft {
+        InDraft { id: id.into(), ext: ext.into(), ever, keeping: false, not_kept: None, touched: 0.0, stamp: stamp.into(), refused: 0, other: false }
     }
 
     /// The few words the editor's bar says about it.
@@ -52,6 +58,7 @@ impl InDraft {
         match &self.not_kept {
             Some(why) => tf("Not kept: {reason}", &[("reason", why)]),
             None if self.ever && !unkept => t("Kept as unsaved").into(),
+            None if self.ever => t("Not kept yet").into(),
             None => t("Not saved yet").into(),
         }
     }
@@ -74,6 +81,8 @@ pub struct SaveBox {
     saving: bool,
     /// The editor closes once it is saved.
     then_close: bool,
+    /// It was saved from another tab: the next Save makes a file of this tab's work too.
+    gone: bool,
 }
 
 /// "Document", "Text", …
@@ -101,9 +110,20 @@ fn place_name(name: &str) -> String {
     }
 }
 
+/// How the server says a draft is gone, and that it was saved from elsewhere.
+const NOT_THERE: &str = "This unsaved file isn't there";
+fn is_gone(e: &str) -> bool {
+    e.starts_with(NOT_THERE) || e.starts_with("It was saved as ")
+}
+
 /// The server's sentence out of a refused save.
 fn said(e: String) -> String {
-    serde_json::from_str::<SaveConflict>(&e).map(|c| c.text).unwrap_or(e)
+    let text = serde_json::from_str::<SaveConflict>(&e).map(|c| c.text).unwrap_or(e);
+    // (The sentence about room, in the person's language.)
+    match text.strip_prefix("That doesn't fit. Your files may hold ").and_then(|r| r.strip_suffix(" is left.")).and_then(|r| r.split_once(", and ")) {
+        Some((limit, left)) => tf("That doesn't fit. Your files may hold {limit}, and {left} is left.", &[("limit", &limit), ("left", &left)]),
+        None => text,
+    }
 }
 
 impl FileflopApp {
@@ -140,7 +160,7 @@ impl FileflopApp {
         let url = net::url("/api/draft/new", &[("ext", ext), ("root", &root), ("dir", &dir)]);
         self.send_raw("POST", url, Body::Empty, move |app, r| match r.map(|b| serde_json::from_slice::<DraftItem>(&b)) {
             // (Unless the person is busy with something else by now.)
-            Ok(Ok(d)) if app.text_editor.is_none() && app.draw_editor.is_none() && app.dialog.is_none() => app.open_draft_editor(&d.id, ext, false),
+            Ok(Ok(d)) if app.text_editor.is_none() && app.draw_editor.is_none() && app.dialog.is_none() => app.open_draft_editor(&d.id, ext, false, &d.stamp),
             Ok(Ok(_)) => {}
             Ok(Err(_)) => app.oops(t("The server's answer couldn't be read.")),
             Err(e) => app.oops(e),
@@ -148,11 +168,11 @@ impl FileflopApp {
     }
 
     /// A draft in the page's own editor (text or drawing). `worked`: there is work in it already.
-    fn open_draft_editor(&mut self, id: &str, ext: &str, worked: bool) {
+    fn open_draft_editor(&mut self, id: &str, ext: &str, worked: bool, stamp: &str) {
         let name = untitled(ext);
         let path = format!("/{name}");
         let entry = Entry { path: PathBuf::from(&path), kind: model::kind_of(&name, false), name, is_dir: false, size: 0, modified: 0 };
-        let draft = InDraft::new(id, ext, worked);
+        let draft = InDraft::new(id, ext, worked, stamp);
         // (No folder of its own: nobody else has it open, and no list is about it.)
         let path = format!("draft:{id}");
         if fileflop_shared::api::is_drawing(&entry.name) {
@@ -164,8 +184,8 @@ impl FileflopApp {
 
     fn open_draft(&mut self, d: &DraftItem) {
         match d.ext.as_str() {
-            "docx" | "xlsx" | "pptx" | "pdf" => self.draft_tab(&d.ext, &[("draft", &d.id), ("changed", "1")]),
-            ext => self.open_draft_editor(&d.id, ext, true),
+            "docx" | "xlsx" | "pptx" | "pdf" => self.draft_tab(&d.ext, &[("draft", &d.id)]),
+            ext => self.open_draft_editor(&d.id, ext, true, &d.stamp),
         }
     }
 
@@ -204,11 +224,11 @@ impl FileflopApp {
             d.touched = now;
         }
         net::unsaved_asks(unkept);
-        if !unkept || d.keeping {
+        if !unkept || d.keeping || d.other {
             return;
         }
-        // (A refused keeping is tried again, but not at every pause.)
-        let pause = if d.not_kept.is_some() { 10.0 } else { PAUSE };
+        // (A refused keeping is tried again, but not at every pause, and later each time.)
+        let pause = if d.not_kept.is_some() { 10.0 * f64::from(1u32 << d.refused.saturating_sub(1).min(5)) } else { PAUSE };
         if now - d.touched < pause {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(pause - (now - d.touched) + 0.05));
             return;
@@ -219,22 +239,23 @@ impl FileflopApp {
 
     /// Sends the work of the editor to its draft; `then_close`: the editor closes once it is there.
     fn keep_draft(&mut self, then_close: bool) {
-        let (id, text, sent) = if let Some(ed) = self.text_editor.as_mut() {
+        let (id, stamp, text, sent) = if let Some(ed) = self.text_editor.as_mut() {
             let Some(d) = ed.draft.as_mut() else { return };
             d.keeping = true;
-            (d.id.clone(), ed.to_save(), Some(ed.text.clone()))
+            (d.id.clone(), d.stamp.clone(), ed.to_save(), Some(ed.text.clone()))
         } else {
             let Some(ed) = self.draw_editor.as_mut() else { return };
             let (Some(d), Some(drawing)) = (ed.draft.as_mut(), ed.drawing.as_mut()) else { return };
             d.keeping = true;
-            (d.id.clone(), drawing.save(), None)
+            (d.id.clone(), d.stamp.clone(), drawing.save(), None)
         };
-        let url = net::url("/api/draft/put", &[("id", &id)]);
+        let url = net::url("/api/draft/put", &[("id", &id), ("stamp", &stamp)]);
         self.send_raw("POST", url, Body::Json(text), move |app, r| {
-            let ok = r.is_ok();
             if app.in_draft().is_none_or(|(d, _)| d.id != id) {
                 return;
             }
+            let r = r.map(|bytes| serde_json::from_slice::<DraftItem>(&bytes).map(|d| d.stamp).unwrap_or_default());
+            let ok = r.is_ok();
             if ok {
                 if let (Some(ed), Some(sent)) = (app.text_editor.as_mut(), sent) {
                     ed.saved = sent;
@@ -242,12 +263,33 @@ impl FileflopApp {
                     d.saved();
                 }
             }
+            // (Changed in another tab: asked. Thrown away or saved there: kept as another one.)
+            let (mut changed, mut lost) = (false, false);
+            if let Err(e) = &r {
+                changed = serde_json::from_str::<SaveConflict>(e).is_ok_and(|c| c.conflict == "changed");
+                lost = is_gone(e);
+            }
             if let Some((d, _)) = app.in_draft() {
                 d.keeping = false;
                 d.ever |= ok;
-                d.not_kept = r.err();
+                d.other = changed;
+                match r {
+                    Ok(stamp) => {
+                        d.stamp = stamp;
+                        d.not_kept = None;
+                        d.refused = 0;
+                    }
+                    Err(e) => {
+                        d.refused += 1;
+                        d.not_kept = Some(said(e));
+                    }
+                }
             }
-            if ok {
+            if changed {
+                app.ask(Dialog::DraftChanged);
+            } else if lost {
+                app.keep_anew(then_close, true);
+            } else if ok {
                 app.drafts.stale();
                 if then_close {
                     app.close_draft_editor();
@@ -255,6 +297,70 @@ impl FileflopApp {
                 }
             }
         });
+    }
+
+    /// Another draft for the work in the editor: the one it was in is gone, or is another tab's now.
+    pub(crate) fn keep_anew(&mut self, then_close: bool, say: bool) {
+        let Some((d, _)) = self.in_draft() else { return };
+        let (old, ext) = (d.id.clone(), d.ext.clone());
+        d.keeping = true;
+        let (root, dir) = (self.root_id(), self.current_dir().to_string_lossy().to_string());
+        let url = net::url("/api/draft/new", &[("ext", &ext), ("root", &root), ("dir", &dir)]);
+        self.send_raw("POST", url, Body::Empty, move |app, r| {
+            let made = r.and_then(|b| serde_json::from_slice::<DraftItem>(&b).map_err(|e| e.to_string()));
+            let mut kept = false;
+            if let Some((d, _)) = app.in_draft().filter(|(d, _)| d.id == old) {
+                d.keeping = false;
+                match made {
+                    Ok(m) => {
+                        d.id = m.id;
+                        d.stamp = m.stamp;
+                        d.other = false;
+                        kept = true;
+                    }
+                    Err(e) => {
+                        d.refused += 1;
+                        d.not_kept = Some(said(e));
+                    }
+                }
+            }
+            if kept {
+                if say {
+                    app.toast(t("Kept again as a new unsaved file."));
+                }
+                app.keep_draft(then_close);
+            }
+        });
+    }
+
+    /// The box of `Dialog::DraftChanged`; false: it closes.
+    pub(crate) fn draft_changed_box(&mut self, ui: &mut Ui) -> bool {
+        let pal = self.pal;
+        ui.label(RichText::new(t("Changed in another tab")).font(display(18.0)).color(pal.text));
+        ui.add(egui::Label::new(RichText::new(t("This unsaved file was changed in another tab or window.")).font(font(13.5)).color(pal.subtle)).wrap());
+        ui.add_space(12.0);
+        let mut answer = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            if primary_button(ui, t("Keep both"), None, None).clicked() {
+                answer = Some(false);
+            }
+            if soft_button(ui, t("Replace with mine"), None, &pal, true).clicked() {
+                answer = Some(true);
+            }
+        });
+        match answer {
+            None => return true,
+            Some(true) => {
+                if let Some((d, _)) = self.in_draft() {
+                    d.stamp.clear();
+                    d.other = false;
+                }
+                self.keep_draft(false);
+            }
+            Some(false) => self.keep_anew(false, false),
+        }
+        false
     }
 
     /// Closing an editor with a draft: asks when there is work in it, else the empty draft goes silently.
@@ -265,7 +371,7 @@ impl FileflopApp {
         } else {
             let id = d.id.clone();
             self.close_draft_editor();
-            self.drop_draft(&id);
+            self.drop_draft(&id, true);
         }
     }
 
@@ -276,9 +382,11 @@ impl FileflopApp {
         self.drafts.stale();
     }
 
-    fn drop_draft(&mut self, id: &str) {
+    /// `untouched`: only when nothing was ever kept in it (the server decides: another tab may have).
+    fn drop_draft(&mut self, id: &str, untouched: bool) {
         self.drafts.list.retain(|d| d.id != id);
-        self.send_raw("POST", net::url("/api/draft/drop", &[("id", id)]), Body::Empty, |app, _| app.drafts.stale());
+        let url = net::url("/api/draft/drop", &[("id", id), ("untouched", if untouched { "1" } else { "0" })]);
+        self.send_raw("POST", url, Body::Empty, |app, _| app.drafts.stale());
     }
 
     /// The Save of an editor that shows a draft.
@@ -292,7 +400,7 @@ impl FileflopApp {
         let url = net::url("/api/draft/info", &[("id", &id)]);
         let name = untitled(&ext);
         let wanted = id.clone();
-        self.ask(Dialog::SaveDraft(Box::new(SaveBox { id, ext, name, info: None, root: String::new(), dir: "/".into(), asked: None, folders: None, error: None, refocus: false, saving: false, then_close })));
+        self.ask(Dialog::SaveDraft(Box::new(SaveBox { id, ext, name, info: None, root: String::new(), dir: "/".into(), asked: None, folders: None, error: None, refocus: false, saving: false, then_close, gone: false })));
         self.get(url, move |app, r: Result<DraftWhere, String>| {
             let Some(Dialog::SaveDraft(b)) = app.dialog.as_mut() else { return };
             if b.id != wanted {
@@ -312,6 +420,9 @@ impl FileflopApp {
     fn do_save_draft(&mut self, b: &mut SaveBox) {
         if b.saving || b.info.is_none() {
             return;
+        }
+        if b.gone {
+            return self.save_in_another(b);
         }
         if let Err(e) = crate::app::finished_name(&b.name, &format!(".{}", b.ext)) {
             b.error = Some(e);
@@ -341,13 +452,45 @@ impl FileflopApp {
                     app.draft_saved(&id, s, shown, then_close);
                 }
                 Err(e) => {
-                    if let Some(Dialog::SaveDraft(b)) = app.dialog.as_mut().filter(|d| matches!(d, Dialog::SaveDraft(b) if b.id == id)) {
-                        b.saving = false;
+                    let Some(Dialog::SaveDraft(mut b)) = app.dialog.take_if(|d| matches!(d, Dialog::SaveDraft(b) if b.id == id)) else { return };
+                    b.saving = false;
+                    b.gone = is_gone(&e);
+                    // (Thrown away meanwhile: saved all the same. Saved from another tab: said, and Save again
+                    // makes a file of this one too.)
+                    if b.gone && e.starts_with(NOT_THERE) {
+                        app.save_in_another(&mut b);
+                    } else {
                         b.error = Some(said(e));
                         b.refocus = true;
                     }
+                    app.dialog = Some(Dialog::SaveDraft(b));
                 }
             }
+        });
+    }
+
+    /// The draft of the box is gone: another is made for the work on the screen, and that one saved.
+    fn save_in_another(&mut self, b: &mut SaveBox) {
+        b.saving = true;
+        b.error = None;
+        b.gone = false;
+        let url = net::url("/api/draft/new", &[("ext", &b.ext), ("root", &b.root), ("dir", &b.dir)]);
+        let old = b.id.clone();
+        self.send_raw("POST", url, Body::Empty, move |app, r| {
+            let Some(Dialog::SaveDraft(mut b)) = app.dialog.take_if(|d| matches!(d, Dialog::SaveDraft(b) if b.id == old)) else { return };
+            b.saving = false;
+            match r.and_then(|x| serde_json::from_slice::<DraftItem>(&x).map_err(|e| e.to_string())) {
+                Ok(m) => {
+                    if let Some((d, _)) = app.in_draft().filter(|(d, _)| d.id == old) {
+                        d.id = m.id.clone();
+                        d.stamp = m.stamp;
+                    }
+                    b.id = m.id;
+                    app.do_save_draft(&mut b);
+                }
+                Err(e) => b.error = Some(said(e)),
+            }
+            app.dialog = Some(Dialog::SaveDraft(b));
         });
     }
 
@@ -421,6 +564,9 @@ impl FileflopApp {
                 }
                 ui.add(egui::Label::new(RichText::new(&b.dir).font(font(12.5)).color(pal.subtle)).truncate());
             });
+            if info.remote {
+                ui.label(RichText::new(t("A new file can't be saved straight into a connected folder. Save it here, then move it.")).font(font(12.5)).color(pal.subtle));
+            }
             let want = (b.root.clone(), b.dir.clone());
             if b.asked.as_ref() != Some(&want) {
                 b.asked = Some(want.clone());
@@ -512,7 +658,7 @@ impl FileflopApp {
             Some("drop") => {
                 if let Some(id) = self.in_draft().map(|(d, _)| d.id.clone()) {
                     self.close_draft_editor();
-                    self.drop_draft(&id);
+                    self.drop_draft(&id, false);
                 }
             }
             _ => {}
@@ -538,6 +684,9 @@ impl FileflopApp {
                     ui.label(RichText::new(kind_word(&d.ext)).font(font(14.0)).color(pal.text));
                     ui.label(RichText::new(format!("{} · {}", model::human_time(d.changed_at), model::human_size(d.size))).font(font(12.0)).color(pal.subtle));
                 });
+                if !d.peek.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&d.peek).font(font(12.5)).color(pal.subtle)).truncate());
+                }
                 ui.horizontal_wrapped(|ui| {
                     if soft_button(ui, t("Open"), None, &pal, false).clicked() {
                         open = Some(d.clone());
@@ -563,7 +712,7 @@ impl FileflopApp {
             keep = !soft_button(ui, t("Close"), None, &pal, false).clicked();
         });
         if let Some(id) = throw {
-            self.drop_draft(&id);
+            self.drop_draft(&id, false);
         }
         if let Some(d) = open {
             self.open_draft(&d);
