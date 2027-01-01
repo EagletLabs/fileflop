@@ -898,7 +898,7 @@
       for (let i = 0; i < 30 && (expected || storing); i++) await new Promise((go) => setTimeout(go, 100));
       await queue;
     }
-    const lost = draft ? unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed;
+    const lost = draft ? naming || unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed;
     if (lost) {
       const pick = await ask(say('Leave without saving?'), say('Your changes aren\'t saved yet.'), [
         { key: 'cancel', text: say('Stay'), main: true },
