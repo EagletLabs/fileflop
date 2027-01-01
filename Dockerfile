@@ -13,7 +13,7 @@ ARG DEBIAN=trixie
 ARG WITH_OFFICE=1
 # The Debian packages of the image: the helper programs Fileflop looks for, and what they need. (libvips-tools is
 # listed to notice a new version of it; only one program is taken out of it, see below.)
-ARG PACKAGES="ca-certificates tini ffmpeg ghostscript imagemagick libvips42t64"
+ARG PACKAGES="ca-certificates netbase media-types tini ffmpeg ghostscript imagemagick libvips42t64"
 ARG OFFICE_PACKAGES="libreoffice-core-nogui libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui"
 
 # ---- Build: the server for the target platform, the web page once --------------------------------------------
