@@ -19,6 +19,18 @@ pub const SIDE_WIDTH: f32 = 236.0;
 const SIDE_SHORT: f32 = 620.0;
 const SIDE_LOWEST: f32 = 400.0;
 const FOLDER_MENU_WIDTH: f32 = 240.0;
+/// A file's menu is wider: some of its rows are long in other languages.
+const ITEM_MENU_WIDTH: f32 = 270.0;
+
+/// The rows of a menu that scrolls in a low window, so that its last ones are never off the bottom.
+fn scrolling_menu(ui: &mut Ui, id: &str, width: f32, rows: impl FnOnce(&mut Ui)) {
+    let room = (ui.ctx().content_rect().height() - 32.0).max(120.0);
+    // (A popup is as wide as it is told to be: without this the rows stretch it. And it is 400 high unless
+    // told otherwise.)
+    ui.set_width(width);
+    ui.set_max_height(room);
+    ScrollArea::vertical().id_salt(id).max_height(room).show(ui, rows);
+}
 pub const TOP_HEIGHT: f32 = 58.0;
 pub const DETAILS_WIDTH: f32 = 300.0;
 /// The room at the left of the details panel where its edge is pulled.
@@ -1012,8 +1024,7 @@ impl FileflopApp {
                     if list_shown {
                         let b = icon_button(ui, Icon::Sliders, t("Columns in the list"), &pal, false, true);
                         egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-                            ui.set_width(220.0);
-                            self.column_menu(ui)
+                            scrolling_menu(ui, "column-menu", 220.0, |ui| self.column_menu(ui));
                         });
                     }
                 });
@@ -1134,13 +1145,7 @@ impl FileflopApp {
     /// The menu of the folder (or place) being shown: on its empty space with a right-click, and
     /// (`from_path`, with a little more) on the last part of the path in the top bar.
     fn folder_menu(&mut self, ui: &mut Ui, from_path: bool) {
-        // In a low window the menu scrolls, so its last rows are never off the bottom.
-        let room = (ui.ctx().content_rect().height() - 32.0).max(120.0);
-        // (A popup is as wide as it is told to be: without this the rows stretch it.)
-        ui.set_width(FOLDER_MENU_WIDTH);
-        // (A popup is 400 high unless told otherwise.)
-        ui.set_max_height(room);
-        ScrollArea::vertical().id_salt("folder-menu").max_height(room).show(ui, |ui| self.folder_menu_rows(ui, from_path));
+        scrolling_menu(ui, "folder-menu", FOLDER_MENU_WIDTH, |ui| self.folder_menu_rows(ui, from_path));
     }
 
     fn folder_menu_rows(&mut self, ui: &mut Ui, from_path: bool) {
@@ -1483,7 +1488,12 @@ impl FileflopApp {
     }
 
     /// The right-click menu of a file or folder (or of the whole selection).
+    /// The menu of a file or folder in a list: on a right-click, wherever it is shown.
     pub(crate) fn item_menu(&mut self, ui: &mut Ui, e: &Entry) {
+        scrolling_menu(ui, "item-menu", ITEM_MENU_WIDTH, |ui| self.item_menu_rows(ui, e));
+    }
+
+    fn item_menu_rows(&mut self, ui: &mut Ui, e: &Entry) {
         let pal = self.pal;
         ui.spacing_mut().item_spacing.y = 1.0;
         let mut paths = self.selected().to_vec();
