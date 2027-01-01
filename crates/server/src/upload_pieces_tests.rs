@@ -381,3 +381,63 @@ fn an_upload_in_pieces_into_an_encrypted_place_is_encrypted_when_whole_and_nothi
     crate::store::TEST_ROOT.with(|r| *r.borrow_mut() = None);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Onto encrypting storage outside: the pieces wait sealed, and what is sent on is one sealed file.
+#[test]
+fn an_upload_in_pieces_onto_encrypting_storage_waits_sealed_and_arrives_sealed() {
+    use crate::accounts::{Accounts, Mount, MountKind, Role};
+    use crate::sealed::{self, Key, Keys};
+    use crate::upload_pieces::{add, begin, ended, Ask, Ended, ONTO};
+    let d = std::env::temp_dir().join(format!("fileflop-test-{}-pieces-onto", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    let d = d.canonicalize().unwrap();
+    crate::store::TEST_ROOT.with(|r| *r.borrow_mut() = Some(d.join("data")));
+    sealed::set_keys(Keys::of(Key::from_bytes([9u8; 32])));
+    let server = crate::ftp::tests::StandIn::start();
+    let mut a = Accounts::default();
+    let alice = a.add_user("alice", "Alice", None, Role::Admin, None, &crate::store::homes_dir()).unwrap();
+    let ftp = crate::ftp::Target { host: "127.0.0.1".into(), port: server.port(), user: crate::ftp::tests::StandIn::USER.into(), password: crate::ftp::tests::StandIn::PASSWORD.into(), dir: String::new(), outside_only: false };
+    a.mounts.push(Mount { id: "m1".into(), name: "Server".into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp, s3: Default::default(), smb: Default::default(), encrypt: true, sealed: true, writable: true, everyone: true, owner: String::new(), groups: Vec::new() });
+    a.save().unwrap();
+    let app = crate::http::App {
+        accounts: crate::http::Lock::new(a),
+        settings: crate::http::Lock::new(Default::default()),
+        sessions: crate::http::Lock::new(Default::default()),
+        pending: crate::http::Lock::new(Default::default()),
+        found: Default::default(),
+        hub: Default::default(),
+        pads: Default::default(),
+        web_dir: std::path::PathBuf::new(),
+        public_url: "http://localhost:8080".into(),
+        mail: Default::default(),
+        search: Default::default(),
+        convert: Default::default(),
+        keys: Keys::of(Key::from_bytes([9u8; 32])),
+    };
+    let body = b"nobody but Fileflop reads this".repeat(20_000);
+    let ask = Ask { root: format!("{ONTO}m1"), name: "secret.txt".into(), size: body.len() as u64, ..Default::default() };
+    let held = begin(&app, &alice, ask).map_err(|e| e.status_code()).unwrap();
+    for (at, end) in [(0, 100_000), (100_000, body.len())] {
+        add(&app, &alice, &held.id, at as u64, Some((end - at) as u64), &mut &body[at..end]).map_err(|e| e.status_code()).unwrap();
+    }
+    let parts = crate::store::parts_dir().join(&alice.id).join(&held.id);
+    for piece in std::fs::read_dir(&parts).unwrap().flatten() {
+        let bytes = std::fs::read(piece.path()).unwrap();
+        assert!(!bytes.windows(20).any(|w| w == &body[..20]), "a piece waits readable");
+    }
+    let result = loop {
+        match ended(&app, &alice, &held.id, "").map_err(|e| e.status_code()).unwrap() {
+            Ended::Done(result) => break result,
+            Ended::Passing(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    assert!(result.text.contains("secret.txt"), "{}", result.text);
+    let stored = server.dir().join("secret.txt.ffenc");
+    assert!(!std::fs::read(&stored).unwrap().windows(20).any(|w| w == &body[..20]));
+    let mut read = Vec::new();
+    std::io::Read::read_to_end(&mut sealed::open_path(&stored, &app.keys).unwrap_or_else(|_| panic!("not opened")).0, &mut read).unwrap();
+    assert_eq!(read, body);
+    assert!(!parts.exists(), "nothing stays here");
+    let _ = std::fs::remove_dir_all(&d);
+}

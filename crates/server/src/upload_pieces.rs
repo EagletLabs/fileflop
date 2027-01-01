@@ -560,13 +560,18 @@ fn heard_of(key: &str) -> Option<Result<Ended, Answer>> {
 /// Starts sending the whole file, which is here, to the storage, on a thread of its own: it goes on when the
 /// page that asked is gone. The pieces stay until it has arrived, so that a send that failed, or was stopped
 /// with the server, is made again from here.
-fn pass_on(user: &User, id: &str, m: crate::accounts::Mount, name: String, note: Note, turn: Turn) -> Result<Ended, Answer> {
+fn pass_on(user: &User, id: &str, m: crate::accounts::Mount, name: String, note: Note, key_for_it: Option<crate::sealed::Key>, turn: Turn) -> Result<Ended, Answer> {
     let k = key(user, id);
     let job = Arc::new(Job { passed: Default::default(), size: note.size, end: Mutex::new(None) });
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).insert(k.clone(), job.clone());
     let (user, id, its, running) = (user.clone(), id.to_string(), k.clone(), job.clone());
+    // (A test's data folder is its thread's.)
+    #[cfg(test)]
+    let root = crate::store::TEST_ROOT.with(|r| r.borrow().clone());
     let spawned = std::thread::Builder::new().name("fileflop-pass-on".into()).spawn(move || {
-        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send_on(&user, &id, &m, &name, note, &turn, running.passed.clone())));
+        #[cfg(test)]
+        crate::store::TEST_ROOT.with(|r| *r.borrow_mut() = root);
+        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send_on(&user, &id, &m, &name, note, key_for_it.as_ref(), &turn, running.passed.clone())));
         crate::remote::unwatch();
         let end = end.unwrap_or_else(|_| Err("It couldn't be passed on to the storage.".into()));
         *running.end.lock().unwrap_or_else(|e| e.into_inner()) = Some(end);
@@ -589,14 +594,13 @@ fn pass_on(user: &User, id: &str, m: crate::accounts::Mount, name: String, note:
 }
 
 /// On the thread of a pass-on: the pieces put together and checked, then sent as a file sent whole is.
-fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, note: Note, turn: &Turn, passed: Arc<AtomicU64>) -> Result<OpResult, String> {
+fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, note: Note, own_key: Option<&crate::sealed::Key>, turn: &Turn, passed: Arc<AtomicU64>) -> Result<OpResult, String> {
     let dir = person_dir(user).map_err(sentence)?;
     let (k, receipt) = (key(user, id), format!("{}-{id}", user.id));
     let part = dir.join(id);
     let sealing = dir.join(format!("{id}.sealing"));
     if note.sealed || !note.digest.is_empty() {
-        let like = dir.join(format!("{id}{}", crate::sealed::ENDING));
-        if let Err(e) = verify(&part, &sealing, &like, turn, &note) {
+        if let Err(e) = verify(&part, &sealing, &part, own_key, turn, &note) {
             if e.status_code().0 == 422 {
                 crate::performance::VERIFY_ERRORS.fetch_add(1, Ordering::Relaxed);
                 remove(&dir, id);
@@ -791,13 +795,19 @@ pub(crate) fn add(app: &App, user: &User, id: &str, at: u64, said: Option<u64>, 
     }
     // Still the person's place, and still allowed (an admin may have taken the right away meanwhile).
     let spot = Spot::of(app, user, &note.root, &note.dir, &note.name)?;
-    let like = match &spot {
-        Spot::Local(_, top) => crate::sealed::target(&top.join(note.name.trim())).map_err(bad)?,
-        // (Pieces of a file for encrypting storage wait sealed, each under the server's key.)
-        Spot::Remote(m, _) if m.encrypt => dir.join(format!("{id}{}", crate::sealed::ENDING)),
-        Spot::Remote(..) => dir.join(id),
+    // (Pieces of a file for encrypting storage wait sealed, each under the server's key.)
+    let (like, own_key) = match &spot {
+        Spot::Local(_, top) => {
+            let like = crate::sealed::target(&top.join(note.name.trim())).map_err(bad)?;
+            (like, None)
+        }
+        Spot::Remote(m, _) => (dir.join(id), if m.encrypt { Some(app.keys.for_sealing().map_err(|e| problem(409, e))?) } else { None }),
     };
-    if crate::model::is_sealed_name(&like) != note.sealed {
+    let sealed = match &spot {
+        Spot::Local(..) => crate::model::is_sealed_name(&like),
+        Spot::Remote(m, _) => m.encrypt,
+    };
+    if sealed != note.sealed {
         return Err(problem(422, CHANGED));
     }
     let coming = said.unwrap_or(left);
@@ -808,7 +818,11 @@ pub(crate) fn add(app: &App, user: &User, id: &str, at: u64, said: Option<u64>, 
         let folder = dir.join(id);
         let tmp = folder.join(format!("pending-{}", turn.turn));
         let result = (|| {
-            let mut out = crate::sealed::create(&tmp, &like).map_err(|e| problem(500, &e))?;
+            let mut out = match own_key {
+                Some(key) => crate::sealed::create_under(&tmp, key),
+                None => crate::sealed::create(&tmp, &like),
+            }
+            .map_err(|e| problem(500, &e))?;
             let mut take = body.take(coming.saturating_add(1));
             let mut buffer = vec![0; 256 * 1024];
             let mut got = 0;
@@ -933,7 +947,8 @@ pub(crate) fn ended(app: &App, user: &User, id: &str, page: &str) -> Result<Ende
             if m.encrypt != note.sealed {
                 return Err(problem(422, CHANGED));
             }
-            return pass_on(user, id, m, name, note, turn);
+            let key = if m.encrypt { Some(app.keys.for_sealing().map_err(|e| problem(409, e))?.clone()) } else { None };
+            return pass_on(user, id, m, name, note, key, turn);
         }
     };
     // Taken for as long as the file is put together: nothing else gets this room meanwhile.
@@ -950,7 +965,7 @@ pub(crate) fn ended(app: &App, user: &User, id: &str, page: &str) -> Result<Ende
     }
     let sealing = dir.join(format!("{id}.sealing"));
     if note.sealed || !note.digest.is_empty() {
-        if let Err(e) = verify(&part, &sealing, &like, &turn, &note) {
+        if let Err(e) = verify(&part, &sealing, &like, None, &turn, &note) {
             if e.status_code().0 == 422 {
                 crate::performance::VERIFY_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 remove(&dir, id);
@@ -973,12 +988,16 @@ pub(crate) fn ended(app: &App, user: &User, id: &str, page: &str) -> Result<Ende
 }
 
 /// Check the plaintext digest as we assemble sealed pieces, or read the plain upload once.
-fn verify(part: &Path, sealing: &Path, like: &Path, turn: &Turn, note: &Note) -> Result<(), Answer> {
+fn verify(part: &Path, sealing: &Path, like: &Path, own_key: Option<&crate::sealed::Key>, turn: &Turn, note: &Note) -> Result<(), Answer> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut out = if note.sealed {
         if crate::store::disk_of(part).is_some_and(|d| note.size > d.free) { return Err(problem(507, NO_DISK)); }
-        Some(crate::sealed::create(sealing, like).map_err(|e| problem(500, &e))?)
+        Some(match own_key {
+            Some(key) => crate::sealed::create_under(sealing, key),
+            None => crate::sealed::create(sealing, like),
+        }
+        .map_err(|e| problem(500, &e))?)
     } else { None };
     let mut buf = vec![0; 256 * 1024];
     let mut at = 0;
