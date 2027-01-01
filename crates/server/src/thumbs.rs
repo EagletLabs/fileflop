@@ -135,21 +135,95 @@ pub(crate) enum Ran {
     TooLong,
 }
 
-/// Runs a helper program quietly (its own arguments, no shell); stops it after `limit`.
+/// Runs a helper program quietly (its own arguments, no shell); stops it after `limit`, with everything it
+/// started.
 pub(crate) fn run_within(cmd: &mut Command, limit: Duration) -> Ran {
+    // A process group of its own, so that all of it can be ended: LibreOffice is a script that starts the
+    // real program.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
     let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return Ran::Failed };
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return if status.success() { Ran::Done } else { Ran::Failed },
             Ok(None) if start.elapsed() > limit => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 return Ran::TooLong;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(30)),
-            Err(_) => return Ran::Failed,
+            Err(_) => {
+                end(&mut child);
+                return Ran::Failed;
+            }
         }
+    }
+}
+
+/// Ends a helper `run_within` started, and the processes below it: its group, nobody else's.
+fn end(child: &mut std::process::Child) {
+    // (Not waited for yet, so the number is still this child's own, and names the group made for it.)
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(all(test, unix))]
+mod run_tests {
+    use super::{run_within, Ran};
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// A shell that starts a program of its own and waits for it; the program's number is written to `pid`, and
+    /// `pid` with ".done" when the program ran to its end.
+    fn script(pid: &Path, seconds: u32) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep \"$1\" & echo $! > \"$0\"; wait $! && : > \"$0.done\""]).arg(pid).arg(seconds.to_string());
+        c
+    }
+
+    fn number(pid: &Path) -> i32 {
+        std::fs::read_to_string(pid).unwrap().trim().parse().unwrap()
+    }
+
+    fn alive(pid: i32) -> bool {
+        // (One that has ended and waits to be collected still answers; Linux says which those are.)
+        if cfg!(target_os = "linux") && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, t)| t.trim_start().starts_with('Z'))) {
+            return false;
+        }
+        // (Signal 0: only asks whether it is there.)
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn past_the_limit_what_the_helper_started_ends_too_and_nothing_else_does() {
+        let dir = super::scratch_dir();
+        let (slow, other) = (dir.join("slow"), dir.join("other"));
+        // Another helper, running at the same time, which is left alone.
+        let beside = std::thread::spawn({
+            let other = other.clone();
+            move || run_within(&mut script(&other, 5), Duration::from_secs(60))
+        });
+        let until = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&other).unwrap_or_default().trim().is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(run_within(&mut script(&slow, 600), Duration::from_secs(1)), Ran::TooLong);
+        let child = number(&slow);
+        // (It is gone once whoever took it over has collected it.)
+        let until = Instant::now() + Duration::from_secs(10);
+        while alive(child) {
+            assert!(Instant::now() < until, "process {child} is still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(beside.join().unwrap(), Ran::Done);
+        assert!(dir.join("other.done").is_file(), "the other helper's program was ended");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
