@@ -54,7 +54,8 @@ ROOT=$(curl -s -H "Authorization: Bearer $KEY" "$FF/api/state" | jq -r '.roots[]
 `dir`, made where they aren't there yet. The answer holds the notes of the place (`meta`); add `notes=no` when you
 send many files and don't read them. With `once=` (a name of your own for this one upload: exactly 22 letters and digits) a
 request sent again after a lost answer gets the first answer and stores nothing twice, for 24 hours; while the first
-try is still arriving the answer is 503.
+try is still arriving the answer is 503. The same `once=` with another place, folder, `sub`, name or size answers 409
+and stores nothing. At most 10,000 of these answers are kept for a person, the oldest going first.
 
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -H "X-Fileflop: 1" --data-binary @report.txt "$FF/api/upload?root=$ROOT&dir=/&name=report.txt" | jq -r .text

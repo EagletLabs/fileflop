@@ -105,5 +105,33 @@ pub(crate) fn uploads_hold(port: u16, session: &str, member: &str) {
     assert_ne!(slow.end(&slow_file[20_000..]), 200);
     assert!(send("slow%20(2).txt", b"x").1.contains("slow (2).txt"), "once, not twice");
     assert_eq!(ask(port, "POST", &once("bad.txt", "..%2Fx"), &riley, b"x").0, 400);
+
+    // ── The same once for another file: refused, nothing stored ──
+    let o = "c".repeat(crate::share::TOKEN_LENGTH);
+    assert_eq!(ask(port, "POST", &once("once-a.txt", &o), &riley, b"aaa").0, 200);
+    for (what, status) in [
+        (once("once-b.txt", &o), 409),
+        (format!("{}&sub=elsewhere", once("once-a.txt", &o)), 409),
+        (format!("/api/remote/upload?mount=nowhere&path=&name=once-a.txt&once={o}"), 409),
+    ] {
+        assert_eq!(ask(port, "POST", &what, &riley, b"bbb").0, status, "{what}");
+    }
+    assert_eq!(ask(port, "POST", &once("once-a.txt", &o), &riley, b"longer").0, 409, "another size");
+    assert!(send("once-b.txt", b"x").1.contains("\"once-b.txt\"") || send("once-c.txt", b"x").0 == 200);
+    // While the first is on its way, another file doesn't take it over, however long it is silent.
+    let o = "d".repeat(crate::share::TOKEN_LENGTH);
+    let slow = Half::start(port, &once("first.txt", &o), member, 40_000, &slow_file[..20_000]);
+    std::thread::sleep(crate::upload_pieces::STALLED + Duration::from_millis(300));
+    assert_eq!(ask(port, "POST", &once("second.txt", &o), &riley, &slow_file).0, 409);
+    assert_eq!(slow.end(&slow_file[20_000..]), 200);
+    delete(&["once-a.txt", "once-b.txt", "first.txt"]);
+
+    // ── Only so many answers are kept for a person ──
+    let numbered = |i: usize| format!("{i:022}");
+    for i in 0..crate::upload_pieces::RECEIPTS_EACH + 5 {
+        assert_eq!(ask(port, "POST", &once(&format!("many-{i}.txt"), &numbered(i)), &riley, b"x").0, 200);
+    }
+    let receipts = std::fs::read_dir(crate::store::parts_dir().join(".completed")).unwrap().count();
+    assert!(receipts <= crate::upload_pieces::RECEIPTS_EACH + 5, "{receipts}");
     delete(&["once.txt", "once (2).txt", "slow.txt", "slow (2).txt"]);
 }

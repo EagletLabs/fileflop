@@ -1417,10 +1417,16 @@ pub(crate) fn uploaded(app: &App, user: &User, page: &str, p: &Place, dir: &Path
     OpResult { text: format!("Added \"{}\"", file_name(made)), problems: Vec::new(), select: vec![p.virt(made)], meta }
 }
 
+/// What an upload sent whole asks for, to tell it from another under the same `once=`.
+fn asked(req: &Request, route: &str, said: &[&str]) -> crate::upload_pieces::Asked {
+    let what = std::iter::once(route.to_string()).chain(said.iter().map(|n| q(req, n))).collect::<Vec<_>>().join("\n");
+    crate::upload_pieces::Asked { what, size: req.body_length().map(|n| n as u64) }
+}
+
 fn upload(mut req: Request, app: &App, user: &User) {
     let r = (|| {
         // Sent again after its answer was lost: the same answer, never the file twice (upload_pieces.rs).
-        let once = match crate::upload_pieces::sent(user, &q(&req, "once"))? {
+        let once = match crate::upload_pieces::sent(user, &q(&req, "once"), asked(&req, "upload", &["root", "dir", "sub", "into", "name"]))? {
             crate::upload_pieces::Sent::Before(r) => return Ok(r),
             crate::upload_pieces::Sent::Now(once) => once,
         };
@@ -1830,7 +1836,7 @@ fn remote_op(mut req: Request, app: &App, user: &User) {
 
 fn remote_upload(mut req: Request, app: &App, user: &User) {
     let r = (|| {
-        let once = match crate::upload_pieces::sent(user, &q(&req, "once"))? {
+        let once = match crate::upload_pieces::sent(user, &q(&req, "once"), asked(&req, "remote", &["mount", "path", "name"]))? {
             crate::upload_pieces::Sent::Before(r) => return Ok(r),
             crate::upload_pieces::Sent::Now(once) => once,
         };
