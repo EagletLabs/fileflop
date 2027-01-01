@@ -130,7 +130,9 @@ mkdir -p "$DIST/notices"
 cargo about generate --no-default-features -c scripts/about.toml scripts/about.hbs -o "$DIST/notices/THIRD-PARTY-LIBRARIES.txt"
 
 docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
-# (Debian is asked again for its packages on each run; their layer is made anew only when they have changed.)
+# (Debian is asked again for its packages on each run; their layer is made anew only when they have changed. So that
+# an update downloads only what is new, even when this computer's build cache was emptied meanwhile, layers are also
+# taken from the last released image, which carries what is needed for that. It is only read.)
 CHECKED="$(date -u +%Y%m%dT%H%M%S)"
 build() { # build <more buildx options...>
     docker buildx build --builder "$BUILDER" --build-arg VERSION="$V" --build-arg PACKAGES_CHECKED="$CHECKED" \
@@ -154,7 +156,8 @@ done
 [ -s plans/never-publish.txt ] || echo "Note: no plans/never-publish.txt, so only this computer's paths were looked for."
 
 say "Build: the image, both platforms"
-build --platform "$PLATFORMS" --output "type=oci,dest=$DIST/fileflop-$V.oci.tar" -t "$IMAGE:$V"
+build --platform "$PLATFORMS" --cache-from "type=registry,ref=$IMAGE:latest" --cache-to type=inline \
+    --output "type=oci,dest=$DIST/fileflop-$V.oci.tar" -t "$IMAGE:$V"
 
 say "Try it: start the image here, ask it whether it's well, stop it"
 build --load -t "fileflop:try" >/dev/null
