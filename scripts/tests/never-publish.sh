@@ -75,6 +75,8 @@ list 'bluefalcon // why\n'; all; is "a note after // warns" 0 'end in a note'
 list 'bluefalcon (why)\n'; all; is "a note in brackets warns" 0 'end in a note'
 list '@owl.example\n.owl.example\n//owl.example\nhcs-owl\n'; all; is "addresses don't warn" 0 '' 'warning'
 
+repo; printf 'caf\351-owl\n' > plans/never-publish.txt; all; is "a list that isn't UTF-8" 2 "isn't valid UTF-8"
+
 # ---- Harmless texts ------------------------------------------------------------------------------------------
 holding 'SuperOtterly done\n'
 list 'otter\n'; all; is "without allowance" 1 '"otter"'
@@ -99,6 +101,8 @@ for text in 'Green Otter' 'green\notter' 'green   otter' 'green\302\240otter' 'g
         '# the green\n# otter' '// green\n//   otter' '> green\n> otter' 'green\r\notter' 'green - otter'; do
     holding "$text\n"; list 'green otter\n'; all; is "phrase written as $text" 1 '"green otter"'
 done
+holding 'the green\n\notter\n'; list 'green otter\n'; all; is "not joined across a blank line" 0
+holding 'the green\n-----\notter\n'; list 'green otter\n'; all; is "not joined across a ruler" 0
 holding 'greenotter, green and otter, otter green\n'; list 'green otter\n'; all; is "a phrase needs its words side by side" 0
 holding 'one\ntwo green\notter\n'; list 'green otter\n'; all; is "phrase line number" 1 'a.txt, line 3'
 holding 'x\n' 'Green-Otter.md'; list 'green otter\n'; all; is "a phrase in a file name" 1 'names of the'
@@ -111,6 +115,22 @@ repo; list 'green otter\n'; printf 'x\0green_otter\0' > "$T/built/fileflop"; run
 holding 'bluefalcon\n'; list 'bluefalcon\n'
 OUT="$(GREP_OPTIONS=--max-count=0 bash "$CHECK" --commit HEAD 2>&1)"; CODE=$?; is "GREP_OPTIONS can't switch it off" 1
 OUT="$(GIT_DIR="$T/origin.git" bash "$CHECK" --commit HEAD 2>&1)"; CODE=$?; is "GIT_DIR can't point it elsewhere" 1
+
+# ---- A search that fails -------------------------------------------------------------------------------------
+REAL_GREP="$(command -v grep)" REAL_GIT="$(command -v git)"
+export REAL_GREP REAL_GIT
+mkdir -p "$T/broken-grep" "$T/broken-files" "$T/broken-messages"
+# (Only the searches for the words themselves: they read standard input.)
+printf '#!/bin/sh\ncase " $* " in *"/words "*|*" -e "*) ;; *) exec "$REAL_GREP" "$@" ;; esac\nt="$(mktemp)"; cat > "$t"; n=$(wc -c < "$t")\nif [ "$n" -gt 500 ]; then rm "$t"; echo "grep: memory exhausted" >&2; exit 2; fi\n"$REAL_GREP" "$@" < "$t"; r=$?; rm "$t"; exit $r\n' > "$T/broken-grep/grep"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" != --batch ] || exit 1; done\nexec "$REAL_GIT" "$@"\n' > "$T/broken-files/git"
+printf '#!/bin/sh\ncase " $* " in *" log "*"--format=%%an"*) exit 1 ;; esac\nexec "$REAL_GIT" "$@"\n' > "$T/broken-messages/git"
+chmod +x "$T"/broken-*/*
+broken() { OUT="$(PATH="$T/$1:$PATH" bash "$CHECK" --require-list --commit HEAD 2>&1)"; CODE=$?; }
+large() { repo; list 'bluefalcon\n'; { echo bluefalcon; seq 1 400; } > a.txt; save add; }
+large; broken broken-grep; is "a grep that fails, over the files" 2 'search failed' 'nothing found'
+repo; list 'bluefalcon\n'; git commit -q --allow-empty -m "bluefalcon $(seq 1 400)"; broken broken-grep; is "a grep that fails, over the messages" 2 'search failed' 'nothing found'
+large; broken broken-files; is "files that can't be read at once" 2 "can't be read" 'nothing found'
+repo; list 'bluefalcon\n'; git commit -q --allow-empty -m "bluefalcon"; broken broken-messages; is "messages that can't be read" 2 "messages can't be read" 'nothing found'
 
 # ---- Where it looks ------------------------------------------------------------------------------------------
 repo; list 'bluefalcon\n'
@@ -185,15 +205,23 @@ rm "$T/repo/plans/never-publish.txt"; run --require-list --commit HEAD; is "with
 cd "$T" || exit 1; rm -rf "$T/tree"
 
 # ---- The pre-push hook ---------------------------------------------------------------------------------------
-HOOKS="$(dirname "$CHECK")/hooks"
-hooked() { # a fresh repository whose origin has main already, with the hook on
-    repo; list 'bluefalcon\n'; git push -q origin main; git config core.hooksPath "$HOOKS"
+SCRIPTS="$(dirname "$CHECK")"
+with_hook() { # the check, the hook and its installer committed in the repository
+    mkdir -p scripts/hooks; cp "$CHECK" scripts/; cp "$SCRIPTS/hooks/pre-push" "$SCRIPTS/hooks/install.sh" scripts/hooks/
+    save "the hook"
+}
+install_hook() { OUT="$(sh scripts/hooks/install.sh 2>&1)"; CODE=$?; }
+hooked() { # a fresh repository whose origin has main already, with the hook on; "old" is a branch from before it
+    repo; list 'bluefalcon\n'; git branch old; with_hook; git push -q origin main; install_hook
+    [ "$CODE" = 0 ] || no "the hook can't be installed"
 }
 push() { OUT="$(git push -q origin "$@" 2>&1)"; CODE=$?; }
 there() { git --git-dir="$T/origin.git" rev-parse -q --verify "$1" >/dev/null; }
 hooked; echo fine > f; save ok; push main; is "a clean push" 0
 hooked; echo bluefalcon > f; save bad; push main; is "a word in a file" 1 '"bluefalcon"'
 hooked; echo x > bluefalcon; save bad; push main; is "a word in a file name" 1 'names of the files'
+hooked; git tag -a inner -m "for bluefalcon"; git tag -a outer -m fine inner 2>/dev/null; git tag -d inner >/dev/null; push outer
+is "a tag on a tag" 1 'the tag refs/tags/outer'
 hooked; git commit -q --allow-empty -m "bluefalcon"; push main; is "a word in a message" 1 'message of commit'
 hooked; echo bluefalcon > f; save bad; git rm -q f; save gone; push main; is "a word in a commit in between" 1 'as in commit'
 hooked; git checkout -q -b one; git commit -q --allow-empty -m fine; git checkout -q -b two main; echo bluefalcon > f; save bad
@@ -208,6 +236,24 @@ hooked; rm plans/never-publish.txt; git commit -q --allow-empty -m x; push main;
 hooked; git worktree add -q ../tree -b wt; cd ../tree || exit 1; echo bluefalcon > f; save bad; push wt
 is "from a worktree, with the main checkout's list" 1 '"bluefalcon"'
 cd "$T" || exit 1; rm -rf "$T/tree"
+
+# ---- The file in .git/hooks ----------------------------------------------------------------------------------
+hooked; git worktree add -q ../tree old; git checkout -q -b older old; cd ../tree || exit 1
+[ ! -e "$T/repo/scripts/hooks/pre-push" ] || no "the main checkout still has the hook"
+echo fine > g; save ok; push old:refs/heads/x; is "the main checkout is on a branch without the hook" 1 'is not there'
+there refs/heads/x && no "pushed although the hook was missing"
+git -C "$T/repo" checkout -q main
+push old:refs/heads/x; is "a clean push from a worktree on an old branch" 0
+echo bluefalcon > f; save bad; push old:refs/heads/x; is "a bad one from there" 1 '"bluefalcon"'
+chmod -x "$T/repo/scripts/hooks/pre-push"; git reset -q --hard HEAD~1; echo h > h; save more; push old:refs/heads/x
+is "a hook that isn't executable stops the push" 1 'not executable'
+cd "$T/repo" || exit 1; install_hook; is "installing again sets the bits" 0 'was there already'
+[ -x scripts/hooks/pre-push ] || no "the hook is not executable"
+cd "$T" || exit 1; rm -rf "$T/tree"
+hooked; printf '#!/bin/sh\n' > .git/hooks/pre-push; install_hook; is "another hook is not overwritten" 1 'nothing was changed'
+[ "$(cat .git/hooks/pre-push)" = '#!/bin/sh' ] || no "the other hook was changed"
+hooked; git config core.hooksPath x; rm .git/hooks/pre-push; install_hook; is "with core.hooksPath set" 1 'core.hooksPath'
+[ ! -e .git/hooks/pre-push ] || no "written although git would not run it"
 
 # ---- The steps that publish (scripts/release-publish.sh), with a pretend crane ---------------------------------
 publishing() { # publishing <what to do between the check and the copy>

@@ -50,7 +50,8 @@ done
 TOP="$(git rev-parse --show-toplevel)" || bad "not in a git repository"
 # The list is looked for in the main checkout first, so that one list guards every worktree.
 PLANS_IN="$TOP"
-common="$(cd "$TOP" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" || bad "the repository's own folder wasn't found"
+common="$(git -C "$TOP" rev-parse --git-common-dir)" && [ -n "$common" ] && common="$(cd "$TOP" && cd "$common" && pwd -P)" \
+    || bad "the repository's own folder wasn't found"
 if [ "${common##*/}" = .git ] && { [ -e "${common%/.git}/$LIST_NAME" ] || [ ! -e "$TOP/$LIST_NAME" ]; }; then
     PLANS_IN="${common%/.git}"
 fi
@@ -60,7 +61,7 @@ trap 'rm -rf "$WORK"' EXIT
 : > "$WORK/rules"     # <word> TAB <harmless text, or empty>
 : > "$WORK/words"     # single words, found as they are
 : > "$WORK/phrases"   # <word> for entries with spaces, found however their words are joined
-: > "$WORK/pre"       # what a text has to hold at least, for either kind
+: > "$WORK/parts"     # per phrase, its parts: a text without all of them can't hold it
 : > "$WORK/hits"      # <number of the word> TAB <where> TAB <excerpt>
 
 # ---- The list ------------------------------------------------------------------------------------------------
@@ -83,6 +84,8 @@ rules_of() { # rules_of <name of the file>: prints <word> TAB <harmless text, or
     local file="$PLANS_IN/$1"
     [ -f "$file" ] && [ -r "$file" ] || bad "$file can't be read"
     [ "$(tr -d '\000' < "$file" | wc -c)" -eq "$(wc -c < "$file")" ] || bad "$file isn't plain text (UTF-16?)"
+    # (Saved as anything else, an accented word would silently never match.)
+    iconv -f UTF-8 -t UTF-8 < "$file" > /dev/null 2>&1 || bad "$file isn't valid UTF-8: save it as UTF-8"
     # (A lone CR ends a line too; a CR before LF then only leaves an empty line, so it is taken away first.)
     sed $'s/\r$//' "$file" | tr '\r' '\n' | tr 'A-Z' 'a-z' |
         ODD="$(odd_characters)" QUOTES="$QUOTES" awk -v min="$MIN" -v name="$1" '
@@ -130,14 +133,11 @@ if [ -e "$LIST" ]; then
     fi
     grep -v ' ' "$WORK/all" > "$WORK/words" || [ $? = 1 ] || bad "the list can't be sorted"
     grep ' ' "$WORK/all" > "$WORK/phrases" || [ $? = 1 ] || bad "the list can't be sorted"
-    # (Of a phrase, its longest part: it stands unbroken in every way the phrase may be written.)
-    { cat "$WORK/words"
-      awk '{ gsub(/%20/, " "); n = split($0, part, /[ _-]+/); best = ""; for (i = 1; i <= n; i++) if (length(part[i]) > length(best)) best = part[i]; print best }' "$WORK/phrases"
-    } > "$WORK/pre"
+    awk '{ gsub(/%20/, " "); gsub(/[_-]+/, " "); print }' "$WORK/phrases" > "$WORK/parts"
 fi
 
 HAVE_LIST=1
-if [ ! -s "$WORK/pre" ]; then
+if [ ! -s "$WORK/words" ] && [ ! -s "$WORK/phrases" ]; then
     HAVE_LIST=0
     if [ "$REQUIRE" = 1 ]; then
         printf 'never-publish: there is no %s with a word in it, so nothing was checked.\nPut your list there (a release alone may go on without one: --no-list).\n' "$LIST" >&2
@@ -155,12 +155,31 @@ fi
 # Programs and other files with odd bytes are cut into lines at those bytes; capitals don't count.
 plain() { tr '\000-\010\013\014\016-\037\177' '[\n*]' | tr 'A-Z' 'a-z'; }
 
-# Could what comes in hold a word? (The quick pass over much at once; yes is only "look closer".)
-may_hold() {
+# Could this text (already made plain) hold a word? 0: one of the words is in it, or every part of one of the
+# phrases (which stand unbroken however the phrase is written). 1: no. A search that can't be done stops everything.
+in_text() { # in_text <grep options...>
     local found=0
-    plain | grep -a -F -f "$WORK/pre" > /dev/null || found=$?
+    grep -a "$@" > /dev/null || found=$?
     [ "$found" -le 1 ] || bad "the search failed"
-    [ "$found" = 0 ]
+    return "$found"
+}
+could_hold() { # could_hold <plain file>
+    local parts part all
+    if [ -s "$WORK/words" ] && in_text -F -f "$WORK/words" < "$1"; then return 0; fi
+    while read -r -a parts <&3; do
+        all=1
+        for part in ${parts[@]+"${parts[@]}"}; do
+            if ! in_text -F -e "$part" < "$1"; then all=0; break; fi
+        done
+        [ "$all" = 0 ] || return 0
+    done 3< "$WORK/parts"
+    return 1
+}
+# The quick pass over much at once; yes is only "look closer". Not used behind a pipe, where a stop would end only a
+# part of it: what is to be searched is written to a file first, and whoever writes it is checked too.
+may_hold() { # may_hold <file>
+    plain < "$1" > "$WORK/quick" || bad "the search failed"
+    could_hold "$WORK/quick"
 }
 
 # (Shared by the two passes below: the rules, and whether the word at `p` lies wholly inside a harmless text of its.)
@@ -213,11 +232,8 @@ AWK_RULES='
 # look <where> [nolines]: searches what comes in for the words. (`nolines`: line numbers would mean nothing.)
 look() {
     local found=0
-    plain > "$WORK/text"
-    grep -a -F -f "$WORK/pre" < "$WORK/text" > /dev/null || found=$?
-    [ "$found" -le 1 ] || bad "the search failed at $1"
-    [ "$found" = 0 ] || return 0
-    found=0
+    plain > "$WORK/text" || bad "the search failed at $1"
+    could_hold "$WORK/text" || return 0
     : > "$WORK/lines"
     if [ -s "$WORK/words" ]; then grep -a -n -F -f "$WORK/words" < "$WORK/text" > "$WORK/lines" || found=$?; fi
     [ "$found" -le 1 ] || bad "the search failed at $1"
@@ -235,7 +251,8 @@ look() {
             line = $0
             sub(/^[ \t]*(\/\/[\/!]?|#+|>+|\*|;+)[ \t]+/, "", line)
             line = squeeze(line)
-            if (line == "") next
+            # (A blank line ends what belongs together.)
+            if (line == "") { carry = ""; next }
             now = carry == "" ? line : carry " " line
             for (w = 1; w <= n; w++) if (phrase[w] && (p = find(now, w, length(carry)))) report(now, p, w, NR)
             carry = length(now) > keep ? substr(now, length(now) - keep + 1) : now
@@ -254,24 +271,33 @@ export NBSP NARROW HYPHEN
 history() {
     local skip="$1"; shift
     git -C "$TOP" rev-list --objects "$@" > "$WORK/objects" || bad "the commits can't be listed"
-    git -C "$TOP" cat-file --batch-check='%(objecttype) %(objectname) %(rest)' < <(awk '{ print }' "$WORK/objects") > "$WORK/typed" \
+    git -C "$TOP" cat-file --batch-check='%(objecttype) %(objectname) %(rest)' < "$WORK/objects" > "$WORK/typed" \
         || bad "the commits' files can't be listed"
     awk 'FILENAME == ARGV[1] { done_[$1] = 1; next } $1 == "blob" && !($2 in done_)' "$skip" "$WORK/typed" > "$WORK/blobs"
     # The names, also of a file renamed without a change. (-c: of a merge, what differs from every parent.)
     git -C "$TOP" -c log.showroot=true -c core.quotepath=false log --format= --name-only -z --no-renames --ignore-submodules=none -c "$@" \
         | tr '\0' '\n' | sort -u > "$WORK/names" || bad "the commits' file names can't be listed"
     look "the names of the files in the commits" nolines < "$WORK/names"
-    if [ -s "$WORK/blobs" ] && awk '{ print $2 }' "$WORK/blobs" | git -C "$TOP" cat-file --batch | may_hold; then
-        local type id path commit
+    local type id path commit before
+    awk '{ print $2 }' "$WORK/blobs" > "$WORK/wanted" || bad "the commits' files can't be listed"
+    git -C "$TOP" cat-file --batch < "$WORK/wanted" > "$WORK/bulk" || bad "the commits' files can't be read"
+    if may_hold "$WORK/bulk"; then
         while read -r type id path; do
             git -C "$TOP" cat-file blob "$id" > "$WORK/blob" || bad "$path can't be read"
-            may_hold < "$WORK/blob" || continue
+            may_hold "$WORK/blob" || continue
+            before="$(wc -l < "$WORK/hits")"
+            look "$path (as in commit @$id)" < "$WORK/blob"
+            # The commit is looked up only when something was found: the lookup is slow.
+            [ "$(wc -l < "$WORK/hits")" -gt "$before" ] || continue
             commit="$(git -C "$TOP" log --format=%h -m --find-object="$id" "$@" | tail -1)" || commit=""
-            look "$path (as in commit ${commit:-unknown})" < "$WORK/blob"
+            ID="@$id" COMMIT_OF="${commit:-unknown}" awk '{ at = index($0, ENVIRON["ID"]); if (at) $0 = substr($0, 1, at - 1) ENVIRON["COMMIT_OF"] substr($0, at + length(ENVIRON["ID"])); print }' \
+                "$WORK/hits" > "$WORK/hits.new" && mv "$WORK/hits.new" "$WORK/hits" || bad "the search failed at $path"
         done < "$WORK/blobs"
     fi
     git -C "$TOP" rev-list "$@" > "$WORK/commits" || bad "the commits can't be listed"
-    if git -C "$TOP" log --no-show-signature --encoding=UTF-8 --format='%an <%ae>%n%cn <%ce>%n%B' "$@" | may_hold; then
+    git -C "$TOP" log --no-show-signature --encoding=UTF-8 --format='%an <%ae>%n%cn <%ce>%n%B' "$@" > "$WORK/bulk" \
+        || bad "the commit messages can't be read"
+    if may_hold "$WORK/bulk"; then
         local c
         while read -r c; do
             git -C "$TOP" log -1 --no-show-signature --encoding=UTF-8 --format='%an <%ae>%n%cn <%ce>%n%B' "$c" > "$WORK/message" \
@@ -292,7 +318,9 @@ if [ -n "$REV" ] && [ "$HAVE_LIST" = 1 ]; then
         printf '%s %s\n' "${meta##* }" "$path" >> "$WORK/ids"
     done < "$WORK/tree"
     look "the names of the tracked files" < "$WORK/tracked"
-    if cut -d' ' -f1 "$WORK/ids" | git -C "$TOP" cat-file --batch | may_hold; then
+    cut -d' ' -f1 "$WORK/ids" > "$WORK/wanted" || bad "the files of $REV can't be listed"
+    git -C "$TOP" cat-file --batch < "$WORK/wanted" > "$WORK/bulk" || bad "the files of $REV can't be read"
+    if may_hold "$WORK/bulk"; then
         while read -r id path; do
             git -C "$TOP" cat-file blob "$id" > "$WORK/blob" || bad "$path can't be read from $REV"
             look "$path" < "$WORK/blob"
@@ -301,7 +329,11 @@ if [ -n "$REV" ] && [ "$HAVE_LIST" = 1 ]; then
 
     # Released means: a v tag that origin has (not one only here) and that this commit comes after. The release's
     # own tag doesn't count. When origin can't be asked, nothing counts as released: every commit is searched.
-    own="v$(git -C "$TOP" show "$COMMIT:Cargo.toml" 2>/dev/null | sed -n 's/^version = "\(.*\)"/\1/p' | head -1 || true)"
+    own=v
+    if git -C "$TOP" cat-file -e "$COMMIT:Cargo.toml" 2>/dev/null; then
+        git -C "$TOP" show "$COMMIT:Cargo.toml" > "$WORK/cargo" || bad "Cargo.toml can't be read from $REV"
+        own="v$(awk '/^version = "/ { split($0, part, "\""); print part[2]; exit }' "$WORK/cargo")" || bad "Cargo.toml can't be read"
+    fi
     released=()
     if git -C "$TOP" ls-remote --tags origin 'v*' > "$WORK/remote-tags" 2>/dev/null; then
         # (An annotated tag is listed twice; the line ending in ^{} names the commit.)
@@ -324,11 +356,16 @@ if [ -n "$PUSH" ] && [ "$HAVE_LIST" = 1 ]; then
         [ -n "${remote_id:-}" ] || bad "the push wasn't understood"
         case "$local_id" in *[!0]*) ;; *) continue ;; esac   # a deletion publishes nothing
         printf '%s\n' "$remote_ref" | look "the name of the branch or tag $remote_ref" nolines
-        # A tag carries a message and a name of its own.
-        if [ "$(git -C "$TOP" cat-file -t "$local_id")" = tag ]; then
-            git -C "$TOP" cat-file tag "$local_id" > "$WORK/blob" || bad "the tag $local_ref can't be read"
+        # A tag carries a message and a name of its own, and may be a tag on a tag.
+        object="$local_id"
+        while :; do
+            kind="$(git -C "$TOP" cat-file -t "$object")" || bad "$local_ref can't be read"
+            [ "$kind" = tag ] || break
+            git -C "$TOP" cat-file tag "$object" > "$WORK/blob" || bad "the tag $local_ref can't be read"
             look "the tag $local_ref (tagger, message)" < "$WORK/blob"
-        fi
+            object="$(awk '$1 == "object" { print $2; exit }' "$WORK/blob")"
+            [ -n "$object" ] || bad "the tag $local_ref can't be read"
+        done
         c="$(git -C "$TOP" rev-parse --verify -q "$local_id^{commit}")" || bad "$local_ref doesn't name a commit: it can't be checked"
         new+=("$c")
         case "$remote_id" in *[!0]*)
@@ -342,8 +379,8 @@ if [ -n "$PUSH" ] && [ "$HAVE_LIST" = 1 ]; then
 fi
 
 if [ "$WORKING" = 1 ] && [ "$HAVE_LIST" = 1 ]; then
-    { git -C "$TOP" diff -z --name-only --diff-filter=d HEAD; git -C "$TOP" ls-files -z -o --exclude-standard; } \
-        > "$WORK/changed" || bad "the changed files can't be listed"
+    git -C "$TOP" diff -z --name-only --diff-filter=d HEAD > "$WORK/changed" || bad "the changed files can't be listed"
+    git -C "$TOP" ls-files -z -o --exclude-standard >> "$WORK/changed" || bad "the new files can't be listed"
     while IFS= read -r -d '' path; do
         printf '%s\n' "$path" | look "the name of a changed file: $path" nolines
         if [ -f "$TOP/$path" ]; then look "$path (not committed)" < "$TOP/$path"; fi

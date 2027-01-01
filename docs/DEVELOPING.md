@@ -199,9 +199,10 @@ heron => sheronda
 - A word is found anywhere, also inside a longer word. Capitals don't count (for the letters A to Z only: write an
   accented word once for each way it may appear). There are no patterns.
 - A phrase (a line with spaces) is also found across a line end (also between commented or quoted lines), with
-  several spaces, a hard space, `-`, `_` or `%20` between its words. It is not found when the words are written
+  several spaces, a hard space, `-`, `_` or `%20` between its words (not across a blank line). It is not found when the words are written
   together (`greenotter`) or joined by something else (`.`, `+`, `/`): list those too, or list the telling word alone.
 - Spaces at the ends are dropped; Windows line ends and a byte order mark are fine. The file is UTF-8.
+- Refused too: a file that isn't valid UTF-8 (saved as Latin-1, say).
 - Refused, because the line would silently never match: a tab or other control character, and characters that can't
   be seen or only look like a space (hard space, zero-width space, soft hyphen and the like).
 - Warned about, by line number: quotes around a word, words separated by commas, a note at the end, a list mark.
@@ -236,18 +237,34 @@ A build also stops when a program or the build record holds a path of your home 
 The repository is public, and the release needs `main` to be pushed already: for files and messages the release
 check comes too late. `scripts/hooks/pre-push` runs the check on exactly what a push would make public (the new
 commits, the names of branches and tags, tag messages), for any branch, and stops the push on a hit or when there
-is no list. Switch it on once, in the main checkout; the setting is shared with its worktrees:
+is no list. Switch it on once, after the main checkout holds this script and its `plans/` holds the list:
 
 ```sh
-git config core.hooksPath "$(pwd)/scripts/hooks"   # an absolute path: see below
+sh scripts/hooks/install.sh
 ```
 
-- Use the absolute path. With a relative one, a worktree whose branch lacks `scripts/hooks` runs no hook at all,
-  without a word. Even so, the hook is gone while the main checkout is on a branch from before it was added.
-- It replaces the hooks in `.git/hooks`.
-- `git push --no-verify` goes around it. Pushes made elsewhere (GitHub's web pages, another computer without the
-  hook) aren't checked.
-- What is "new" is judged from the remote's branches as last fetched.
+It writes `.git/hooks/pre-push`, which all worktrees share and no branch can take away:
+
+```sh
+#!/bin/sh
+h='<main checkout>/scripts/hooks/pre-push'
+[ -f "$h" ] && [ -x "$h" ] || { echo "never-publish: $h is not there or not executable; nothing pushed" >&2; exit 1; }
+exec "$h" "$@"
+```
+
+So while the main checkout is on a branch without the hook, or the hook lost its executable bit, every push stops.
+The install script doesn't overwrite another hook, and refuses when `core.hooksPath` is set. Don't set that to
+`scripts/hooks` instead: git runs nothing, without a word, when the folder isn't in the checkout.
+
+**The hook does not cover:**
+
+- titles and texts of pull requests and issues, and edits or merges made on GitHub;
+- pushes from other computers or other clones that haven't run the install script;
+- `git push --no-verify`, or a tool that sets `core.hooksPath` itself (as `core.hooksPath=/dev/null`). Never do
+  either to get a push through.
+
+What is "new" is judged from the remote's branches as last fetched: after changing the address of `origin`, run
+`git fetch --prune` before pushing.
 
 To run the check alone, or its tests:
 

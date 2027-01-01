@@ -15,7 +15,7 @@ digests() { tr -d ' \n' | grep -o '"digest":"sha256:[0-9a-f]*"' | cut -d'"' -f4;
 
 # What goes out with an image beside its files: its manifests, settings and labels, and the build record.
 take_record() { # take_record <name@digest> <folder>
-    local name="${1%@*}" child blob n=0
+    local name="${1%@*}" child blob blobs n=0
     mkdir -p "$2"
     crane manifest "$1" > "$2/image-index.json" || return 1
     for child in $(digests < "$2/image-index.json"); do
@@ -23,7 +23,9 @@ take_record() { # take_record <name@digest> <folder>
         crane manifest "$name@$child" > "$2/manifest-$n.json" || return 1
         if grep -q 'in-toto' "$2/manifest-$n.json"; then
             # (Its settings and layers only: it also names the image it is about, which is no blob.)
-            for blob in $(tr -d ' \n' < "$2/manifest-$n.json" | grep -o -e '"config":{[^}]*}' -e '"layers":\[[^]]*\]' | digests); do
+            blobs="$(tr -d ' \n' < "$2/manifest-$n.json" | grep -o -e '"config":{[^}]*}' -e '"layers":\[[^]]*\]' | digests)" || return 1
+            [ -n "$blobs" ] || return 1
+            for blob in $blobs; do
                 crane blob "$name@$blob" > "$2/build-record-$n-${blob#sha256:}.json" || return 1
             done
         else
@@ -37,11 +39,12 @@ take_record() { # take_record <name@digest> <folder>
 
 # The same out of an image's archive on this computer (an OCI layout): every small blob that is JSON.
 take_record_of_archive() { # take_record_of_archive <archive> <folder>
-    local layout="$2.layout" f
+    local layout="$2.layout" f first
     rm -rf "$layout" "$2"; mkdir -p "$layout" "$2"
     env -u TAR_OPTIONS tar -x -f "$1" -C "$layout" || return 1
     for f in "$layout"/blobs/sha256/*; do
-        if [ "$(head -c 1 "$f")" = "{" ]; then cp "$f" "$2/${f##*/}.json" || return 1; fi
+        first="$(head -c 1 "$f" | tr -d '\000')" || return 1
+        if [ "$first" = "{" ]; then cp "$f" "$2/${f##*/}.json" || return 1; fi
     done
     rm -rf "$layout"
 }
