@@ -204,7 +204,8 @@ pub fn lost_a_picture(kept: &Path) -> bool {
 
 /// `xml` (flat OpenDocument) holds a picture LibreOffice couldn't read, which it leaves out when it reads the
 /// file again: a `draw:image` with content and no `draw:mime-type`, with no PNG of it beside it. (Its own
-/// drawing of a table, a "VCLMTF" file, has no type either and is made again.)
+/// drawing of a table, a "VCLMTF" file, has no type either and is made again. So is the one it writes after a
+/// chart or an embedded object: the object itself is in the copy.)
 fn holds_an_unread_picture(xml: &[u8]) -> bool {
     fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
         hay.windows(needle.len()).position(|w| w == needle)
@@ -213,7 +214,9 @@ fn holds_an_unread_picture(xml: &[u8]) -> bool {
     // (Images that follow each other are one picture in several forms.)
     let (mut unread, mut png) = (false, false);
     while let Some(at) = find(rest, b"<draw:image") {
-        if !rest[..at].iter().all(u8::is_ascii_whitespace) {
+        let before = rest[..at].trim_ascii_end();
+        let stands_for_an_object = before.ends_with(b"</draw:object>") || before.ends_with(b"</draw:object-ole>");
+        if !before.is_empty() {
             if unread && !png {
                 return true;
             }
@@ -224,7 +227,7 @@ fn holds_an_unread_picture(xml: &[u8]) -> bool {
         let head = &tag[..open];
         let end = if head.ends_with(b"/") { open + 1 } else { find(tag, b"</draw:image>").map_or(tag.len(), |e| e + b"</draw:image>".len()) };
         png |= find(head, b"image/png").is_some();
-        if find(head, b"draw:mime-type").is_none() {
+        if !stands_for_an_object && find(head, b"draw:mime-type").is_none() {
             let body = &tag[open..end];
             let data = find(body, b"<office:binary-data>").map(|d| body[d + b"<office:binary-data>".len()..].trim_ascii_start());
             unread |= data.is_some_and(|d| !d.starts_with(b"VkNMTVRG"));
@@ -434,6 +437,13 @@ mod tests {
         assert!(!lost(frame(&[image(" draw:mime-type=\"image/x-wmf\"", "183GmgAA")])));
         assert!(!lost(frame(&[image("", "VkNMTVRGAQAx")])));
         assert!(!lost("<draw:frame><draw:image xlink:href=\"x\"/></draw:frame>".to_string()));
+        // The stand-in after a chart and after an embedded sheet; a lost picture in another frame still counts.
+        for object in ["<draw:object>\n <office:document/>\n </draw:object>", "<draw:object-ole>\n <office:binary-data>0M8R</office:binary-data>\n </draw:object-ole>"] {
+            let embedded = frame(&[object.to_string(), image("", "AQAAAGwA")]);
+            assert!(!lost(embedded.clone()));
+            assert!(lost([embedded.clone(), frame(&[image("", "M6oAAA")])].concat()));
+            assert!(lost([frame(&[image("", "M6oAAA")]), embedded].concat()));
+        }
     }
 
     #[test]
