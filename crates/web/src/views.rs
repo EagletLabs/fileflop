@@ -39,7 +39,7 @@ fn scrolling_menu(ui: &mut Ui, pal: Pal, id: &str, width: f32, rows: impl FnOnce
     }
     let mut area = ScrollArea::vertical().id_salt(id).max_height(room);
     // A menu that has just opened starts at its top: one not drawn in the pass before this one.
-    let (now, seen) = (ui.ctx().cumulative_pass_nr(), ui.id().with((id, "drawn")));
+    let (now, seen) = (ui.ctx().cumulative_pass_nr(), ui.scope_id().with((id, "drawn")));
     if ui.data_mut(|d| d.get_temp::<u64>(seen)).is_none_or(|last| last + 1 < now) {
         area = area.vertical_scroll_offset(0.0);
     }
