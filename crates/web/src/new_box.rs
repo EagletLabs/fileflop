@@ -6,7 +6,6 @@ use crate::icons::{self, Icon};
 use crate::lang::{look, t, tl};
 use crate::model::{self, Kind};
 use crate::theme::{self, display, font, Pal};
-use crate::views::SIDE_WIDTH;
 use crate::widgets::*;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui};
 
@@ -37,6 +36,8 @@ const TILES: [NewKind; 6] = [DOCUMENT, SPREADSHEET, PRESENTATION, PDF, TEXT, DRA
 const ROWS: [NewKind; 7] = [TEXT, MARKDOWN, DOCUMENT, SPREADSHEET, PRESENTATION, PDF, DRAWING];
 
 const TILE_HEIGHT: f32 = 56.0;
+/// The width of its popups.
+const MENU_WIDTH: f32 = 214.0;
 
 impl NewKind {
     /// What the name box starts with.
@@ -88,7 +89,11 @@ impl FileflopApp {
         let pal = self.pal;
         let (writable, may) = (self.writable(), self.may());
         let add = writable && may.upload;
-        let width = if in_menu { SIDE_WIDTH - 36.0 } else { ui.available_width() };
+        // (A popup is as wide as it is told to be: without this its rows stretch it.)
+        if in_menu {
+            ui.set_width(MENU_WIDTH);
+        }
+        let width = if in_menu { MENU_WIDTH } else { ui.available_width() };
         let mut focused = false;
         egui::Frame::new()
             .fill(if in_menu { Color32::TRANSPARENT } else { pal.raised })
@@ -110,7 +115,10 @@ impl FileflopApp {
                         } else if !in_menu {
                             if may.upload || may.pad {
                                 let more = small_button(ui, Icon::More, t("More"), &pal, &mut focused);
-                                egui::Popup::menu(&more).show(|ui| self.new_more(ui));
+                                egui::Popup::menu(&more).show(|ui| {
+                                    ui.set_width(MENU_WIDTH);
+                                    self.new_more(ui);
+                                });
                             }
                             if add {
                                 if small_button(ui, Icon::Upload, t("Add files…"), &pal, &mut focused).clicked() {
