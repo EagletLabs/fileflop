@@ -53,6 +53,12 @@
     "fr": "Les fichiers {kinds} sont affichés en entier, sous forme de PDF créé par LibreOffice.",
     "es": "Los archivos {kinds} se muestran completos, como un PDF que LibreOffice crea a partir de ellos."
   },
+  "Without LibreOffice, saving a {kinds} file writes a .deckcraft beside it, not a .pptx.": {
+    "nl": "Zonder LibreOffice schrijft het opslaan van een {kinds}-bestand een .deckcraft ernaast, geen .pptx.",
+    "de": "Ohne LibreOffice entsteht beim Speichern einer {kinds}-Datei eine .deckcraft daneben, keine .pptx.",
+    "fr": "Sans LibreOffice, l'enregistrement d'un fichier {kinds} crée un .deckcraft à côté, pas un .pptx.",
+    "es": "Sin LibreOffice, al guardar un archivo {kinds} se crea un .deckcraft junto a él, no un .pptx."
+  },
   "{kinds} files only show a picture of their first page when one can be made, and can be downloaded.": {
     "nl": "{kinds}-bestanden tonen alleen een afbeelding van hun eerste pagina als die gemaakt kan worden, en kunnen gedownload worden.",
     "de": "{kinds}-Dateien zeigen nur ein Bild ihrer ersten Seite, wenn eines erstellt werden kann, und lassen sich herunterladen.",

@@ -658,6 +658,8 @@ struct EditInfo {
     made: bool,
     /// A line to show once the file is open (what isn't kept), or empty.
     note: String,
+    /// The line to show when the copy can't be made and the editor is handed the file as it is instead.
+    as_is_note: String,
 }
 
 /// `GET /api/edit?root=&path=`: which editor opens this file, and what may be done with it.
@@ -709,6 +711,7 @@ pub fn info(req: Request, app: &App, user: &User) {
             handed,
             made,
             note,
+            as_is_note: if made && is_remade(&fileflop_shared::endings::of(&model::shown_name(&real))) { AS_IS_NOTE.into() } else { String::new() },
         })
     })();
     match r {
@@ -734,17 +737,33 @@ pub fn made(req: Request, app: &App, user: &User) {
         if !is_made(&name, soffice.is_some()) || !real.is_file() || for_name(&name, soffice.is_some()).is_none() {
             return Err(problem(400, "This file is opened in its editor as it is."));
         }
-        Ok(crate::converted::ask(&real, To::Pptx, soffice.as_deref(), crate::converted::ASK_WAIT))
+        let remade = is_remade(&fileflop_shared::endings::of(&name));
+        Ok((crate::converted::ask(&real, To::Pptx, soffice.as_deref(), crate::converted::ASK_WAIT), remade, real))
     })();
     match r {
-        Ok(State::Ready(kept)) => match crate::sealed::own_open(&kept) {
+        Ok((State::Ready(kept), ..)) => match crate::sealed::own_open(&kept) {
             Ok((f, len)) => crate::parts::send(req, f, len, None, vec![header("Content-Type", "application/octet-stream"), header("Cache-Control", "private, no-cache")]),
             Err(_) => http::respond(req, problem(422, "The copy made for the editor can't be read. Download the original instead.")),
         },
-        Ok(State::Making) => http::respond(req, problem(503, "The copy for the editor is being made. Try again in a moment.").with_header(header("Retry-After", "2"))),
-        Ok(State::Failed(why)) => http::respond(req, problem(422, crate::converted::why_text(why))),
+        Ok((State::Making, ..)) => http::respond(req, problem(503, "The copy for the editor is being made. Try again in a moment.").with_header(header("Retry-After", "2"))),
+        Ok((State::Failed(why), remade, real)) => {
+            use crate::converted::OldSlides;
+            let answer = match remade.then(|| crate::converted::old_slides(&real)) {
+                Some(OldSlides::Locked) => problem(422, "This file is protected with a password, so it can't be opened here. Download it to open it."),
+                // (DeckCraft reads it itself: the page hands it over as it is.)
+                Some(OldSlides::Readable) => problem(422, crate::converted::why_text(why)).with_header(header("X-Fileflop-As-Is", "1")),
+                _ => problem(422, crate::converted::why_text(why)),
+            };
+            http::respond(req, answer)
+        }
         Err(a) => http::respond(req, a),
     }
+}
+
+const AS_IS_NOTE: &str = "This is an old PowerPoint file, and no .pptx copy of it could be made. Saving writes a .deckcraft beside it; the original stays as it is.";
+
+fn is_remade(ending: &fileflop_shared::endings::Ending) -> bool {
+    matches!(ending.handed, fileflop_shared::endings::Handed::Remade(_))
 }
 
 /// The editor is handed a copy LibreOffice makes of this file.

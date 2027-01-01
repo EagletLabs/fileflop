@@ -192,7 +192,8 @@ FILEFLOP_EMBEDDINGS_TEXT_PREFIX=passage:
 is there) and PdfCraft 0.23.2 (`.pdf`). DeckCraft is handed a `.pptm` as a `.pptx` (its macros don't run and aren't kept)
 and an `.odp`, `.ppt`, `.pot` or `.pps` as a `.pptx` that LibreOffice makes first;
 what it saves is a `.pptx` beside the file, which stays as it was. (Without LibreOffice `.odp` isn't edited, and an old `.ppt`,
-`.pot` or `.pps` opens as it is and is saved as a `.deckcraft` beside it.) Apple's `.pages`, `.numbers` and `.key` aren't edited: looked at, they show the picture of their first page and
+`.pot` or `.pps` opens as it is and is saved as a `.deckcraft` beside it. The same happens when LibreOffice can't
+make the copy of a file DeckCraft reads itself; one with a password isn't opened, and the page says so.) Apple's `.pages`, `.numbers` and `.key` aren't edited: looked at, they show the picture of their first page and
 "Open all pages", a PDF that LibreOffice makes of the whole file (made once, kept in Fileflop's own cache, at most two
 at a time, for files up to 200 MB; without LibreOffice only the picture). An old `.doc`, `.xls` or `.ppt` saved
 from an editor as the newer kind is kept as a `.docx`, `.xlsx` or `.pptx` beside it, and the old file stays as it was. Each as its own release publishes it and under its own licences (MIT or Apache 2.0, with the notices of

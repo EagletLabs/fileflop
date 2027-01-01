@@ -32,6 +32,8 @@
   let lastState = '';
   /** The file, being read while the editor starts (null: not, or used). */
   let ahead = null;
+  // No copy could be made: the editor is handed the file as it is.
+  let asIs = false;
 
   // ───────── showing ─────────
 
@@ -109,7 +111,8 @@
         ? 'You can look here, but not change this file. Saving keeps a copy in ' + info.copies + '.'
         : 'You can look at this file, but changes can\'t be saved. ' + info.why);
     }
-    if (info.note && current && current.handed) lines.push(info.note);
+    // (That a copy was made is only said once there is one.)
+    if (info.note && current && (opened || !info.made)) lines.push(info.note);
     $('note').textContent = lines.join(' ');
     $('note').hidden = !lines.length;
   }
@@ -255,8 +258,28 @@
         await new Promise((go) => setTimeout(go, 2000));
         continue;
       }
-      if (!r.ok) throw new Error(await problemText(r));
+      if (!r.ok) {
+        const e = new Error(await problemText(r));
+        e.asIs = made && !!r.headers.get('X-Fileflop-As-Is');
+        throw e;
+      }
       return r.arrayBuffer();
+    }
+  }
+
+  /** As `getBytes`; when no copy can be made and the editor reads the file itself, the file as it is. It stays
+   *  that way for this page: the editor saves by what it was first handed. */
+  async function getFile(made) {
+    if (asIs) return getBytes(false);
+    try {
+      return await getBytes(made);
+    } catch (e) {
+      if (!e.asIs) throw e;
+      asIs = true;
+      delete current.handed;
+      info.made = false;
+      info.note = info.as_is_note;
+      return getBytes(false);
     }
   }
 
@@ -300,7 +323,7 @@
   /** The file as it is now: its stamp, asked first (a change meanwhile makes the later save ask), and its bytes. */
   async function readFile() {
     const now = await getInfo(current.root, current.path);
-    return { stamp: now.stamp, bytes: await getBytes(now.made) };
+    return { stamp: now.stamp, bytes: await getFile(now.made) };
   }
 
   async function sendFile() {
@@ -314,6 +337,7 @@
       toEditor({ type: info.prefix + ':open', name: current.handed || current.name, bytes }, [bytes]);
       opened = true;
       $('loading').hidden = true;
+      showNote();
       setState();
     } catch (e) {
       message('The file couldn\'t be read', e.message, [linkButton('Back to Fileflop', '/', true)]);
@@ -540,7 +564,7 @@
     const asked = { host: 'parent', author: info.author, embedded: '1' };
     if (viewing) asked.mode = 'view';
     f.src = '/editors/' + encodeURIComponent(info.editor) + '/?' + new URLSearchParams(asked);
-    ahead = getBytes(info.made).then((bytes) => ({ stamp: info.stamp, bytes }), () => null);
+    ahead = getFile(info.made).then((bytes) => ({ stamp: info.stamp, bytes }), () => null);
     // (An editor not in the browser's cache yet is up to 25 MB: on a slow line that takes minutes.)
     slowTimer = setTimeout(() => {
       $('loading-text').textContent = 'Downloading ' + info.editor_name + '. Only the first time takes this long';

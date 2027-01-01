@@ -52,6 +52,33 @@ fn find(names: &[&str], extra_dirs: &[&str]) -> Option<PathBuf> {
     None
 }
 
+/// LibreOffice's argument for a profile of its own in `dir`. It is an address, so the path is percent-encoded:
+/// LibreOffice crashes on a raw space.
+pub(crate) fn profile_arg(dir: &Path) -> String {
+    let path = dir.join("profile").to_string_lossy().replace('\\', "/");
+    let mut address = String::from("-env:UserInstallation=file://");
+    if !path.starts_with('/') {
+        address.push('/');
+    }
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            address.push(b as char);
+        } else {
+            address.push_str(&format!("%{b:02X}"));
+        }
+    }
+    address
+}
+
+#[cfg(test)]
+mod profile_tests {
+    #[test]
+    fn a_temp_folder_with_a_space_is_written_as_an_address() {
+        let arg = super::profile_arg(std::path::Path::new("/tmp/my tmp/50%#é"));
+        assert_eq!(arg, "-env:UserInstallation=file:///tmp/my%20tmp/50%25%23%C3%A9/profile");
+    }
+}
+
 impl Helpers {
     pub fn detect() -> Helpers {
         Helpers {

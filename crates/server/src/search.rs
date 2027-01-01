@@ -1148,7 +1148,7 @@ fn old_office_text(path: &Path, h: &Helpers) -> Result<Option<String>, How> {
     };
     let dir = thumbs::scratch_dir();
     // A profile of its own, so it never waits for a LibreOffice drawing a thumbnail at the same time.
-    let profile = format!("-env:UserInstallation=file://{}", dir.join("profile").display());
+    let profile = crate::thumbs::profile_arg(&dir);
     let ran = thumbs::run_within(std::process::Command::new(soffice).arg(profile).args(["--headless", "--norestore", "--convert-to", to, "--outdir"]).arg(&dir).arg(path), HELPER_TIME);
     let made = std::fs::read_dir(&dir).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().map(|e| e == to).unwrap_or(false)));
     let text = made.and_then(|p| zipped_text(&p));

@@ -131,7 +131,7 @@ fn stand_in(bin: &Path, asked: &Path) {
     std::fs::create_dir_all(bin).unwrap();
     let script = bin.join("soffice");
     let body = format!(
-        "#!/bin/sh\necho \"$@\" >> \"{}\"\nto=\"\"; out=\"\"; last=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --convert-to) to=\"$2\"; shift ;;\n    --outdir) out=\"$2\"; shift ;;\n    *) last=\"$1\" ;;\n  esac\n  shift\ndone\nname=$(basename \"$last\")\nprintf 'MADE:' > \"$out/${{name%.*}}.$to\"\ncat \"$last\" >> \"$out/${{name%.*}}.$to\"\n",
+        "#!/bin/sh\necho \"$@\" >> \"{}\"\nto=\"\"; out=\"\"; last=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --convert-to) to=\"$2\"; shift ;;\n    --outdir) out=\"$2\"; shift ;;\n    *) last=\"$1\" ;;\n  esac\n  shift\ndone\ngrep -q UNREADABLE \"$last\" && exit 1\nname=$(basename \"$last\")\nprintf 'MADE:' > \"$out/${{name%.*}}.$to\"\ncat \"$last\" >> \"$out/${{name%.*}}.$to\"\n",
         asked.display()
     );
     std::fs::write(&script, body).unwrap();
@@ -272,7 +272,40 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        assert_eq!((got.0, got.1.as_slice()), (200, b"MADE:PPT".as_slice()), "{ext}");
+        assert_eq!((got.0, got.1.as_slice()), (200, b"MADE:MADE:PPT".as_slice()), "{ext}");
+    }
+
+    assert!(std::fs::read_to_string(&asked).unwrap().contains("--convert-to fodp"), "in two steps");
+    // When no copy can be made: a file DeckCraft reads itself may be handed over as it is, and one with a
+    // password says so.
+    let record = |token: [u8; 4]| {
+        // (A compound file's header, its tables in sector 0, then the record.)
+        let mut bytes = vec![0xFFu8; 512];
+        bytes[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        bytes[30..32].copy_from_slice(&[9, 0]);
+        bytes[48..52].copy_from_slice(&[0; 4]);
+        bytes[76..80].copy_from_slice(&[0; 4]);
+        bytes.resize(1024, 0);
+        [&bytes[..], &[0, 0, 0xF6, 0x0F, 30, 0, 0, 0, 0x14, 0, 0, 0], &token, b"UNREADABLE"].concat()
+    };
+    for (name, body, as_is, words) in [
+        ("New97.ppt", record([0x5F, 0xC0, 0x91, 0xE3]), true, "couldn't read"),
+        ("Locked.ppt", record([0xDF, 0xC4, 0xD1, 0xF3]), false, "password"),
+        ("Damaged.ppt", b"UNREADABLE".to_vec(), false, "couldn't read"),
+    ] {
+        up(&riley, &home, name, &body);
+        let route = format!("/api/edit/made?root={home}&path=/{name}");
+        let mut got = s.ask("GET", &route, &hr, b"");
+        for _ in 0..100 {
+            if got.0 != 503 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            got = s.ask("GET", &route, &hr, b"");
+        }
+        let said = String::from_utf8_lossy(&got.2).to_string();
+        assert!(got.0 == 422 && said.contains(words), "{name}: {} {said}", got.0);
+        assert_eq!(got.1.to_ascii_lowercase().contains("x-fileflop-as-is: 1"), as_is, "{name}: {}", got.1);
     }
 
     // LibreOffice switched off by the admin: not made, and said so; DeckCraft no longer takes .odp.
