@@ -2026,6 +2026,8 @@ mod tests {
         let mut b = batch(&[1, 2, 3]);
         b.states = vec![State::Failed("No room.".into()); 3];
         let mut high = 0.0;
+        // (Where each name is drawn.)
+        let mut names = Vec::new();
         for _ in 0..3 {
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 let top = ui.cursor().top();
@@ -2033,9 +2035,11 @@ mod tests {
                 high = ui.min_rect().bottom() - top;
             });
             out.textures_delta.clear();
+            names = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text().ends_with(".bin") => Some(t.pos.y), _ => None }).collect();
         }
         // (The buttons of the rows once pulled each next row up over the one before it.)
         assert!(high >= 3.0 * ROW, "{high}");
+        assert!(names.len() == 3 && names.windows(2).all(|w| w[1] - w[0] >= ROW), "{names:?}");
     }
 
     #[test]
