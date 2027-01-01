@@ -1174,7 +1174,12 @@ pub(crate) fn do_op(app: &App, user: &User, body: OpRequest, follow: &mut crate:
                 return Err(bad(format!("\"{name}\" already exists here.")));
             }
             // (A drawing or an office file starts as one, so it opens elsewhere too.)
-            let path = sealed::write(&path, &crate::blank::content(&name)).map_err(bad)?;
+            // (Not empty any more, so it must fit and is counted, as a pad saved as a file is.)
+            let content = crate::blank::content(&name);
+            let size = content.len() as u64;
+            fits(app, &p, size)?;
+            let path = sealed::write(&path, &content).map_err(bad)?;
+            crate::room::came_in(&p.base, size);
             crate::authors::made(&p.base, user, &path);
             select.push(p.virt(&path));
             String::new()
