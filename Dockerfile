@@ -120,6 +120,8 @@ LABEL org.opencontainers.image.title="Fileflop" \
 #    `apt-get install` in an image built on this one works as before. To have OpenGL there:
 #    rm /etc/dpkg/dpkg.cfg.d/fileflop-no-opengl && apt-get update && apt-get install -y --reinstall \
 #      libllvm19 libz3-4 mesa-libgallium libglx-mesa0 libgl1-mesa-dri libgbm1
+#    Remove that file before installing any graphics or video driver, too: `dri/*` and `gbm/*` also keep out other
+#    packages' drivers (mesa-va-drivers installs without an error, and none of its drivers arrive).
 COPY --from=packages /packages.list /usr/share/doc/fileflop/packages.list
 COPY docker/imagemagick-policy.xml /tmp/imagemagick-policy.xml
 RUN printf 'path-exclude=/usr/lib/*-linux-gnu/%s\n' 'libLLVM*' 'libz3.so*' 'libgallium*' 'libGLX_mesa.so*' \
@@ -128,8 +130,12 @@ RUN printf 'path-exclude=/usr/lib/*-linux-gnu/%s\n' 'libLLVM*' 'libz3.so*' 'libg
  && if [ "$WITH_OFFICE" = 1 ]; then PACKAGES="$PACKAGES $OFFICE_PACKAGES"; fi \
  && apt-get install -y --no-install-recommends $PACKAGES \
  && while read -r name version; do \
-        got="$(dpkg-query -W -f='${Version}' "$name")"; \
-        if [ "$got" != "$version" ]; then echo "$name is $got, Debian listed $version" >&2; exit 1; fi; \
+        got="$(dpkg-query -W -f='${Version}' "$name" 2>/dev/null || true)"; \
+        if [ "$got" != "$version" ]; then \
+            echo "$name is ${got:-not installed}, Debian listed $version." \
+                "Debian's packages changed meanwhile: build again, with --no-cache for a plain docker build." >&2; \
+            exit 1; \
+        fi; \
     done < /usr/share/doc/fileflop/packages.list \
  && mkdir /tmp/vips && cd /tmp/vips \
  && apt-get download "libvips-tools=$(dpkg-query -W -f='${Version}' libvips42t64)" \
@@ -137,8 +143,9 @@ RUN printf 'path-exclude=/usr/lib/*-linux-gnu/%s\n' 'libLLVM*' 'libz3.so*' 'libg
  && cp files/usr/bin/vipsthumbnail /usr/bin/ && cp -r files/usr/share/doc/libvips-tools /usr/share/doc/ \
  && cd / && rm -rf /tmp/vips \
  && L="/usr/lib/$(uname -m)-linux-gnu" \
- && for f in "$L"/libLLVM* "$L"/libz3.so* "$L"/libgallium* "$L"/libGLX_mesa.so*; do \
-        if [ -e "$f" ]; then echo "$f was unpacked" >&2; exit 1; fi; \
+ && for f in "$L"/libLLVM* "$L"/libz3.so* "$L"/libgallium* "$L"/libGLX_mesa.so* \
+            "$L"/libGLX_indirect.so* "$L"/dri/* "$L"/gbm/*; do \
+        if [ -e "$f" ] || [ -L "$f" ]; then echo "$f was unpacked" >&2; exit 1; fi; \
     done \
  && for p in ffmpeg gs magick vipsthumbnail; do \
         if ldd "$(command -v $p)" | grep 'not found'; then echo "$p misses a library" >&2; exit 1; fi; \
