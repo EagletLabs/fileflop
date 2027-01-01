@@ -1,5 +1,5 @@
 //! Stopping the real server program as Docker and Kubernetes do (SIGTERM), and with Ctrl+C (SIGINT): what
-//! was just typed in a pad is written first, and the program ends with 0. Started on a free port with a scratch data folder of its own.
+//! was just typed in a pad is written first, and the program ends with 0. Also what a restart forgets. Started on a free port with a scratch data folder of its own.
 
 #![cfg(unix)]
 
@@ -80,10 +80,23 @@ impl Server {
     }
 
     fn sign_in(&self) -> String {
-        let (status, head, _) = self.ask("POST", "/api/sign-in", None, &json!({ "name": "admin", "password": ADMIN_PASSWORD }));
+        self.sign_in_as("admin")
+    }
+
+    fn sign_in_as(&self, name: &str) -> String {
+        let (status, head, _) = self.ask("POST", "/api/sign-in", None, &json!({ "name": name, "password": ADMIN_PASSWORD }));
         assert_eq!(status, 200, "signed in");
         let line = head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:") && l.contains("ff_session=")).unwrap();
         line.split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string()
+    }
+
+    /// Starts an upload of `size` bytes and sends the first `send` of them.
+    fn upload(&self, cookie: &str, root: &str, name: &str, size: usize, send: usize) -> std::net::TcpStream {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let head = format!("POST /api/upload?root={root}&dir=/&name={name} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Fileflop: page-one\r\nCookie: {cookie}\r\nContent-Length: {size}\r\n\r\n");
+        s.write_all(head.as_bytes()).unwrap();
+        let _ = s.write_all(&vec![b'q'; send]);
+        s
     }
 
     fn open(&self, cookie: &str, pad: &str) -> PadOpen {
@@ -146,4 +159,48 @@ fn stops_well(signal: &str) {
     assert_eq!(server.open(&cookie, &pad).text, typed, "the text typed before the stop is there after it");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Room is claimed for an upload while it arrives, in memory only: a server killed then claims nothing
+/// after its restart.
+#[test]
+fn room_claimed_by_an_upload_is_free_again_after_a_restart() {
+    const SIZE: usize = 2_000_000;
+    let dir = std::env::temp_dir().join(format!("fileflop-test-{}-restart-room", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut server = start(&dir);
+    let admin = server.sign_in();
+    for op in [json!({ "AddPerson": { "name": "riley", "display": "", "password": ADMIN_PASSWORD, "admin": false } }), json!({ "SetHomeQuota": { "mb": 3 } })] {
+        assert_eq!(server.ask("POST", "/api/admin", Some(&admin), &op).0, 200);
+    }
+    let riley = server.sign_in_as("riley");
+    let state: Value = serde_json::from_slice(&server.ask("GET", "/api/state", Some(&riley), &Value::Null).2).unwrap();
+    let home = state["roots"].as_array().unwrap().iter().find(|r| r["kind"] == "Home").unwrap()["id"].as_str().unwrap().to_string();
+
+    let _half = server.upload(&riley, &home, "cut.bin", SIZE, SIZE / 2);
+    // (Until the claim is made: then another file of that size doesn't fit.)
+    let until = Instant::now() + Duration::from_secs(10);
+    while status(server.upload(&riley, &home, "other.bin", SIZE, SIZE)) != 403 {
+        assert!(Instant::now() < until, "the upload on its way claimed no room");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    drop(server);
+
+    let server = start(&dir);
+    let riley = server.sign_in_as("riley");
+    assert_eq!(status(server.upload(&riley, &home, "after.bin", SIZE, SIZE)), 200);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The status of the answer.
+fn status(mut s: std::net::TcpStream) -> u16 {
+    let mut buf = Vec::new();
+    // (A refusal may close before the whole body went.)
+    let _ = s.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0)
 }
