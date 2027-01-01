@@ -898,6 +898,8 @@ pub struct FileflopApp {
     pub media: crate::media::Overlay,
     pub dialog: Option<Dialog>,
     pub dialog_shown: bool,
+    /// A button of the "New" box has the keyboard: Enter and Space are its own.
+    pub new_focused: bool,
     pub toasts: Vec<Toast>,
     pub actions: Vec<Action>,
     pub busy: usize,
@@ -1021,6 +1023,7 @@ impl FileflopApp {
             media: Default::default(),
             dialog: None,
             dialog_shown: false,
+            new_focused: false,
             toasts: Vec::new(),
             actions: Vec::new(),
             busy: 0,
@@ -3743,10 +3746,10 @@ impl FileflopApp {
             self.actions.push(Action::AskDelete(selected.to_vec()));
         }
         if let Some(e) = self.single().cloned() {
-            if pressed(Key::Enter) {
+            if pressed(Key::Enter) && !self.new_focused {
                 self.actions.push(Action::Open(e.clone()));
             }
-            if pressed(Key::Space) {
+            if pressed(Key::Space) && !self.new_focused {
                 self.actions.push(Action::Preview(e.clone()));
             }
             if pressed(Key::F2) {
@@ -3890,6 +3893,7 @@ impl FileflopApp {
         self.was_focused = focused;
         self.dropped(&ctx);
         self.keys(&ctx);
+        self.new_focused = false;
         self.apply_actions();
         self.pad_pump(&ctx);
         // (A pad, the text editor, a drawing and a text file looked at have a find of their own.)

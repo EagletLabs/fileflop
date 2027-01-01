@@ -15,6 +15,8 @@ use eframe::egui::{self, Align, Align2, Color32, CornerRadius, Frame, Layout, Ma
 use std::path::Path;
 
 pub const SIDE_WIDTH: f32 = 236.0;
+/// With less height than this under the name, everything above the places scrolls with them.
+const SIDE_SHORT: f32 = 620.0;
 pub const TOP_HEIGHT: f32 = 58.0;
 pub const DETAILS_WIDTH: f32 = 300.0;
 /// The room at the left of the details panel where its edge is pulled.
@@ -337,36 +339,24 @@ impl FileflopApp {
 
     // ───────────────────────── the side list ─────────────────────────
 
-    /// What "New" offers: files and folders from the computer, a new folder, a new pad.
-    fn new_menu(&mut self, ui: &mut Ui) {
-        let pal = self.pal;
+    /// What is above the places: the "New" box (or "Send files…" on a server looked at) and the Scratchpad.
+    fn side_top(&mut self, ui: &mut Ui) {
+        let remote = self.place == Place::Remote;
         let may = self.may();
-        ui.set_min_width(SIDE_WIDTH - 36.0);
-        ui.spacing_mut().item_spacing.y = 1.0;
-        if may.upload {
-            if menu_row(ui, Icon::Upload, t("Add files…"), &pal, false) {
+        if self.no_places() && !remote {
+            // Nothing to add anything to, and nothing to say about it here (the page says it).
+        } else if remote {
+            if may.upload && primary_button(ui, t("Send files…"), Some(Icon::Upload), Some(ui.available_width())).clicked() {
                 self.actions.push(Action::AddFiles);
             }
-            if self.features().folder_uploads && menu_row(ui, Icon::Folder, t("Add a folder…"), &pal, false) {
-                self.choose_folder_upload();
-            }
-            menu_line(ui, &pal);
-            if menu_row(ui, Icon::FolderPlus, t("New folder"), &pal, false) {
-                self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
-            }
-            if menu_row(ui, Icon::File, t("New text file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.txt").into(), ending: ".txt" });
-            }
-            if menu_row(ui, Icon::File, t("New Markdown file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.md").into(), ending: ".md" });
-            }
-            if menu_row(ui, Icon::File, t("New drawing"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")), ending: ".excalidraw" });
-            }
+        } else if !self.writable() || may.upload || may.pad {
+            self.new_box(ui, false);
         }
-        if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
-            self.pad_new("", "");
+        ui.add_space(8.0);
+        if may.pad && !self.settings.side_hidden.contains(fileflop_shared::start::PADS) {
+            self.pads_button(ui);
         }
+        ui.add_space(12.0);
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -379,35 +369,20 @@ impl FileflopApp {
         ui.painter().galley(Pos2::new(rect.min.x + 48.0, rect.center().y - name.size().y / 2.0), name, pal.text);
         ui.add_space(14.0);
 
-        let remote = self.place == Place::Remote;
-        let may = self.may();
-        if self.no_places() && !remote {
-            // Nothing to add anything to, and nothing to say about it here (the page says it).
-        } else if !remote && !self.writable() {
-            // Nothing can be added here: say so where the "New" button would be.
-            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::hover());
-            ui.painter().rect(r, CornerRadius::same(10), pal.raised, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-            icons::draw(ui.painter(), Rect::from_min_size(Pos2::new(r.min.x + 14.0, r.center().y - 8.0), egui::vec2(16.0, 16.0)), Icon::Lock, pal.subtle);
-            ui.painter().text(Pos2::new(r.min.x + 40.0, r.center().y), Align2::LEFT_CENTER, t("You can look, not change"), font(13.0), pal.subtle);
-        } else if remote {
-            if may.upload && primary_button(ui, t("Send files…"), Some(Icon::Upload), Some(ui.available_width())).clicked() {
-                self.actions.push(Action::AddFiles);
-            }
-        } else if may.upload || may.pad {
-        let new = primary_button(ui, t("New"), Some(Icon::Plus), Some(ui.available_width()));
-        egui::Popup::menu(&new).show(|ui| self.new_menu(ui));
+        // In a short window the "New" box and the Scratchpad scroll with the places, so these keep their room.
+        let short = ui.available_height() < SIDE_SHORT;
+        if !short {
+            self.side_top(ui);
         }
-        ui.add_space(8.0);
-        if may.pad && !self.settings.side_hidden.contains(fileflop_shared::start::PADS) {
-            self.pads_button(ui);
-        }
-        ui.add_space(12.0);
 
         let at_home = matches!(&self.place, Place::Files(_));
         // Everything between the button and the bottom lines scrolls together, however many places there are.
         let bottom = 84.0 + (crate::room::HEIGHT - 30.0) + if self.is_admin() || self.may_open_panel_page("log") { 36.0 } else { 0.0 };
         let scrolled = ScrollArea::vertical().id_salt("side").max_height((ui.available_height() - bottom).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        if short {
+            self.side_top(ui);
+        }
         // The person's places and the fixed rows, then the folders other people shared with them, the collections and
         // the folders of the place shown: all as the person put them (places.rs).
         self.side_main(ui, at_home);
@@ -570,7 +545,7 @@ impl FileflopApp {
             let may = self.may();
             if !self.tiny && !self.settings.side && self.place != Place::Remote && self.writable() && (may.upload || may.pad) {
                 let new = icon_button(ui, Icon::Plus, t("New"), &pal, false, true);
-                egui::Popup::menu(&new).show(|ui| self.new_menu(ui));
+                egui::Popup::menu(&new).show(|ui| self.new_box(ui, true));
             }
             if (self.tiny || !self.settings.side || self.settings.side_hidden.contains(fileflop_shared::start::PADS)) && self.may().pad && icon_button(ui, Icon::Pencil, t("Scratchpad"), &pal, self.place == Place::Pads, true).clicked() {
                 self.actions.push(Action::Go(Place::Pads));
@@ -1155,14 +1130,8 @@ impl FileflopApp {
             if may.upload && menu_row(ui, Icon::FolderPlus, t("New folder"), &pal, false) {
                 self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
             }
-            if may.upload && menu_row(ui, Icon::File, t("New text file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.txt").into(), ending: ".txt" });
-            }
-            if may.upload && menu_row(ui, Icon::File, t("New Markdown file"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: t("New file.md").into(), ending: ".md" });
-            }
-            if may.upload && menu_row(ui, Icon::File, t("New drawing"), &pal, false) {
-                self.dialog = Some(Dialog::NewFile { name: format!("{}.excalidraw", t("New drawing")), ending: ".excalidraw" });
+            if may.upload {
+                self.new_rows(ui);
             }
             if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
                 self.pad_new("", "");

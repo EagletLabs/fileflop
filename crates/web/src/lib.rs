@@ -31,6 +31,7 @@ mod mdtools;
 mod measure;
 mod media;
 mod net;
+mod new_box;
 mod opens;
 mod pad_paste;
 mod pad_share;

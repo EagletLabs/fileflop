@@ -713,7 +713,9 @@ the arrows, or Alt+Down and Alt+Up, go from one difference to the next. Nothing 
 A text file that is looked at has "Wide" (the whole width of the window) and "Wrap" (long lines over several
 rows) in its top line, beside "Copy" and "Edit"; the choice is kept.
 
-**New** in the sidebar also makes an empty text or Markdown file in the folder shown. A right click on a selection
+The **New** box in the sidebar makes an empty document (`.docx`), spreadsheet (`.xlsx`), presentation (`.pptx`), PDF,
+text file or drawing in the folder shown; its "⋯" has Markdown files, pads and folder uploads. The office and PDF
+icons work where their editor is set up. A right click on a selection
 has "New folder with these…": a new folder here, with the selection moved into it.
 
 **Drawings** (`.excalidraw` files) open in a drawing editor inside the page: shapes, arrows that stay joined to
