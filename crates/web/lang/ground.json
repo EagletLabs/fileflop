@@ -1780,5 +1780,125 @@
     "de": "Eine PDF mit einer leeren Seite in diesem Ordner. Mit „In PdfCraft bearbeiten“ bringen Sie etwas auf die Seite.",
     "fr": "Un PDF d’une page blanche dans ce dossier. Utilisez « Modifier dans PdfCraft » pour mettre quelque chose sur la page.",
     "es": "Un PDF de una página en blanco en esta carpeta. Use «Editar en PdfCraft» para poner algo en la página."
+  },
+  "Your browser didn't let a new tab open. Allow pop-ups for this page, and try again.": {
+    "nl": "Je browser liet geen nieuw tabblad openen. Sta pop-ups toe voor deze pagina en probeer het opnieuw.",
+    "de": "Dein Browser hat keinen neuen Tab geöffnet. Erlaube Pop-ups für diese Seite und versuche es erneut.",
+    "fr": "Votre navigateur n'a pas laissé ouvrir un nouvel onglet. Autorisez les fenêtres pop-up pour cette page et réessayez.",
+    "es": "Tu navegador no ha dejado abrir una pestaña nueva. Permite las ventanas emergentes en esta página e inténtalo de nuevo."
+  },
+  "Kept under Unsaved": {
+    "nl": "Bewaard onder Niet opgeslagen",
+    "de": "Unter „Ungespeichert“ aufbewahrt",
+    "fr": "Conservé sous « Non enregistrés »",
+    "es": "Conservado en «Sin guardar»"
+  },
+  "Saved \"{name}\"": {
+    "nl": "\"{name}\" opgeslagen",
+    "de": "„{name}“ gespeichert",
+    "fr": "« {name} » enregistré",
+    "es": "«{name}» guardado"
+  },
+  "Save as a file": {
+    "nl": "Opslaan als bestand",
+    "de": "Als Datei speichern",
+    "fr": "Enregistrer comme fichier",
+    "es": "Guardar como archivo"
+  },
+  "The folder you started in can't take it any more.": {
+    "nl": "In de map waar je begon kan het niet meer.",
+    "de": "Im Ordner, in dem du begonnen hast, geht es nicht mehr.",
+    "fr": "Le dossier de départ ne peut plus le recevoir.",
+    "es": "La carpeta en la que empezaste ya no lo admite."
+  },
+  "No folders here": {
+    "nl": "Geen mappen hier",
+    "de": "Keine Ordner hier",
+    "fr": "Aucun dossier ici",
+    "es": "No hay carpetas aquí"
+  },
+  "Close this new file?": {
+    "nl": "Dit nieuwe bestand sluiten?",
+    "de": "Diese neue Datei schließen?",
+    "fr": "Fermer ce nouveau fichier ?",
+    "es": "¿Cerrar este archivo nuevo?"
+  },
+  "It isn't saved as a file yet. Kept as unsaved, you find it again under \"Unsaved\" for 30 days.": {
+    "nl": "Het is nog niet als bestand opgeslagen. Als je het niet-opgeslagen bewaart, vind je het 30 dagen terug onder \"Niet opgeslagen\".",
+    "de": "Es ist noch nicht als Datei gespeichert. Ungespeichert aufbewahrt findest du es 30 Tage lang unter „Ungespeichert“.",
+    "fr": "Il n'est pas encore enregistré comme fichier. Conservé sans l'enregistrer, vous le retrouvez pendant 30 jours sous « Non enregistrés ».",
+    "es": "Aún no está guardado como archivo. Si lo conservas sin guardar, lo encontrarás durante 30 días en «Sin guardar»."
+  },
+  "Keep as unsaved": {
+    "nl": "Niet-opgeslagen bewaren",
+    "de": "Ungespeichert aufbewahren",
+    "fr": "Conserver sans enregistrer",
+    "es": "Conservar sin guardar"
+  },
+  "Throw away": {
+    "nl": "Weggooien",
+    "de": "Verwerfen",
+    "fr": "Jeter",
+    "es": "Descartar"
+  },
+  "New files you haven't saved yet. They are kept for 30 days.": {
+    "nl": "Nieuwe bestanden die je nog niet hebt opgeslagen. Ze worden 30 dagen bewaard.",
+    "de": "Neue Dateien, die du noch nicht gespeichert hast. Sie werden 30 Tage aufbewahrt.",
+    "fr": "Les nouveaux fichiers pas encore enregistrés. Ils sont conservés 30 jours.",
+    "es": "Archivos nuevos que aún no has guardado. Se conservan 30 días."
+  },
+  "Nothing is unsaved.": {
+    "nl": "Alles is opgeslagen.",
+    "de": "Alles ist gespeichert.",
+    "fr": "Tout est enregistré.",
+    "es": "Todo está guardado."
+  },
+  "Save to…": {
+    "nl": "Opslaan in…",
+    "de": "Speichern unter…",
+    "fr": "Enregistrer sous…",
+    "es": "Guardar en…"
+  },
+  "Not kept: {reason}": {
+    "nl": "Niet bewaard: {reason}",
+    "de": "Nicht aufbewahrt: {reason}",
+    "fr": "Non conservé : {reason}",
+    "es": "No conservado: {reason}"
+  },
+  "Yes, throw it away": {
+    "nl": "Ja, weggooien",
+    "de": "Ja, verwerfen",
+    "fr": "Oui, le jeter",
+    "es": "Sí, descartarlo"
+  },
+  "Kept as unsaved": {
+    "nl": "Bewaard als niet opgeslagen",
+    "de": "Ungespeichert aufbewahrt",
+    "fr": "Conservé sans être enregistré",
+    "es": "Conservado sin guardar"
+  },
+  "Not saved yet": {
+    "nl": "Nog niet opgeslagen",
+    "de": "Noch nicht gespeichert",
+    "fr": "Pas encore enregistré",
+    "es": "Aún sin guardar"
+  },
+  "Untitled": {
+    "nl": "Naamloos",
+    "de": "Unbenannt",
+    "fr": "Sans titre",
+    "es": "Sin título"
+  },
+  "Unsaved ({count})": {
+    "nl": "Niet opgeslagen ({count})",
+    "de": "Ungespeichert ({count})",
+    "fr": "Non enregistrés ({count})",
+    "es": "Sin guardar ({count})"
+  },
+  "New files you haven't saved yet": {
+    "nl": "Nieuwe bestanden die je nog niet hebt opgeslagen",
+    "de": "Neue Dateien, die du noch nicht gespeichert hast",
+    "fr": "Les nouveaux fichiers pas encore enregistrés",
+    "es": "Archivos nuevos que aún no has guardado"
   }
 }

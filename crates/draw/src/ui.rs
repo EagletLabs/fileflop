@@ -589,7 +589,7 @@ impl App {
             egui::containers::menu::MenuButton::new(t("helpDialog.tools", "Tools")).config(open).ui(ui, |ui| self.tools_menu(ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if bar.may_save {
-                    let on = self.ed.is_dirty() && !bar.saving;
+                    let on = (self.ed.is_dirty() || bar.unnamed) && !bar.saving;
                     if ui.add_enabled(on, egui::Button::new(&bar.save).min_size(vec2(64.0, 30.0))).clicked() {
                         self.out.push(Out::Save);
                     }

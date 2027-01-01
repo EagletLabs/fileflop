@@ -60,7 +60,7 @@ const MOST_SAVE: u64 = 1 << 30;
 /// The folder of the person's home that copies saved from look-only places go to.
 const COPIES: &str = "Edited copies";
 /// Looking and renaming of saves happen one at a time, so two tabs saving the same file can't both win.
-static SAVING: Mutex<()> = Mutex::new(());
+pub(crate) static SAVING: Mutex<()> = Mutex::new(());
 
 fn all() -> impl Iterator<Item = &'static Editor> {
     crate::editor_names::EDITORS.iter().chain(STAND_IN.iter())
@@ -746,6 +746,11 @@ pub fn made(req: Request, app: &App, user: &User) {
     }
 }
 
+/// The editor a new, unsaved file of this kind opens in: its folder, name and message prefix.
+pub(crate) fn for_draft(ext: &str) -> Option<(String, String, String)> {
+    for_name(&format!("new.{ext}"), false).map(|e| (e.folder.into(), e.name.into(), e.prefix.into()))
+}
+
 /// The name an editor is handed a file under: its own, or with the ending the table says (plan 054).
 fn handed_name(name: &str) -> String {
     use fileflop_shared::endings::Handed;
@@ -791,7 +796,7 @@ struct Conflict {
     text: String,
 }
 
-fn conflict(kind: &'static str, text: String) -> http::Answer {
+pub(crate) fn conflict(kind: &'static str, text: String) -> http::Answer {
     json(&Conflict { conflict: kind, text }).with_status_code(409)
 }
 
@@ -825,9 +830,9 @@ fn how_of(s: &str) -> Option<How> {
 }
 
 /// A file being written, removed again unless it was put in its place.
-struct Incoming {
-    path: PathBuf,
-    done: bool,
+pub(crate) struct Incoming {
+    pub(crate) path: PathBuf,
+    pub(crate) done: bool,
 }
 
 impl Drop for Incoming {
@@ -991,7 +996,7 @@ pub fn save(mut req: Request, app: &App, user: &User) {
 
 /// Puts the file being written under a new name, never over a file that is there (`ops::place_new`).
 /// False: the name is taken.
-fn put_new(incoming: &mut Incoming, to: &Path) -> Result<bool, http::Answer> {
+pub(crate) fn put_new(incoming: &mut Incoming, to: &Path) -> Result<bool, http::Answer> {
     let placed = ops::place_new(&incoming.path, to).map_err(|e| problem(500, &format!("The file couldn't be saved: {e}")))?;
     incoming.done |= placed;
     Ok(placed)

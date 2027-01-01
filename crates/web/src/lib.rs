@@ -15,6 +15,7 @@ mod collections;
 mod columns;
 mod compare;
 mod draw;
+mod drafts;
 mod comments;
 mod editors;
 mod fields;

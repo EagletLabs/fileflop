@@ -814,6 +814,17 @@ pub fn own_keep_file(from: &Path, to: &Path) -> Result<(), String> {
     made.map_err(|e| e.to_string())
 }
 
+/// Starts writing one of Fileflop's own files that is too big to hold in memory (a draft, drafts.rs): sealed
+/// whenever this server has a key to seal with. True: it is sealed, and read with `own_open`; else as it is
+/// (and read as it is, whatever its first bytes are).
+pub fn own_create(at: &Path) -> Result<(Writer, bool), String> {
+    let file = std::fs::File::create(at).map_err(|e| e.to_string())?;
+    match own_keys().for_sealing() {
+        Ok(key) => Ok((Writer::Sealed(Box::new(SealWriter::new(io::BufWriter::new(file), key).map_err(|e| e.to_string())?)), true)),
+        Err(_) => Ok((Writer::Plain(file), false)),
+    }
+}
+
 /// As `own_write`, a file only Fileflop's own user can read.
 pub fn own_write_private(path: &Path, content: &[u8]) -> Result<(), String> {
     let bytes = own_bytes(path, content)?;

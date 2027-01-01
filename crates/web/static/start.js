@@ -99,6 +99,20 @@ window.addEventListener("paste", (e) => {
   window.fileflopFilesPasted(files);
 }, true);
 
+// A new file that opens in a tab of its own. A browser lets a tab open only during the person's own click or
+// key, not when the server answers later: so it is opened at once, says it is waiting, and the page sends it on
+// (net.rs, WaitTab). Null when the browser blocks it.
+window.fileflopWaitTab = (words, paper, ink) => {
+  const tab = window.open("", "_blank");
+  if (!tab) return null;
+  // (Nothing shown in it later can reach back to this page.)
+  tab.opener = null;
+  tab.document.title = words;
+  Object.assign(tab.document.body.style, { margin: "0", height: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: paper, color: ink, font: "15px system-ui, sans-serif" });
+  tab.document.body.textContent = words;
+  return tab;
+};
+
 // Copying a text that is known only after the click (a sharing link the server makes first): the clipboard is
 // promised during the click itself, as Safari wants, and filled when the text comes (fileflopCopyNow(text), or
 // null: nothing is copied). When the promise isn't taken, the text is written the usual way when it comes.

@@ -53,6 +53,8 @@ fn fetch_fonts(ctx: &egui::Context) {
 
 pub struct DrawEditor {
     pub entry: Entry,
+    /// A new file not saved yet (drafts.rs).
+    pub draft: Option<crate::drafts::InDraft>,
     /// The place and path the server knows the file by.
     pub root: String,
     pub path: String,
@@ -95,8 +97,18 @@ impl FileflopApp {
             return;
         }
         let (root, path) = self.real_place_of(&e.path).unwrap_or_else(|| (self.root_id(), e.path.to_string_lossy().to_string()));
+        self.draw_with(e.clone(), root, path, None);
+    }
+
+    /// The editor on a draft (drafts.rs).
+    pub(crate) fn draw_draft(&mut self, entry: Entry, path: String, draft: crate::drafts::InDraft) {
+        self.draw_with(entry, String::new(), path, Some(draft));
+    }
+
+    fn draw_with(&mut self, entry: Entry, root: String, path: String, draft: Option<crate::drafts::InDraft>) {
         self.draw_editor = Some(DrawEditor {
-            entry: e.clone(),
+            entry,
+            draft,
             root,
             path,
             loading: true,
@@ -119,6 +131,21 @@ impl FileflopApp {
         let Some(ed) = self.draw_editor.as_mut() else { return };
         ed.loading = true;
         let (root, path) = (ed.root.clone(), ed.path.clone());
+        if let Some(id) = ed.draft.as_ref().map(|d| d.id.clone()) {
+            let url = net::url("/api/draft/file", &[("id", &id)]);
+            self.send_raw("GET", url, net::Body::Empty, move |app, r| {
+                let Some(ed) = app.draw_editor.as_mut().filter(|ed| ed.path == path) else { return };
+                match r {
+                    Ok(bytes) => ed.file = Some(TextToEdit { text: String::from_utf8_lossy(&bytes).to_string(), stamp: String::new(), may_save: true, why: String::new() }),
+                    Err(e) => {
+                        ed.loading = false;
+                        ed.failed = Some(e);
+                    }
+                }
+            });
+            fetch_fonts(&self.ctx);
+            return;
+        }
         self.get(net::url("/api/text/open", &[("root", &root), ("path", &path)]), move |app, r: Result<TextToEdit, String>| {
             let Some(ed) = app.draw_editor.as_mut().filter(|ed| ed.path == path && ed.root == root) else { return };
             match r {
@@ -169,6 +196,9 @@ impl FileflopApp {
         if ed.saving || !ed.may_save || ed.loading {
             return;
         }
+        if ed.draft.is_some() {
+            return self.save_draft_as(false);
+        }
         let Some(drawing) = ed.drawing.as_mut() else { return };
         let text = drawing.save();
         ed.saving = true;
@@ -212,6 +242,9 @@ impl FileflopApp {
     /// Closing: asks first when there are changes that aren't saved.
     pub fn close_drawing(&mut self) {
         let Some(ed) = self.draw_editor.as_mut() else { return };
+        if ed.draft.is_some() && ed.failed.is_none() {
+            return self.close_draft();
+        }
         if ed.changed() {
             ed.ask = Some(Ask::Close);
         } else {
@@ -251,12 +284,15 @@ impl FileflopApp {
         let others = self.draw_editor.as_ref().map(|ed| (ed.root.clone(), ed.path.clone())).and_then(|(root, path)| crate::opens::editing_too(&self.others_in(&root, &path)));
         let Some(mut ed) = self.draw_editor.take() else { return };
         net::unsaved_asks(ed.changed());
+        let drafted = ed.draft.as_ref().map(|d| (d.state(ed.changed()), d.not_kept.is_some()));
+        let asked_elsewhere = self.dialog.is_some();
 
         let changed = ed.changed();
         let (state, bad) = match (&ed.problem, &ed.conflict) {
             (Some(p), _) => (p.clone(), true),
             (None, Some(c)) => (c.text.clone(), true),
             _ if ed.saving => (t("Saving…").to_string(), false),
+            _ if drafted.is_some() => drafted.clone().unwrap_or_default(),
             _ if changed => (t("Not saved").to_string(), false),
             _ if !ed.may_save && !ed.loading && ed.failed.is_none() => (t("Can view").to_string(), false),
             _ => (String::new(), false),
@@ -269,8 +305,9 @@ impl FileflopApp {
                 state,
                 state_bad: bad,
                 others: others.unwrap_or_default(),
-                blocked: ed.ask.is_some(),
+                blocked: ed.ask.is_some() || asked_elsewhere,
                 may_save: ed.may_save,
+                unnamed: ed.draft.is_some(),
                 saving: ed.saving,
                 save: t("Save").to_string(),
                 close: t("Close").to_string(),

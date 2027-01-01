@@ -63,6 +63,8 @@ pub struct Bar {
     /// The page is asking something: no key or click is for the drawing.
     pub blocked: bool,
     pub may_save: bool,
+    /// Save does something also when nothing changed (a new file without a name yet).
+    pub unnamed: bool,
     pub saving: bool,
     pub save: String,
     pub close: String,

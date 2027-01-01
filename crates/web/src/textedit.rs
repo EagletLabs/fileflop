@@ -41,6 +41,8 @@ pub enum Ask {
 
 pub struct TextEditor {
     pub entry: Entry,
+    /// A new file not saved yet (drafts.rs).
+    pub draft: Option<crate::drafts::InDraft>,
     /// The place and path the server knows the file by.
     pub root: String,
     pub path: String,
@@ -143,8 +145,59 @@ fn hash(text: &str) -> u64 {
 }
 
 impl TextEditor {
+    fn new(entry: Entry, root: String, path: String, draft: Option<crate::drafts::InDraft>, ext: String, lang: Lang) -> TextEditor {
+        TextEditor {
+            entry,
+            draft,
+            root,
+            path,
+            loading: true,
+            failed: None,
+            text: String::new(),
+            saved: String::new(),
+            stamp: String::new(),
+            crlf: false,
+            may_save: false,
+            why: String::new(),
+            saving: false,
+            saved_once: false,
+            conflict: None,
+            ask: None,
+            pane: Pane::Write,
+            problem: None,
+            note: None,
+            ext,
+            lang,
+            checked: None,
+            md: None,
+            chosen: (0, 0),
+            text_id: None,
+            tool: None,
+            together: Together::default(),
+            colours: None,
+            focus: true,
+            find: Find::default(),
+            choose: None,
+        }
+    }
+
     pub fn changed(&self) -> bool {
         !self.loading && self.failed.is_none() && self.text != self.saved
+    }
+
+    /// The draft is a file now.
+    pub(crate) fn become_file(&mut self, s: &fileflop_shared::api::DraftSaved) {
+        self.root = s.root.clone();
+        self.path = s.path.clone();
+        self.stamp = s.stamp.clone();
+        self.saved_once = true;
+        self.draft = None;
+        self.note = None;
+        self.ext = model::ext_of(&s.name);
+        self.lang = Lang::of(&self.ext);
+        self.checked = None;
+        self.colours = None;
+        self.focus = true;
     }
 
     fn is_markdown(&self) -> bool {
@@ -168,7 +221,7 @@ impl TextEditor {
     }
 
     /// The text as the file has it (line ends as they were).
-    fn to_save(&self) -> String {
+    pub(crate) fn to_save(&self) -> String {
         if self.crlf {
             self.text.replace('\n', "\r\n")
         } else {
@@ -228,38 +281,15 @@ impl FileflopApp {
         let lang = Lang::of(&ext);
         let root = self.root_id();
         let path = e.path.to_string_lossy().to_string();
-        self.text_editor = Some(TextEditor {
-            entry: e.clone(),
-            root: root.clone(),
-            path: path.clone(),
-            loading: true,
-            failed: None,
-            text: String::new(),
-            saved: String::new(),
-            stamp: String::new(),
-            crlf: false,
-            may_save: false,
-            why: String::new(),
-            saving: false,
-            saved_once: false,
-            conflict: None,
-            ask: None,
-            pane: Pane::Write,
-            problem: None,
-            note: None,
-            ext,
-            lang,
-            checked: None,
-            md: None,
-            chosen: (0, 0),
-            text_id: None,
-            tool: None,
-            together: Together::default(),
-            colours: None,
-            focus: true,
-            find: Find::default(),
-            choose: None,
-        });
+        self.text_editor = Some(TextEditor::new(e.clone(), root, path, None, ext, lang));
+        self.text_load();
+    }
+
+    /// The editor on a draft (drafts.rs).
+    pub(crate) fn text_draft(&mut self, entry: Entry, path: String, draft: crate::drafts::InDraft) {
+        let ext = model::ext_of(&entry.name);
+        let lang = Lang::of(&ext);
+        self.text_editor = Some(TextEditor::new(entry, String::new(), path, Some(draft), ext, lang));
         self.text_load();
     }
 
@@ -268,6 +298,24 @@ impl FileflopApp {
         let Some(ed) = self.text_editor.as_mut() else { return };
         ed.loading = true;
         let (root, path) = (ed.root.clone(), ed.path.clone());
+        if let Some(id) = ed.draft.as_ref().map(|d| d.id.clone()) {
+            let url = net::url("/api/draft/file", &[("id", &id)]);
+            self.send_raw("GET", url, net::Body::Empty, move |app, r| {
+                let Some(ed) = app.text_editor.as_mut().filter(|ed| ed.path == path) else { return };
+                ed.loading = false;
+                match r {
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes).to_string();
+                        ed.crlf = text.contains("\r\n");
+                        ed.text = text.replace("\r\n", "\n");
+                        ed.saved = ed.text.clone();
+                        ed.may_save = true;
+                    }
+                    Err(e) => ed.failed = Some(e),
+                }
+            });
+            return;
+        }
         self.get(net::url("/api/text/open", &[("root", &root), ("path", &path)]), move |app, r: Result<TextToEdit, String>| {
             let Some(ed) = app.text_editor.as_mut().filter(|ed| ed.path == path && ed.root == root) else { return };
             ed.loading = false;
@@ -293,6 +341,9 @@ impl FileflopApp {
         let Some(ed) = self.text_editor.as_mut() else { return };
         if ed.saving || !ed.may_save || ed.loading || ed.failed.is_some() {
             return;
+        }
+        if ed.draft.is_some() {
+            return self.save_draft_as(false);
         }
         ed.saving = true;
         ed.note = None;
@@ -334,6 +385,9 @@ impl FileflopApp {
     /// Closing: asks first when there are changes that aren't saved.
     pub fn close_text_editor(&mut self) {
         let Some(ed) = self.text_editor.as_mut() else { return };
+        if ed.draft.is_some() && ed.failed.is_none() {
+            return self.close_draft();
+        }
         if ed.changed() {
             ed.ask = Some(Ask::Close);
         } else {
@@ -388,7 +442,7 @@ impl FileflopApp {
             } else {
                 self.close_text_editor();
             }
-        } else if save && ed.ask.is_none() && ed.changed() {
+        } else if save && ed.ask.is_none() && (ed.changed() || ed.draft.is_some()) {
             self.text_save(false);
         }
     }
@@ -434,7 +488,10 @@ impl FileflopApp {
             let g = elided(ui.painter(), &ed.entry.name, font(16.0), pal.text, room);
             let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x, 30.0), Sense::hover());
             ui.painter().galley(Pos2::new(r.min.x, r.center().y - g.size().y / 2.0), g, pal.text);
-            let state = if ed.saving {
+            let drafted = ed.draft.as_ref().map(|d| d.state(changed));
+            let state = if let Some(words) = &drafted {
+                words.as_str()
+            } else if ed.saving {
                 t("Saving…")
             } else if changed {
                 t("Not saved")
@@ -450,7 +507,7 @@ impl FileflopApp {
                 ui.add_space(14.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if ed.may_save && !(squeezed && tiny) {
-                    let on = changed && !ed.saving;
+                    let on = (changed || ed.draft.is_some()) && !ed.saving;
                     let r = ui.add_enabled_ui(on, |ui| primary_button(ui, t("Save"), None, Some(save_wide))).inner;
                     if r.on_hover_text(if on { t("Save (Ctrl+S)") } else { t("Nothing to save") }).clicked() && on {
                         save = true;

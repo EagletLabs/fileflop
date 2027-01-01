@@ -2719,6 +2719,7 @@ fn the_server_lets_in_only_who_signed_in() {
     crate::mail_file::tests::mail_files_hold(port, home_id, &session, &member);
     crate::tarball::tests::tars_hold(port, home_id, &session);
 
+    crate::drafts::tests::drafts_hold(port, home_id, &session, &member);
     crate::control::tests::the_control_panel_holds(port, home_id, &session, &member);
 
     crate::tab_icon::tests::the_tab_icon_holds(port, &session, &member);

@@ -22,6 +22,7 @@
   </div>
   <div class="state" id="state" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="state-text">Opening</span></div>
   <button class="back edit" id="edit" type="button" hidden>Edit</button>
+  <button class="back edit" id="save" type="button" hidden>Save</button>
   <a class="back" id="back" href="/">Back to Fileflop</a>
 </header>
 <div class="note" id="note" hidden></div>
@@ -35,6 +36,20 @@
     <div class="actions" id="message-actions"></div>
   </section>
 </main>
+<div class="dialog-back" id="save-as" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="save-title">
+    <h2 id="save-title"></h2>
+    <p id="save-moved" hidden></p>
+    <label id="save-name-label" for="save-name"></label>
+    <input id="save-name" type="text" autocomplete="off" spellcheck="false">
+    <label id="save-place-label" for="save-place"></label>
+    <select id="save-place"></select>
+    <div class="folder-bar"><button id="save-up" type="button"></button><span id="save-dir"></span></div>
+    <div class="folders" id="save-folders"></div>
+    <div class="error" id="save-error" role="alert"></div>
+    <div class="actions"><button id="save-cancel" type="button"></button><button id="save-ok" type="button" class="main"></button></div>
+  </div>
+</div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <div class="dialog-back" id="dialog" hidden>
   <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-text">

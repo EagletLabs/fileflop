@@ -288,7 +288,7 @@ impl Place {
     }
 
     /// A new name inside an existing folder of this place.
-    fn new_in(&self, dir: &str, name: &str) -> Result<PathBuf, Answer> {
+    pub(crate) fn new_in(&self, dir: &str, name: &str) -> Result<PathBuf, Answer> {
         ops::valid_name(name).map_err(bad)?;
         let dir = self.find(dir)?;
         if !dir.is_dir() {
@@ -2555,6 +2555,8 @@ pub fn handle(req: Request, app: &App, method: &Method, route: &str, by_key: Opt
         }
         ("text/open", false) => crate::editors::open_text(req, app, &user),
         ("text/save", true) => crate::editors::save_text(req, app, &user),
+        // New files not saved yet (drafts.rs).
+        (r, post) if r.starts_with("draft/") => crate::drafts::route(req, app, &user, r, post),
         ("zip", false) => zip_list(req, app, &user),
         // A mail file looked at, and its attachments (mail_file.rs, plan 056).
         ("mail-file", false) => crate::mail_file::show(req, app, &user),

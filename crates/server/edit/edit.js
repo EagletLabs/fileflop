@@ -33,6 +33,337 @@
   /** The file, being read while the editor starts (null: not, or used). */
   let ahead = null;
 
+  // ───────── a new file, not saved yet ─────────
+  // `/edit?new=docx&root=&dir=` (a click on "New"): the server makes a draft, and the address names it from
+  // then on. The work is kept in the draft while the person goes on; their Save asks for a name and a place,
+  // and from then on this is the page of that file.
+
+  /** The draft, as the server tells it (`GET /api/draft/info`); null: a file is open. */
+  let draft = null;
+  /** The person did something in the draft. */
+  let changed = false;
+  /** The editor said there is something new since the work was last kept. */
+  let stirred = false;
+  /** When the person last did something in the editor, and that moment as the last keeping saw it. */
+  let lastInput = 0;
+  let keptInput = 0;
+  let pressed = false;
+  /** A save asked of the editor to keep the work: until it arrives (0: none). */
+  let expected = 0;
+  /** The bytes last kept, to keep nothing twice. */
+  let kept = null;
+  /** Why the work couldn't be kept, or ''. */
+  let notKept = '';
+
+  /** The words of a new file, in the person's language. */
+  const WORDS = {
+    'Untitled': ['Naamloos', 'Unbenannt', 'Sans titre', 'Sin título'],
+    'Not saved yet': ['Nog niet opgeslagen', 'Noch nicht gespeichert', 'Pas encore enregistré', 'Aún sin guardar'],
+    'Kept as unsaved': ['Bewaard als niet opgeslagen', 'Als ungespeichert aufbewahrt', 'Conservé comme non enregistré', 'Conservado como sin guardar'],
+    'Not kept': ['Niet bewaard', 'Nicht aufbewahrt', 'Non conservé', 'No conservado'],
+    'Saving': ['Opslaan', 'Speichern', 'Enregistrement', 'Guardando'],
+    'Saved': ['Opgeslagen', 'Gespeichert', 'Enregistré', 'Guardado'],
+    'Opening': ['Openen', 'Öffnen', 'Ouverture', 'Abriendo'],
+    'Save': ['Opslaan', 'Speichern', 'Enregistrer', 'Guardar'],
+    'Save as a file': ['Opslaan als bestand', 'Als Datei speichern', 'Enregistrer comme fichier', 'Guardar como archivo'],
+    'Name': ['Naam', 'Name', 'Nom', 'Nombre'],
+    'Where': ['Waar', 'Wo', 'Emplacement', 'Dónde'],
+    'Up one folder': ['Een map omhoog', 'Eine Ebene höher', 'Dossier parent', 'Subir una carpeta'],
+    'No folders here': ['Geen mappen hier', 'Keine Ordner hier', 'Aucun dossier ici', 'No hay carpetas aquí'],
+    'Cancel': ['Annuleren', 'Abbrechen', 'Annuler', 'Cancelar'],
+    'The folder you started in can\'t take it any more.': ['In de map waar je begon kan het niet meer.', 'Im Ordner, in dem du begonnen hast, geht es nicht mehr.', 'Le dossier de départ ne peut plus le recevoir.', 'La carpeta en la que empezaste ya no lo admite.'],
+    'Fileflop couldn\'t be reached. Check the connection and try again.': ['Fileflop is niet bereikbaar. Controleer de verbinding en probeer het opnieuw.', 'Fileflop ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.', 'Impossible de joindre Fileflop. Vérifiez la connexion et réessayez.', 'No se puede conectar con Fileflop. Comprueba la conexión e inténtalo de nuevo.'],
+    'Your work is only in this tab: keep it open until you have saved it.': ['Je werk staat alleen in dit tabblad: houd het open tot je het hebt opgeslagen.', 'Deine Arbeit ist nur in diesem Tab: Lass ihn offen, bis du sie gespeichert hast.', 'Votre travail n’est que dans cet onglet : gardez-le ouvert jusqu’à l’enregistrement.', 'Tu trabajo solo está en esta pestaña: déjala abierta hasta que lo guardes.'],
+    'This unsaved file isn\'t there any more.': ['Dit niet-opgeslagen bestand is er niet meer.', 'Diese ungespeicherte Datei gibt es nicht mehr.', 'Ce fichier non enregistré n’existe plus.', 'Este archivo sin guardar ya no existe.'],
+    'Back to Fileflop': ['Terug naar Fileflop', 'Zurück zu Fileflop', 'Retour à Fileflop', 'Volver a Fileflop'],
+    'This file can\'t be opened here': ['Dit bestand kan hier niet worden geopend', 'Diese Datei kann hier nicht geöffnet werden', 'Ce fichier ne peut pas être ouvert ici', 'Este archivo no se puede abrir aquí'],
+    'Downloaded': ['Gedownload', 'Heruntergeladen', 'Téléchargé', 'Descargado'],
+    'My files': ['Mijn bestanden', 'Meine Dateien', 'Mes fichiers', 'Mis archivos'],
+  };
+  function say(text) {
+    const at = draft ? ['nl', 'de', 'fr', 'es'].indexOf(draft.lang) : -1;
+    return at >= 0 && WORDS[text] ? WORDS[text][at] : text;
+  }
+
+  async function draftCall(what, query, body, extra) {
+    let r;
+    try {
+      r = await fetch('/api/draft/' + what + '?' + new URLSearchParams(query), Object.assign({
+        method: body === undefined ? 'GET' : 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'X-Fileflop': me, 'Content-Type': 'application/octet-stream' },
+        body,
+      }, extra));
+    } catch (_) {
+      throw new Error(say('Fileflop couldn\'t be reached. Check the connection and try again.'));
+    }
+    if (r.ok) return r;
+    const e = new Error(r.status === 404 ? say('This unsaved file isn\'t there any more.') : await problemText(r));
+    e.status = r.status;
+    e.signIn = r.status === 401;
+    if (e.signIn) e.message = 'Sign in to Fileflop first, then open the file again.';
+    throw e;
+  }
+
+  /** The draft the address names, made first for `?new=`. */
+  async function openDraft() {
+    const make = async () => {
+      const q = { ext: params.get('new'), root: params.get('root') || '', dir: params.get('dir') || '/' };
+      const d = await (await draftCall('new', q, '')).json();
+      history.replaceState(null, '', '/edit?' + new URLSearchParams({ draft: d.id, new: q.ext, root: q.root, dir: q.dir }));
+      return d.id;
+    };
+    let id = params.get('draft') || await make();
+    let where;
+    try {
+      where = await (await draftCall('info', { id })).json();
+    } catch (e) {
+      // (An untouched one is thrown away when its tab closes, a reload among them: it starts again.)
+      if (e.status !== 404 || !params.get('new') || !params.get('draft')) throw e;
+      id = await make();
+      where = await (await draftCall('info', { id })).json();
+    }
+    return where;
+  }
+
+  /** Asks the editor to save, as its own Save does; false: it can't be asked now. */
+  async function askSave() {
+    const w = frame().contentWindow;
+    if (!w) return false;
+    try {
+      const app = w[info.prefix];
+      if (info.prefix === 'gridcraft' && app && app.docInspect) {
+        // (Saving in the middle of typing in a cell would end that cell.)
+        const seen = await app.docInspect({});
+        if (JSON.stringify(seen).includes('"mode":"Enter"') || JSON.stringify(seen).includes('"mode":"Edit"')) return false;
+      }
+      if (info.prefix !== 'pdfcraft' && app && typeof app.execute === 'function') {
+        Promise.resolve(app.execute('file.save', {})).catch(() => {});
+        return true;
+      }
+      // (PdfCraft has no call for it: the keys of Save, given to the program itself.)
+      const canvas = w.document.querySelector('canvas');
+      if (!canvas) return false;
+      for (const kind of ['keydown', 'keyup']) canvas.dispatchEvent(new w.KeyboardEvent(kind, { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function unkept() {
+    return !!draft && changed && (stirred || lastInput > keptInput || !!notKept);
+  }
+
+  async function keepNow() {
+    if (!unkept() || expected || asking || saving > 0) return;
+    const before = { stirred, keptInput };
+    expected = Date.now();
+    stirred = false;
+    keptInput = lastInput;
+    if (!await askSave()) {
+      expected = 0;
+      stirred = before.stirred;
+      keptInput = before.keptInput;
+    }
+  }
+
+  const same = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+
+  /** The work as the editor has it now, into the draft. */
+  async function keep(bytes) {
+    if (!draft) return;
+    try {
+      if (!same(kept, bytes)) await draftCall('put', { id: draft.id }, new Blob([bytes]));
+      kept = bytes.slice();
+      notKept = '';
+    } catch (e) {
+      notKept = e.message;
+    }
+    showNote();
+    setState();
+  }
+
+  /** What the person does inside the editor (on Fileflop's own address): keeping waits for a pause. */
+  function watch(w) {
+    const note = (e) => {
+      if (!e.isTrusted) return;
+      lastInput = Date.now();
+      if (e.type === 'pointerdown') pressed = true;
+      if (e.type === 'pointerup' || e.type === 'pointercancel') pressed = false;
+      // (Their own Save: what arrives next is that, not a keeping.)
+      if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        expected = 0;
+        // (Pressed before the editor's program had the keys, as right after it opened: asked of it here, not
+        // left to the browser's "Save page".)
+        if (!/^(CANVAS|INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) {
+          e.preventDefault();
+          if (!asking && !e.repeat) askSave();
+        }
+      }
+    };
+    for (const kind of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'pointercancel', 'input', 'paste', 'drop']) w.addEventListener(kind, note, true);
+  }
+
+  function keeper() {
+    // (One that never came: the editor didn't take the asking. A hidden tab answers when it is shown.)
+    if (expected && !document.hidden && Date.now() - expected > 15000) {
+      expected = 0;
+      stirred = true;
+    }
+    if (!pressed && Date.now() - lastInput > 2000) keepNow();
+    setState();
+  }
+
+  /** Name and place. Resolves with the file it became, or null (cancelled). */
+  async function nameAndPlace(bytes) {
+    let now;
+    try {
+      now = await (await draftCall('info', { id: draft.id })).json();
+    } catch (_) {
+      now = draft;
+    }
+    const box = $('save-as');
+    const name = $('save-name');
+    const place = $('save-place');
+    const list = $('save-folders');
+    const error = $('save-error');
+    let dir = now.dir;
+    $('save-title').textContent = say('Save as a file');
+    $('save-name-label').textContent = say('Name');
+    $('save-place-label').textContent = say('Where');
+    $('save-up').textContent = say('Up one folder');
+    $('save-cancel').textContent = say('Cancel');
+    $('save-ok').textContent = say('Save');
+    $('save-moved').textContent = say('The folder you started in can\'t take it any more.');
+    $('save-moved').hidden = !now.moved;
+    error.textContent = '';
+    name.value = say('Untitled') + '.' + draft.ext;
+    place.replaceChildren(...now.places.map((p) => {
+      const o = el('option', say(p.name));
+      o.value = p.id;
+      return o;
+    }));
+    place.value = now.root;
+
+    let listed = 0;
+    async function show() {
+      const turn = ++listed;
+      $('save-dir').textContent = dir;
+      $('save-up').disabled = dir === '/';
+      list.replaceChildren();
+      let folders = [];
+      try {
+        const r = await fetch('/api/list?' + new URLSearchParams({ root: place.value, path: dir }), { credentials: 'same-origin', cache: 'no-store' });
+        if (!r.ok) throw new Error(await problemText(r));
+        folders = (await r.json()).filter((e) => e.is_dir);
+      } catch (e) {
+        if (turn === listed) error.textContent = e.message;
+        return;
+      }
+      if (turn !== listed) return;
+      for (const f of folders) {
+        const b = button(f.name, false, () => { dir = f.path; error.textContent = ''; show(); });
+        list.append(b);
+      }
+      if (!folders.length) list.append(el('p', say('No folders here')));
+    }
+
+    return new Promise((resolve) => {
+      let busy = false;
+      const done = (saved) => {
+        box.hidden = true;
+        box.onkeydown = null;
+        asking = false;
+        setState();
+        frame().focus();
+        resolve(saved);
+      };
+      const go = async () => {
+        if (busy) return;
+        busy = true;
+        saving++;
+        setState();
+        error.textContent = '';
+        try {
+          const r = await draftCall('save', { id: draft.id, root: place.value, dir, name: name.value, body: '1' }, new Blob([bytes]));
+          const saved = await r.json();
+          saved.place = place.options[place.selectedIndex].text;
+          done(saved);
+        } catch (e) {
+          let text = e.message;
+          try { text = JSON.parse(text).text; } catch (_) { /* (plain words already) */ }
+          error.textContent = text;
+          name.focus();
+        } finally {
+          busy = false;
+          saving--;
+          setState();
+        }
+      };
+      place.onchange = () => { dir = '/'; error.textContent = ''; show(); };
+      $('save-up').onclick = () => { dir = dirOf(dir); error.textContent = ''; show(); };
+      $('save-cancel').onclick = () => done(null);
+      $('save-ok').onclick = go;
+      box.onkeydown = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          done(null);
+        } else if (e.key === 'Enter' && e.target === name) {
+          e.preventDefault();
+          // (A held key doesn't answer.)
+          if (!e.repeat && !e.isComposing) go();
+        }
+      };
+      asking = true;
+      setState();
+      box.hidden = false;
+      name.focus();
+      name.setSelectionRange(0, name.value.length - draft.ext.length - 1);
+      show();
+    });
+  }
+
+  /** The person's own Save of a draft: asks where, and from then on the page is that file's. */
+  async function saveDraft(m, bytes, given) {
+    if (m.export === true) {
+      // (No file yet to put it beside.)
+      download(given.replace(/^Untitled/, say('Untitled')), bytes);
+      toEditor({ type: info.prefix + ':saved', name: given });
+      toast(say('Downloaded'));
+      return;
+    }
+    changed = true;
+    const saved = await nameAndPlace(bytes);
+    if (!saved) {
+      await keep(bytes);
+      return;
+    }
+    const was = draft;
+    current = { root: saved.root, path: saved.path, dir: dirOf(saved.path), name: saved.name, alias: given, stamp: saved.stamp, place: saved.place };
+    draft = null;
+    notKept = '';
+    failed = false;
+    savedOnce = true;
+    maySave = true;
+    history.replaceState(null, '', '/edit?' + new URLSearchParams({ root: saved.root, path: saved.path }));
+    try {
+      info = await getInfo(saved.root, saved.path);
+      maySave = info.may_save;
+    } catch (_) {
+      info.may_save = true;
+    }
+    $('save').hidden = true;
+    $('note').hidden = true;
+    showFile();
+    sayOpen(false);
+    toEditor({ type: info.prefix + ':saved', name: saved.name });
+    setState();
+    const at = ['nl', 'de', 'fr', 'es'].indexOf(was.lang);
+    toast((at >= 0 ? WORDS.Saved[at] : 'Saved') + ' "' + saved.name + '"');
+  }
+
   // ───────── showing ─────────
 
   function el(tag, text, cls) {
@@ -43,6 +374,7 @@
   }
 
   function setState() {
+    if (draft) return draftState();
     let state = 'saved';
     let text = savedOnce ? 'Saved' : 'No changes';
     if (asking) {
@@ -67,14 +399,38 @@
       state = 'look';
       text = 'Look only';
     }
+    putState(state, text);
+  }
+
+  function draftState() {
+    let state = 'unsaved';
+    let text = say(changed && !unkept() ? 'Kept as unsaved' : 'Not saved yet');
+    if (asking) {
+      state = 'asking';
+      text = say('Not saved yet');
+    } else if (saving > 0) {
+      state = 'saving';
+      text = say('Saving');
+    } else if (notKept) {
+      state = 'failed';
+      text = say('Not kept');
+    } else if (!opened) {
+      state = 'opening';
+      text = say('Opening');
+    }
+    putState(state, text);
+  }
+
+  function putState(state, text) {
     $('state').dataset.state = state;
     $('state').title = text;
     $('state-text').textContent = text;
     // The bar is out of the way while the editor works: it stays while there is something to answer or
     // nothing is open yet, and shows itself for a moment when what it says matters (viewing, a failed save).
-    const stays = !opened || state === 'failed' || state === 'asking';
+    // (A new file without a name keeps it, above the editor: Save is there.)
+    const stays = !!draft || !opened || state === 'failed' || state === 'asking';
     $('bar').classList.toggle('pinned', stays);
-    $('bar').classList.toggle('still', !opened);
+    $('bar').classList.toggle('still', !!draft || !opened);
     if (state !== lastState) {
       const was = lastState;
       lastState = state;
@@ -103,6 +459,11 @@
    *  the server says about a file handed to the editor under another name (macros that aren't kept). */
   function showNote() {
     if (!info) return;
+    if (draft) {
+      $('note').textContent = notKept ? notKept + ' ' + say('Your work is only in this tab: keep it open until you have saved it.') : '';
+      $('note').hidden = !notKept;
+      return;
+    }
     const lines = [];
     if (!viewing && !maySave) {
       lines.push(info.copies
@@ -120,7 +481,7 @@
 
   /** Says which file is open here (`last`: none any more), and shows who else edits it. Nobody is kept waiting. */
   async function sayOpen(last) {
-    if (!current || (last && !toldOpen)) return;
+    if (!current || !current.path || (last && !toldOpen)) return;
     const here = current;
     const said = last ? {} : { root: here.root, path: here.path, editing: !viewing && maySave };
     toldOpen = !last;
@@ -299,6 +660,7 @@
 
   /** The file as it is now: its stamp, asked first (a change meanwhile makes the later save ask), and its bytes. */
   async function readFile() {
+    if (draft) return { stamp: '', bytes: await (await draftCall('file', { id: draft.id })).arrayBuffer() };
     const now = await getInfo(current.root, current.path);
     return { stamp: now.stamp, bytes: await getBytes(now.made) };
   }
@@ -312,9 +674,12 @@
       current.stamp = stamp;
       // (A file the editor reads under another name gets that name: its saves of it go beside the file.)
       toEditor({ type: info.prefix + ':open', name: current.handed || current.name, bytes }, [bytes]);
+      if (draft) watch(frame().contentWindow);
       opened = true;
       $('loading').hidden = true;
       setState();
+      // (A new file is there to be typed in, and its Save to be pressed.)
+      if (draft) frame().focus();
     } catch (e) {
       message('The file couldn\'t be read', e.message, [linkButton('Back to Fileflop', '/', true)]);
     }
@@ -354,6 +719,10 @@
       return;
     }
     const given = String(m.name || '').split(/[\\/]/).pop().trim() || current.name;
+    if (draft) {
+      await saveDraft(m, bytes, given);
+      return;
+    }
     // An old .doc, .xls or .ppt is never written over with a file of the newer kind under its old name (a
     // program opening it would go by the name): the save is that file under the newer kind's name, beside it,
     // and the editor's next saves of the old name go there.
@@ -474,15 +843,23 @@
         clearTimeout(slowTimer);
         sendFile();
         break;
-      case 'save':
-        queue = queue.then(() => takeSave(m)).catch(() => {
+      case 'save': {
+        // (Asked for to keep the work, or the person's own?)
+        const keeping = draft && expected && m.export !== true && m.saveAs !== true && m.bytes;
+        if (keeping) expected = 0;
+        queue = queue.then(() => keeping ? keep(new Uint8Array(m.bytes)).then(() => toEditor({ type: info.prefix + ':saved', name: current.name })) : takeSave(m)).catch(() => {
           failed = true;
           setState();
         });
         break;
+      }
       case 'dirty':
         editorDirty = m.dirty === true;
         if (editorDirty) failed = false;
+        if (draft && editorDirty) {
+          changed = true;
+          stirred = true;
+        }
         setState();
         break;
       case 'failed':
@@ -502,13 +879,20 @@
     setState();
     const root = params.get('root') || '';
     const path = params.get('path') || '';
-    if (!root || !path) {
+    const fresh = params.get('draft') || params.get('new');
+    if (!fresh && (!root || !path)) {
       message('Nothing to open', 'Open a file from Fileflop with "Edit in", in the file\'s menu.', [linkButton('Back to Fileflop', '/', true)]);
       return;
     }
     $('name').textContent = path.split('/').pop();
     try {
-      info = await getInfo(root, path);
+      if (fresh) {
+        draft = await openDraft();
+        if (!draft.editor) throw new Error('No editor for .' + draft.ext + ' files is set up here.');
+        info = draft;
+      } else {
+        info = await getInfo(root, path);
+      }
     } catch (e) {
       if (e.signIn) {
         message('Sign in first', e.message, [linkButton('Go to Fileflop', '/', true)]);
@@ -517,10 +901,27 @@
       }
       return;
     }
-    current = { root: info.root, path: info.path, dir: info.dir, name: info.name, stamp: info.stamp, place: info.place };
+    if (draft) {
+      const place = say((draft.places.find((p) => p.id === draft.root) || {}).name || '');
+      current = { root: draft.root, path: '', dir: draft.dir, name: say('Untitled') + '.' + draft.ext, stamp: '', place };
+      // (A draft with work in it: it was kept before.)
+      changed = params.get('changed') === '1';
+      $('save').textContent = say('Save');
+      $('save').hidden = !draft.may_save;
+      $('save').addEventListener('click', () => { expected = 0; askSave(); });
+      $('back').textContent = say('Back to Fileflop');
+      setInterval(() => { if (draft) keeper(); }, 700);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) keepNow(); });
+    } else {
+      current = { root: info.root, path: info.path, dir: info.dir, name: info.name, stamp: info.stamp, place: info.place };
+    }
     if (info.handed && info.handed !== info.name) current.handed = info.handed;
     maySave = info.may_save;
     showFile();
+    if (draft) {
+      // (No folder of its own yet: back to the one it was started in.)
+      $('where').textContent = where({ place: current.place, dir: current.dir });
+    }
     sayOpen(false);
     if (viewing) {
       $('edit').hidden = false;
@@ -540,7 +941,7 @@
     const asked = { host: 'parent', author: info.author, embedded: '1' };
     if (viewing) asked.mode = 'view';
     f.src = '/editors/' + encodeURIComponent(info.editor) + '/?' + new URLSearchParams(asked);
-    ahead = getBytes(info.made).then((bytes) => ({ stamp: info.stamp, bytes }), () => null);
+    ahead = (draft ? readFile() : getBytes(info.made).then((bytes) => ({ stamp: info.stamp, bytes }))).catch(() => null);
     // (An editor not in the browser's cache yet is up to 25 MB: on a slow line that takes minutes.)
     slowTimer = setTimeout(() => {
       $('loading-text').textContent = 'Downloading ' + info.editor_name + '. Only the first time takes this long';
@@ -553,10 +954,25 @@
     }, 300000);
   }
 
+  // (A draft nothing was done in is thrown away when its tab goes.)
+  window.addEventListener('pagehide', () => {
+    if (draft && !changed && opened) draftCall('drop', { id: draft.id }, '', { keepalive: true }).catch(() => {});
+  });
+
   window.addEventListener('beforeunload', (e) => {
-    if ((editorDirty && !viewing) || saving > 0 || failed) {
+    if (draft ? unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed) {
       e.preventDefault();
       e.returnValue = '';
+    }
+  });
+
+  // (Save pressed while this page has the keys, not the editor: the editor's Save, not the browser's.)
+  document.addEventListener('keydown', (e) => {
+    if (!draft || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
+    e.preventDefault();
+    if (!asking && opened && !e.repeat) {
+      expected = 0;
+      askSave();
     }
   });
 
