@@ -186,9 +186,9 @@ FILEFLOP_EMBEDDINGS_QUERY_PREFIX=query:
 FILEFLOP_EMBEDDINGS_TEXT_PREFIX=passage:
 ```
 
-**Editing office files and PDFs in the browser.** The image comes with four web editors: WordCraft 0.21.0 (`.docx`,
+**Editing office files and PDFs in the browser.** The image comes with four web editors: WordCraft 0.22.0 (`.docx`,
 `.docm`, `.dotx`, `.dotm`, `.doc`, `.odt`, `.ott`, `.fodt`, `.rtf`), GridCraft 0.20.0 (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`,
-`.csv`, `.tsv`), DeckCraft 0.20.0 (`.pptx`, `.potx`, `.ppsx`, `.ppt`, `.pot`, `.pps`, `.pptm`, and `.odp` when LibreOffice
+`.csv`, `.tsv`), DeckCraft 0.21.0 (`.pptx`, `.potx`, `.ppsx`, `.ppt`, `.pot`, `.pps`, `.pptm`, and `.odp` when LibreOffice
 is there) and PdfCraft 0.23.2 (`.pdf`). DeckCraft is handed a `.pptm` as a `.pptx` (its macros don't run and aren't kept)
 and an `.odp` as a `.pptx` that LibreOffice makes first; what it saves is a `.pptx` beside the file, which stays as it
 was. Apple's `.pages`, `.numbers` and `.key` aren't edited: looked at, they show the picture of their first page and

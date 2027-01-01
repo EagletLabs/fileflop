@@ -320,8 +320,8 @@ const DECKCRAFT: Craft = Craft {
         change("design.headerFooter", &[("slideNumber", Plain), ("footer", Plain), ("footerText", Text), ("all", Plain)]),
     ],
     closed: &[
-        (FILES, &["open_presentation", "save_presentation", "export", "insert_picture"]),
-        (NEW, &["new_presentation"]),
+        (FILES, &["open_presentation", "save_presentation", "export", "insert_picture", "agent_folders"]),
+        (NEW, &["new_presentation", "list_presentations"]),
         (ANY_COMMAND, &["batch", "call_app"]),
         (WINDOW, &["screenshot", "pointer", "select_tool", "key"]),
         ("document_tools lists the commands that are offered", &["list_commands"]),
