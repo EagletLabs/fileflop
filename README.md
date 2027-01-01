@@ -683,7 +683,10 @@ Things are moved by dragging: files and folders onto a folder in the list, in th
 list (hold one over a folder for a moment and it opens), onto the trash, or onto another place (which copies).
 Holding Alt copies instead of moving; a move can be taken back for a few seconds. A name that is already taken is
 never overwritten: both are kept, on FTP, S3 and SMB storage too. (FTP has no way to create a file only when the
-name is free, so something else writing to the same server in that very moment can still be replaced.) Files dragged in from your computer land in the folder they are dropped on.
+name is free, so something else writing to the same server in that very moment can still be replaced.) On FTP
+and SMB storage a file arrives under a temporary name (`fileflop-unfinished-….part`, not shown in Fileflop) and gets
+its own name only when it is whole, so the account there needs the right to rename. What a stop or a lost
+connection leaves under such a name is removed at once when possible, else at the next start or within an hour. Files dragged in from your computer land in the folder they are dropped on.
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
