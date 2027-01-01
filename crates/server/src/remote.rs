@@ -354,7 +354,7 @@ pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
         if !is_temporary(name) {
             continue;
         }
-        if mount(&left.mount).map_or(true, |m| discard(&m, &left.path).is_ok()) && std::fs::remove_file(&note).is_ok() {
+        if mount(&left.mount).is_none_or(|m| discard(&m, &left.path).is_ok()) && std::fs::remove_file(&note).is_ok() {
             gone += 1;
         }
     }
