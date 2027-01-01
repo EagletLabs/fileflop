@@ -23,7 +23,7 @@ const FOLDER_MENU_WIDTH: f32 = 240.0;
 const ITEM_MENU_WIDTH: f32 = 270.0;
 
 /// The rows of a menu that scrolls in a low window, so that its last ones are never off the bottom.
-fn scrolling_menu(ui: &mut Ui, id: &str, width: f32, rows: impl FnOnce(&mut Ui)) {
+fn scrolling_menu(ui: &mut Ui, pal: Pal, id: &str, width: f32, rows: impl FnOnce(&mut Ui)) {
     let room = (ui.ctx().content_rect().height() - 32.0).max(120.0);
     // (A popup is as wide as it is told to be: without this the rows stretch it. And it is 400 high unless
     // told otherwise.)
@@ -31,6 +31,12 @@ fn scrolling_menu(ui: &mut Ui, id: &str, width: f32, rows: impl FnOnce(&mut Ui))
     ui.set_max_height(room);
     // A bar that is there whenever there is more than fits, not only under the pointer.
     ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 6.0, ..egui::style::ScrollStyle::solid() };
+    // (A grey handle on a faint track, in light and dark.)
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = pal.hover;
+    for look in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        look.bg_fill = pal.faint;
+    }
     let mut area = ScrollArea::vertical().id_salt(id).max_height(room);
     // A menu that has just opened starts at its top: one not drawn in the pass before this one.
     let (now, seen) = (ui.ctx().cumulative_pass_nr(), ui.id().with((id, "drawn")));
@@ -1035,7 +1041,7 @@ impl FileflopApp {
                     if list_shown {
                         let b = icon_button(ui, Icon::Sliders, t("Columns in the list"), &pal, false, true);
                         egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-                            scrolling_menu(ui, "column-menu", 220.0, |ui| self.column_menu(ui));
+                            scrolling_menu(ui, self.pal, "column-menu", 220.0, |ui| self.column_menu(ui));
                         });
                     }
                 });
@@ -1156,7 +1162,7 @@ impl FileflopApp {
     /// The menu of the folder (or place) being shown: on its empty space with a right-click, and
     /// (`from_path`, with a little more) on the last part of the path in the top bar.
     fn folder_menu(&mut self, ui: &mut Ui, from_path: bool) {
-        scrolling_menu(ui, "folder-menu", FOLDER_MENU_WIDTH, |ui| self.folder_menu_rows(ui, from_path));
+        scrolling_menu(ui, self.pal, "folder-menu", FOLDER_MENU_WIDTH, |ui| self.folder_menu_rows(ui, from_path));
     }
 
     fn folder_menu_rows(&mut self, ui: &mut Ui, from_path: bool) {
@@ -1500,7 +1506,7 @@ impl FileflopApp {
 
     /// The right-click menu of a file or folder (or of the whole selection), wherever it is shown.
     pub(crate) fn item_menu(&mut self, ui: &mut Ui, e: &Entry) {
-        scrolling_menu(ui, "item-menu", ITEM_MENU_WIDTH, |ui| self.item_menu_rows(ui, e));
+        scrolling_menu(ui, self.pal, "item-menu", ITEM_MENU_WIDTH, |ui| self.item_menu_rows(ui, e));
     }
 
     fn item_menu_rows(&mut self, ui: &mut Ui, e: &Entry) {
