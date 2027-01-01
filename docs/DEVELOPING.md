@@ -179,6 +179,47 @@ registry of your own, and the release copies exactly that image to `ghcr.io/eagl
 one in `Cargo.toml` (raise it first). The release asks before it pushes, and stops when `--lab` wasn't run on the
 commit being released. GitHub Actions only run the tests (`.github/workflows/ci.yml`).
 
+## The never-publish list
+
+`scripts/release.sh` stops when a word of `plans/never-publish.txt` is in something about to be published. The file
+is each person's own, in a folder git ignores: it is never committed, and each checkout needs its own copy.
+
+```text
+# One word or phrase per line. A line starting with # is a comment; empty lines are ignored.
+bluefalcon
+Green Otter
+otter@example.com
+
+# "heron" stops a build, except where it stands inside "sheronda".
+heron => sheronda
+```
+
+- A word is found anywhere, also inside a longer word. Capitals don't count (for the letters A to Z only: write an
+  accented word once for each way it may appear). There are no patterns, and a word is not found across a line end.
+- Spaces at the ends are dropped; Windows line ends and a byte order mark are fine. The file is UTF-8.
+- A word shorter than 4 characters is refused: shorter ones turn up by chance in programs and compressed files.
+- A comment has a line of its own; `word # why` is refused.
+- `word => harmless text` allows that word, and no other, where it lies wholly inside that text. The text has to
+  hold the word and be longer than it, capitals don't count, and a word may have several such lines. Every other
+  word still searches the text as it is, so an allowance can't hide it. To drop a word, comment out all its lines.
+
+**Searched:** the files tracked at the commit and their names, the commit messages (with author and committer) since
+the last release tag, the release notes, both platforms' programs and page programs, and Fileflop's own text files in
+the image (the page, the notices, the editors' uncompressed files). A build also searches the files not yet
+committed. The release searches the commit, the notes and the image in your registry once more before it pushes.
+
+**Not searched:** anything compressed (`.br`, `.gz`, zips, most of the editors, text inside PDFs or office files),
+pictures and videos as pictures, text stored as UTF-16, the editors' and crafts' programs, Debian's own packages, and
+what is written on GitHub itself (pull requests, issues, release texts of earlier releases).
+
+Without a list, `--build-only` and `--lab` warn and go on; the release stops unless it is run with `--no-list`.
+A build also stops when a program holds a path of your home folder. To run the check alone, or its tests:
+
+```sh
+scripts/never-publish.sh --require-list --commit HEAD   # the tracked files and the commit messages
+bash scripts/tests/never-publish.sh                     # its tests (made-up words; `cargo test` runs them too)
+```
+
 ## How a request is kept safe
 
 - Every `/api` request except the state (which holds the name and looks), `looks/picture`, making the first admin, and signing in and out needs a session or a key (`ff_session`: `HttpOnly`, `SameSite=Strict`,
@@ -334,6 +375,7 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 | `crates/web/src/widgets.rs`, `theme.rs`, `themes.rs`, `icons.rs` | Drawing: controls, colours and sizes, the 15 extra themes, icons. The control panel's tables: `fit_table` (which columns fit, the rest go under the name), `table_head`, `list_row`, `row_action` and `revoke_step`; a view of one thing: `view_head` (back link, title, pencil, line) and `view_end` (its Remove) |
 | `crates/web/static/` | `index.html` and `start.js`, which load the page (and send uploads, ask before leaving during one, and read pictures with the browser's decoder) |
 | `Dockerfile`, `scripts/release.sh`, `scripts/web.sh` | The image, its release, the page for local runs |
+| `scripts/never-publish.sh` | The release's check for names that must not be published; tests: `scripts/tests/never-publish.sh` |
 | `deploy/` | Examples: Docker Compose and Kubernetes |
 
 ## The page on GitHub Pages

@@ -9,6 +9,10 @@
 #                                    to $IMAGE:<version> and :latest, makes the tag v<version> and the release on
 #                                    GitHub. Builds nothing; asks before it pushes.
 #
+# Each of them stops when a word from plans/never-publish.txt (your own list, never in git; docs/DEVELOPING.md) is in
+# what is tracked, in the commit messages since the last release or in what was built. Without a list the release
+# stops too, unless --no-list says to release unchecked; the other two warn and go on.
+#
 # The version is the one in Cargo.toml. Source and image are in the same place on GitHub ($GH_REPO, the remote
 # "origin"); the release carries the notes of docs/releases/<version>.md.
 #
@@ -27,10 +31,12 @@ LAB_IMAGE="${FILEFLOP_LAB_IMAGE:-}"                    # the registry of your ow
 
 BUILD_ONLY=0
 LAB=0
+NO_LIST=0
 for a in "$@"; do
     case "$a" in
         --build-only) BUILD_ONLY=1 ;;
         --lab) LAB=1 ;;
+        --no-list) NO_LIST=1 ;;
         *) echo "unknown option: $a" >&2; exit 1 ;;
     esac
 done
@@ -45,6 +51,15 @@ V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [ -n "$V" ] || stop "no version found in Cargo.toml"
 TAG="v$V"
 DIST="$ROOT/target/dist"
+NOTES_FILE="docs/releases/$V.md"
+
+never_publish() { scripts/never-publish.sh "$@" || stop "the never-publish check (see above)"; }
+# The files Fileflop puts into its image, out of a tar of the image's files, into a folder. (Not the crafts' programs:
+# they aren't searched, and are big.)
+take_out() { # take_out <folder>
+    mkdir -p "$1"
+    tar -x -f - -C "$1" --exclude 'usr/share/fileflop/crafts' usr/local/bin/fileflop usr/share/fileflop usr/share/doc/fileflop
+}
 
 SHORT="$(git rev-parse --short HEAD)"
 if [ "$BUILD_ONLY" = 0 ]; then
@@ -68,6 +83,20 @@ if [ "$BUILD_ONLY" = 0 ] && [ "$LAB" = 0 ]; then
     crane digest "$LAB_REF" >/dev/null 2>&1 || stop "$LAB_REF isn't there: run scripts/release.sh --lab on this commit first"
     FOUND="$(crane manifest "$LAB_REF" | tr -d ' \n' | grep -o '"architecture":"[a-z0-9]*"' | sort -u | tr '\n' ' ')"
     case "$FOUND" in *amd64*arm64*) ;; *) stop "$LAB_REF isn't for both platforms ($FOUND)" ;; esac
+
+    # Checked again, on what is about to go out: the commit, the notes, and the image in the registry itself.
+    say "Names that must never be published"
+    required=--require-list
+    [ "$NO_LIST" = 0 ] || required=""
+    # shellcheck disable=SC2086
+    never_publish $required --commit HEAD --notes "$NOTES_FILE"
+    LOOK="$(mktemp -d)"; trap 'rm -rf "$LOOK"' EXIT
+    for arch in amd64 arm64; do
+        crane export --platform "linux/$arch" "$LAB_REF" - | take_out "$LOOK/image-$arch" || stop "$LAB_REF ($arch) can't be looked inside"
+    done
+    # shellcheck disable=SC2086
+    never_publish $required --built "$LOOK/image-amd64" --built "$LOOK/image-arm64"
+    rm -rf "$LOOK"; trap - EXIT
 
     echo
     echo "Next: $LAB_REF is copied to $IMAGE:$V and :latest,"
@@ -117,6 +146,10 @@ if [ -n "$(git status --porcelain)" ]; then
     [ "$LAB" = 0 ] || stop "there are changes that aren't committed (the image is named after the commit)"
     echo "Note: there are changes that aren't committed (fine for --build-only)."
 fi
+# (First, before anything is built.)
+notes=()
+[ ! -f "$NOTES_FILE" ] || notes=(--notes "$NOTES_FILE")
+never_publish --commit HEAD --working ${notes[@]+"${notes[@]}"}
 cargo test --workspace --quiet 2>&1 | grep -E "^test result|FAILED|panicked" || true
 cargo test --workspace --quiet >/dev/null 2>&1 || stop "the tests fail"
 
@@ -141,15 +174,8 @@ for arch in amd64 arm64; do
 done
 
 say "Checks on what was built"
-# Nothing of this computer, and nothing from the list of names that must never be published
-# (plans/never-publish.txt: one word or name per line; the file itself is never committed).
-for p in "$DIST"/bin-*/fileflop "$DIST"/bin-amd64/web/*.wasm; do
-    if strings -a "$p" | grep -F -m3 -e "$HOME" -e "/Users/${USER:-nobody}/"; then stop "$p holds a path of this computer"; fi
-    if [ -s plans/never-publish.txt ] && strings -a "$p" | grep -i -F -m3 -f plans/never-publish.txt; then
-        stop "$p holds a name from plans/never-publish.txt"
-    fi
-done
-[ -s plans/never-publish.txt ] || echo "Note: no plans/never-publish.txt, so only this computer's paths were looked for."
+# Nothing of this computer, and no word of the list, in the programs of both platforms and the page's files.
+never_publish --built "$DIST/bin-amd64" --built "$DIST/bin-arm64"
 
 say "Build: the image, both platforms"
 build --platform "$PLATFORMS" --output "type=oci,dest=$DIST/fileflop-$V.oci.tar" -t "$IMAGE:$V"
@@ -202,6 +228,16 @@ for arch in amd64 arm64; do
     [ -z "$bad" ] || stop "in the image for $arch, these crafts' programs don't start, aren't the pinned version, are writable or are without their notices: $bad"
     echo "Crafts' programs in the image for $arch: $(echo $CRAFTS)"
 done
+
+say "Names that must never be published: what is in the images"
+rm -rf "$DIST/looked"
+for arch in amd64 arm64; do
+    inside="$(docker create --platform "linux/$arch" "fileflop:try-$arch")" || stop "the image for $arch can't be looked inside"
+    docker export "$inside" | take_out "$DIST/looked/image-$arch" || { docker rm "$inside" >/dev/null; stop "the image for $arch can't be looked inside"; }
+    docker rm "$inside" >/dev/null
+done
+never_publish --built "$DIST/looked/image-amd64" --built "$DIST/looked/image-arm64"
+rm -rf "$DIST/looked"
 
 say "Made, in target/dist"
 (cd "$DIST" && shasum -a 256 "fileflop-$V.oci.tar" > SHA256SUMS && ls -lh fileflop-* | awk '{print "  " $5 "\t" $9}' && cat SHA256SUMS)
