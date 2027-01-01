@@ -891,7 +891,7 @@
   async function leave(href) {
     if (draft && unkept()) {
       await keepNow();
-      for (let i = 0; i < 30 && expected; i++) await new Promise((go) => setTimeout(go, 100));
+      for (let i = 0; i < 30 && (expected || storing); i++) await new Promise((go) => setTimeout(go, 100));
       await queue;
     }
     const lost = draft ? unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed;
