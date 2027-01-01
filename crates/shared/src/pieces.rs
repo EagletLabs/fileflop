@@ -20,6 +20,14 @@ pub struct Held {
     pub have: u64,
 }
 
+/// What `finish` answers (202) while the server passes a file on to external storage: how much of it has gone,
+/// of how much. `finish` is asked again until it answers what an upload does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Passing {
+    pub passed: u64,
+    pub size: u64,
+}
+
 /// What the page does next for one file going up in pieces.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Next {
@@ -38,6 +46,8 @@ pub enum Heard {
     Held(Held),
     /// The server holds another amount than the page thought (409): go on from there.
     Behind(u64),
+    /// The server has it all and is passing it on (202).
+    Passing,
     /// The upload isn't there (any more): removed after days untouched, or cancelled elsewhere. Started anew.
     Gone,
     /// The connection broke, or the server or a proxy couldn't answer now: wait, then go on.
@@ -81,6 +91,10 @@ impl Pieces {
                 self.failed = 0;
                 self.finishing = false;
             }
+            Heard::Passing => {
+                self.failed = 0;
+                self.have = self.size;
+            }
             Heard::Behind(have) => self.have = have.min(self.size),
             Heard::Gone => {
                 // (Counted as a failure: a server that keeps losing it isn't asked again at once.)
@@ -117,9 +131,9 @@ impl Pieces {
     }
 }
 
-/// Goes up in pieces: a file this big, sent to `/api/upload` (not to external storage, not pasted into a pad).
+/// Goes up in pieces: a file this big, sent to `/api/upload` or to external storage (not pasted into a pad).
 pub fn in_pieces(size: u64, url: &str) -> bool {
-    size > FROM && url.starts_with("/api/upload?") && !url.contains("into=")
+    size > FROM && (url.starts_with("/api/remote/upload?") || url.starts_with("/api/upload?") && !url.contains("into="))
 }
 
 /// The address that starts (or finds again) the upload in pieces of the file `/api/upload?…` would have sent
@@ -192,11 +206,11 @@ mod tests {
     }
 
     #[test]
-    fn only_big_files_into_places_go_in_pieces() {
+    fn only_big_uploads_go_in_pieces() {
         let up = "/api/upload?root=home-u1&dir=%2F&name=film.mov&notes=no";
         assert!(!in_pieces(FROM, up), "32 MB itself goes whole");
         assert!(in_pieces(FROM + 1, up));
-        assert!(!in_pieces(FROM + 1, "/api/remote/upload?mount=m1&path=%2F&name=film.mov"));
+        assert!(in_pieces(FROM + 1, "/api/remote/upload?mount=m1&path=%2F&name=film.mov") && !in_pieces(FROM, "/api/remote/upload?mount=m1&path=%2F&name=film.mov"));
         assert!(!in_pieces(FROM + 1, "/api/upload?root=home-u1&dir=%2F&into=scratchpad&name=a.png"));
         assert_eq!(start_url(up, 40_000_000, 1_700_000_000_000), "/api/upload/start?root=home-u1&dir=%2F&name=film.mov&notes=no&size=40000000&changed=1700000000000");
     }

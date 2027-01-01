@@ -33,6 +33,8 @@ pub const MOST_COPY: u64 = 5 * 1024 * 1024 * 1024;
 pub const MOST_FOLDER_KEYS: usize = 5000;
 /// An upload has at most this many parts (S3's own limit).
 const MOST_PARTS: u64 = 10_000;
+/// The biggest file a bucket takes.
+pub const MOST: u64 = MOST_PARTS * PART as u64;
 
 /// Which store, which bucket, which keys, and the prefix inside the bucket that is the top of the mount.
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -89,7 +91,7 @@ const INTO_ITSELF: &str = "A folder can't be moved into itself.";
 const NO_CONDITION: &str = "The store does not know that request.";
 const TOO_BIG_TO_COPY: &str = "Files over 5 GB can't be renamed or moved in an S3 bucket here. Use another S3 tool for those.";
 const TOO_MANY: &str = "That folder holds more than 5000 files. Rename or move it with another S3 tool.";
-const TOO_BIG: &str = "That file is too big to send to an S3 store (at most 160 GB).";
+pub const TOO_BIG: &str = "That file is too big to send to an S3 store (at most 160 GB).";
 const CANT_SAVE: &str = "Could not save the file on this computer.";
 const CANT_READ: &str = "Could not read the file on this computer.";
 
@@ -272,6 +274,7 @@ pub fn upload(t: &Target, from: &Path, path: &str, other: Option<&str>) -> Resul
         let mut tags = Vec::new();
         let mut buffer = vec![0u8; PART];
         let mut number = 1u32;
+        crate::remote::from_the_start();
         loop {
             let filled = fill(&mut file, &mut buffer).map_err(|_| CANT_READ.to_string())?;
             if filled == 0 {
@@ -281,6 +284,7 @@ pub fn upload(t: &Target, from: &Path, path: &str, other: Option<&str>) -> Resul
             let answer = s.send("PUT", &key, &[("partNumber", &n), ("uploadId", &id)], &[], Some(&buffer[..filled]))?;
             let tag = answer.header("etag").map(str::to_string).ok_or_else(|| STRANGE.to_string())?;
             tags.push((number, tag));
+            crate::remote::went(filled as u64);
             number += 1;
         }
         let mut xml = String::from("<CompleteMultipartUpload>");

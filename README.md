@@ -696,7 +696,7 @@ when your browser provides clipboard files. Pasting text in a field still insert
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
 time left, and Cancel (a file cut off is not kept, except on an FTP account as above; where all or nearly all of it had gone, the card says it
 may have arrived); leaving the page while one runs asks first. Files bigger than
-32 MB use resumable uploads. A smaller file, and any file sent to FTP, S3 or SMB storage that is at most 32 MB, is
+32 MB use resumable uploads. A smaller file is
 sent again whole when the connection drops, and is not stored twice if only the answer was lost. The browser first reads the file in small slices to calculate SHA-256,
 which the server checks before publishing. Pieces vary from 1 to 16 MB, with fewer simultaneous files on
 slow connections. When the connection drops, the card says "Waiting for
@@ -704,6 +704,11 @@ the connection…" and the upload goes on by itself once it is back; after a rel
 the same folder again and it goes on from where it was. A completion receipt kept for 24 hours lets a
 retry recover after a server restart. Across volumes the server copies to a hidden staging file and
 publishes it only when complete. The destination must support exclusive rename or hard links.
+Big files to FTP, S3 and SMB storage go in pieces too: they wait whole in
+`/data/parts`, and the server then passes the file on, the card saying how far that is. That goes on when the page is
+closed; it needs room on the server's disk for the file (twice that for a moment where the storage is encrypted), and
+Cancel no longer stops it once the server has it all. A server stopped meanwhile sends it again when the page asks or
+the same file is chosen again. A file of at most 160 GB goes to S3; to FTP and SMB the server's disk is the limit.
 What has arrived of an unfinished file waits in
 `/data/parts`, outside everyone's files, counts towards the quota of the place it goes to, and is removed after
 three days untouched (Cancel removes it at once; at most 20 unfinished files per person). When you upload several files to the same place at once, each

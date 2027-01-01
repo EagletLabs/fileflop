@@ -1834,25 +1834,45 @@ fn remote_op(mut req: Request, app: &App, user: &User) {
     reply(req, r);
 }
 
+/// May this person upload `name` onto their external storage `id`? The storage, and the name as it will be
+/// asked for. Asked before an upload, and again before every piece of one and before it is passed on.
+pub(crate) fn remote_target(app: &App, user: &User, id: &str, name: &str) -> Result<(Mount, String), Answer> {
+    let m = app.accounts.lock().unwrap().remote_mounts_for(user).into_iter().find(|m| m.id == id).ok_or_else(|| problem(404, "That server isn't one of yours."))?;
+    if !m.writable {
+        return Err(problem(403, LOOK_ONLY));
+    }
+    need(rights(app, user).upload, NO_UPLOAD)?;
+    let name = remote::clean_name(name).ok_or_else(|| bad("That name can't be used."))?;
+    if m.sealed && sealed::shown_name(&name).is_some() {
+        return Err(bad(sealed::OWN_ENDING));
+    }
+    if remote::is_temporary(&name) {
+        return Err(bad(remote::RESERVED));
+    }
+    // Where encrypting is on, nothing is sent without the key: never readable by mistake.
+    if m.encrypt {
+        app.keys.for_sealing().map_err(|e| problem(409, e))?;
+    }
+    Ok((m, name))
+}
+
+/// After a file was sent onto external storage as `name`: the log, and the answer.
+pub(crate) fn sent_out(user: &User, m: &Mount, path: &str, name: &str, besides: Option<String>) -> OpResult {
+    crate::log::file(user, crate::log::Kind::Upload, &m.name, &join(path, name));
+    let mut text = format!("Sent \"{name}\" to {}", there(m));
+    if let Some(besides) = besides {
+        text = format!("{text}. {besides}");
+    }
+    OpResult { text, problems: Vec::new(), select: Vec::new(), meta: Meta::default() }
+}
+
 fn remote_upload(mut req: Request, app: &App, user: &User) {
     let r = (|| {
         let once = match crate::upload_pieces::sent(user, &q(&req, "once"), asked(&req, "remote", &["mount", "path", "name"]))? {
             crate::upload_pieces::Sent::Before(r) => return Ok(r),
             crate::upload_pieces::Sent::Now(once) => once,
         };
-        let m = remote_mount(&req, app, user)?;
-        if !m.writable {
-            return Err(problem(403, LOOK_ONLY));
-        }
-        need(rights(app, user).upload, NO_UPLOAD)?;
-        let name = remote::clean_name(&q(&req, "name")).ok_or_else(|| bad("That name can't be used."))?;
-        if m.sealed && sealed::shown_name(&name).is_some() {
-            return Err(bad(sealed::OWN_ENDING));
-        }
-        if remote::is_temporary(&name) {
-            return Err(bad(remote::RESERVED));
-        }
-        // Where encrypting is on, nothing is sent without the key: never readable by mistake.
+        let (m, name) = remote_target(app, user, &q(&req, "mount"), &q(&req, "name"))?;
         let key = if m.encrypt { Some(app.keys.for_sealing().map_err(|e| problem(409, e))?) } else { None };
         let scratch = Scratch::new()?;
         let tmp = scratch.0.join(&name);
@@ -1867,12 +1887,7 @@ fn remote_upload(mut req: Request, app: &App, user: &User) {
         // A taken name is never replaced: the file gets the next free one ("name (2)"), as in every other place.
         // (500, not 502: the page waits and sends again on 502, which a proxy says, not on the storage's no.)
         let (name, besides) = remote::upload_noting(&m, &tmp, &q(&req, "path"), &name).map_err(|e| problem(500, &e))?;
-        crate::log::file(user, crate::log::Kind::Upload, &m.name, &join(&q(&req, "path"), &name));
-        let mut text = format!("Sent \"{name}\" to {}", there(&m));
-        if let Some(besides) = besides {
-            text = format!("{text}. {besides}");
-        }
-        let result = OpResult { text, problems: Vec::new(), select: Vec::new(), meta: Meta::default() };
+        let result = sent_out(user, &m, &q(&req, "path"), &name, besides);
         if let Some(once) = once {
             once.done(&result);
         }

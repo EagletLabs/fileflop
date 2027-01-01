@@ -14,10 +14,12 @@
 //! again after a reload, the same file goes on too. Such a file keeps its place among `AT_ONCE` from its start to
 //! its finish, so never two pieces of one file go at once.
 //!
+//! Onto external storage such a file goes in pieces to the server, which then passes it on: `finish` answers how
+//! far that is (202) and is asked again until it answers the end. It goes on also when the page is gone.
+//!
 //! A file sent whole (`Whole`) whose connection breaks is waited for in the same way and sent again, also one of
 //! which every byte had gone and only the answer was lost: it carries a name of its own (`once=`), under which
-//! the server stores it once and answers the same again. Bigger files that go whole (to an FTP server, a bucket
-//! or a share) are not sent again.
+//! the server stores it once and answers the same again.
 
 use crate::app::{FileflopApp, Place};
 use crate::lang::{t, tf};
@@ -26,7 +28,7 @@ use crate::net::{self, Body};
 use crate::theme::{font, Pal};
 use crate::widgets::*;
 use eframe::egui::{self, Align2, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui};
-use fileflop_shared::pieces::{self, Heard, Held, Next, Pieces};
+use fileflop_shared::pieces::{self, Heard, Held, Next, Passing, Pieces};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -51,6 +53,8 @@ const WINDOW: f64 = 5.0;
 const STEADY_AFTER: f64 = 3.0;
 /// and changes on the card at most this often.
 const SHOWN_EVERY: f64 = 1.0;
+/// While the server passes a file on to external storage, it is asked this often how far it is (seconds).
+const ASK_PASSING: f64 = 1.0;
 /// "Going on at 62 %" shows this many seconds after the connection is back.
 const GOING_ON_FOR: f64 = 4.0;
 /// After this long without getting anything through, the card says so.
@@ -112,6 +116,8 @@ pub struct Batch {
     pub gap: Option<Gap>,
     /// The files that lost their connection and aren't moving again yet.
     waiting: Vec<usize>,
+    /// Files that are all at the server, which is passing them on to external storage: how much has gone.
+    passing: Vec<(usize, u64)>,
     /// The files that have lost their connection and not arrived since.
     troubled: Vec<usize>,
     /// Since when no file that waited has arrived, nor a piece of one got through (seconds since the start).
@@ -552,6 +558,7 @@ fn sort(asked: Asked, answer: &Result<(u16, Vec<u8>), String>) -> Option<Heard> 
     let held = |b: &[u8]| serde_json::from_slice::<Held>(b).ok();
     match (answer, asked) {
         (Ok((200, _)), Asked::Finish) => None,
+        (Ok((202, b)), Asked::Finish) => Some(if serde_json::from_slice::<Passing>(b).is_ok() { Heard::Passing } else { Heard::Cut }),
         (Ok((200, b)), _) => Some(held(b).map(Heard::Held).unwrap_or(Heard::Cut)),
         (Ok((409, b)), _) => Some(held(b).map(|h| Heard::Behind(h.have)).unwrap_or(Heard::Cut)),
         (Ok((404, _)), Asked::Piece(_) | Asked::Finish) => Some(Heard::Gone),
@@ -611,6 +618,19 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
             }
         }
     }
+    if what == Heard::Passing {
+        let passed = answer.as_ref().ok().and_then(|(_, b)| serde_json::from_slice::<Passing>(b).ok()).map_or(0, |p| p.passed);
+        ch.plan.heard(what);
+        let (batch, i, later) = (ch.batch, ch.i, ch.later.clone());
+        later(Box::new(move |app: &mut FileflopApp| app.upload_passing(batch, i, passed)));
+        drop(ch);
+        let c = c.clone();
+        net::spawn(async move {
+            net::pause((ASK_PASSING * 1000.0) as i32).await;
+            step(&c);
+        });
+        return;
+    }
     let was_waiting = ch.plan.failed > 0;
     if let Heard::Held(h) = &what {
         ch.last_id = Some(h.id.clone());
@@ -640,7 +660,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
 impl Batch {
     pub fn new(id: u64, after: After, names: Vec<String>, sizes: Vec<u64>) -> Batch {
         let n = names.len();
-        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), troubled: Vec::new(), line: Rc::default() }
+        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), passing: Vec::new(), troubled: Vec::new(), line: Rc::default() }
     }
 
     pub fn total(&self) -> u64 {
@@ -1031,6 +1051,24 @@ impl FileflopApp {
         }
     }
 
+    /// A file is all at the server, and `passed` bytes of it have gone on to the storage.
+    fn upload_passing(&mut self, id: u64, i: usize, passed: u64) {
+        let Some(b) = self.uploads.find(id) else { return };
+        if b.states[i] != State::Sending {
+            return;
+        }
+        b.sent[i] = b.sizes[i];
+        b.passing.retain(|(j, _)| *j != i);
+        b.passing.push((i, passed));
+        if b.waiting.contains(&i) {
+            b.waiting.retain(|j| *j != i);
+        }
+        if b.waiting.is_empty() {
+            b.gap = None;
+            b.failing_since = None;
+        }
+    }
+
     /// A file lost its connection and waits to go on.
     fn upload_waiting(&mut self, id: u64, i: usize, reported: Option<(u64, f64)>) {
         let Some(b) = self.uploads.find(id) else { return };
@@ -1079,6 +1117,7 @@ impl FileflopApp {
         }
         let waited = b.waiting.contains(&i);
         b.waiting.retain(|j| *j != i);
+        b.passing.retain(|(j, _)| *j != i);
         // (A file stopped by Cancel whose answer was already on its way: what the server said counts.)
         if !matches!(b.states[i], State::Sending | State::Stopped) {
             return;
@@ -1423,10 +1462,12 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
         reading_text(b.names.len())
     } else if b.total() > 0 { format!("{} %  ·  {}", (fraction * 100.0).floor() as u32, tf("{sent} of {total}", &[("sent", &human_size(b.sent_total())), ("total", &human_size(b.total()))])) } else { tf("{arrived} of {files}", &[("arrived", &b.arrived()), ("files", &files(b.names.len()))]) };
     // Everything sent, the answer not there yet: the server is putting the file in its place.
-    let right_words = if b.finishing() {
-        t("Finishing…").to_string()
-    } else if let Some(words) = gap_words(b.gap.as_ref(), b.failing_since, now) {
+    let right_words = if let Some(words) = gap_words(b.gap.as_ref(), b.failing_since, now) {
         words
+    } else if let Some((i, passed)) = b.passing.first() {
+        passing_text(*passed, b.sizes[*i])
+    } else if b.finishing() {
+        t("Finishing…").to_string()
     } else {
         match (b.rate(now), b.left(now)) {
             (Some(r), Some(l)) => format!("{}  ·  {}", speed(r), time_left(l)),
@@ -1438,6 +1479,12 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
     let g = elided(ui.painter(), &left_words, font(12.5), pal.subtle, line.width() - right.width() - 8.0);
     ui.painter().galley(egui::pos2(line.min.x, line.center().y - g.size().y / 2.0), g, pal.subtle);
     press
+}
+
+/// "Passing it on to the storage… 40 %".
+pub fn passing_text(passed: u64, size: u64) -> String {
+    let percent = if size == 0 { 0 } else { (passed.min(size) as f64 * 100.0 / size as f64).floor() as u32 };
+    tf("Passing it on to the storage… {n} %", &[("n", &percent)])
 }
 
 /// What the card says of a file in pieces that lost its connection, in place of the speed.
@@ -1940,6 +1987,26 @@ mod tests {
         assert_eq!(gap_words(Some(&Gap::Waiting), Some(1.0), 10.0).as_deref(), Some("Waiting for the connection…"));
         assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), None, 12.0).as_deref(), Some("Going on at 62 %"));
         assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), None, 10.0 + GOING_ON_FOR), None, "then the speed again");
+    }
+
+    #[test]
+    fn a_big_file_onto_external_storage_goes_in_pieces_and_says_how_far_it_is_passed_on() {
+        let url = "/api/remote/upload?mount=m&path=docs&name=big.bin";
+        assert!(pieces::in_pieces(pieces::FROM + 1, url) && !pieces::in_pieces(pieces::FROM, url));
+        assert_eq!(pieces::start_url(url, 40_000_000, 7), "/api/upload/start?mount=m&path=docs&name=big.bin&size=40000000&changed=7");
+        let passing = serde_json::to_vec(&Passing { passed: 10, size: 40 }).unwrap();
+        assert_eq!(sort(Asked::Finish, &Ok((202, passing.clone()))), Some(Heard::Passing));
+        assert_eq!(passing_text(10, 40), "Passing it on to the storage… 25 %");
+        let mut c = batch(&[40]);
+        c.states = vec![State::Sending];
+        let mut app = signed_in();
+        let id = c.id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0, None);
+        app.upload_passing(id, 0, 10);
+        let b = &app.uploads.batches[0];
+        assert_eq!((b.gap.clone(), b.sent[0], b.passing.clone()), (None, 40, vec![(0, 10)]));
+        assert!(b.finishing(), "all is at the server: Cancel is not offered");
     }
 
     #[test]

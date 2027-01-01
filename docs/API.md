@@ -62,6 +62,10 @@ kept.
 curl -s -H "Authorization: Bearer $KEY" -H "X-Fileflop: 1" --data-binary @report.txt "$FF/api/upload?root=$ROOT&dir=/&name=report.txt" | jq -r .text
 ```
 
+**A big file onto FTP, S3 or SMB storage** goes the same way: `upload/start?mount=…&path=…&name=…&size=…&changed=…`,
+the pieces, then `finish`. The server holds the file and passes it on: `finish` answers 202 with `passed` and `size`
+while it does, and is asked again until it answers 200 or why not. It goes on without being asked.
+
 **A big file in pieces** that goes on where it stopped: `upload/start` (the same `root`, `dir`, `name`, `sub`, with
 `size` in bytes and any number as `changed`) answers `{"id":…,"have":…}`: the bytes the server has. Send the rest
 in pieces to `upload/piece?id=…&at=<have>` (each answers the new `have`; a piece at another offset gets 409 and

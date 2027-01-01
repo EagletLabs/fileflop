@@ -13,6 +13,8 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 
 use crate::accounts::{Mount, MountKind};
@@ -195,6 +197,52 @@ pub struct Candidate {
     /// The other spelling of the same file (with or without `.ffenc`), which takes the name too.
     pub other: Option<String>,
     _mine: Name,
+}
+
+/// What one who waits for a long send hears of it, on the thread that sends.
+pub struct Watch {
+    /// The bytes of the file that have gone to the storage.
+    pub sent: Arc<AtomicU64>,
+    /// A file that is whole under a temporary name is about to get its own: (temporary path, path).
+    pub naming: Box<dyn Fn(&str, &str)>,
+}
+
+thread_local! {
+    static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tells `watch` of everything this thread sends from now on, until `unwatch`.
+pub fn watch(watch: Watch) {
+    WATCH.with(|w| *w.borrow_mut() = Some(watch));
+}
+
+pub fn unwatch() {
+    WATCH.with(|w| w.borrow_mut().take());
+}
+
+/// (From the senders.) A send of the file starts from its beginning.
+pub(crate) fn from_the_start() {
+    WATCH.with(|w| w.borrow().as_ref().map(|w| w.sent.store(0, Ordering::Relaxed)));
+}
+
+pub(crate) fn went(bytes: u64) {
+    WATCH.with(|w| w.borrow().as_ref().map(|w| w.sent.fetch_add(bytes, Ordering::Relaxed)));
+}
+
+pub(crate) fn naming(temp: &str, path: &str) {
+    WATCH.with(|w| {
+        if let Some(w) = w.borrow().as_ref() {
+            (w.naming)(temp, path);
+        }
+    });
+}
+
+/// Whether a send that was stopped between giving a file its name and hearing of it did arrive: the temporary
+/// name is gone and `path` holds a file of `size` bytes.
+pub fn arrived(m: &Mount, temp: &str, path: &str, size: u64) -> bool {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let temp = temp.rsplit('/').next().unwrap_or(temp);
+    list_stored(m, dir).is_ok_and(|all| !all.iter().any(|e| e.name == temp) && all.iter().any(|e| e.name == name && !e.is_dir && e.size == size))
 }
 
 /// Sends a local file into the folder `dir` under `name`, or when that is taken under the next free one

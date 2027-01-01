@@ -204,11 +204,12 @@ pub enum Sent {
 /// Sends a local file to the server under the temporary name `temp`, then renames it to the first name of
 /// `next` that is free. FTP has no "rename only if new": something
 /// put there from outside between the question and the rename would still be replaced.
-pub fn upload(target: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Option<Candidate>) -> Result<Sent, String> {
-    let temp = item_path(target, temp)?;
+pub fn upload(target: &Target, from: &Path, temp_path: &str, next: &mut dyn FnMut() -> Option<Candidate>) -> Result<Sent, String> {
+    let temp = item_path(target, temp_path)?;
     let mut file = to_send(from)?;
     // (The name a rename is asking for: an answer that gets lost leaves it unknown whether it was done.)
     let mut renaming: Option<(String, String)> = None;
+    let temp_said = temp_path;
     let sent = session(target, |ftp| {
         store(ftp, &temp, &mut file, &mut || {})?;
         while let Some(c) = next() {
@@ -218,6 +219,7 @@ pub fn upload(target: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -
                 continue;
             }
             renaming = Some((item.clone(), c.shown.clone()));
+            crate::remote::naming(temp_said, &c.path);
             match ftp.rename(temp.as_str(), item.as_str()) {
                 Ok(()) => return Ok(Sent::As(c.shown)),
                 // (A refusal for good. "Try again later", a 4xx, says nothing of what this account may do.)
@@ -285,6 +287,7 @@ fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File, took: &mut dyn Fn
     let no = said_no("The FTP server did not take the file. You may not be allowed to put files there.");
     let mut data = ftp.put_with_stream(item).map_err(&no)?;
     took();
+    crate::remote::from_the_start();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let count = match file.read(&mut buffer) {
@@ -295,6 +298,7 @@ fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File, took: &mut dyn Fn
         };
         data.write_all(&buffer[..count])
             .map_err(|error| no(FtpError::ConnectionError(error)))?;
+        crate::remote::went(count as u64);
     }
     ftp.finalize_put_stream(data).map_err(&no)
 }
@@ -806,6 +810,12 @@ pub(crate) mod tests {
 
         pub(crate) fn start() -> StandIn {
             StandIn(Server::start(Setup::new(Feat::Mlsd)))
+        }
+        /// One that answers a file stored only after this long.
+        pub(crate) fn slow(time: Duration) -> StandIn {
+            let mut setup = Setup::new(Feat::Mlsd);
+            setup.stall_stor = Some(time);
+            StandIn(Server::start(setup))
         }
         pub(crate) fn port(&self) -> u16 {
             self.0.port
