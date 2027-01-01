@@ -9,6 +9,12 @@
 
 ARG RUST_VERSION=1.95.0
 ARG DEBIAN=trixie
+# LibreOffice is the biggest part (pictures of office documents); WITH_OFFICE=0 leaves it out.
+ARG WITH_OFFICE=1
+# The Debian packages of the image: the helper programs Fileflop looks for, and what they need. (libvips-tools is
+# listed to notice a new version of it; only one program is taken out of it, see below.)
+ARG PACKAGES="ca-certificates tini ffmpeg ghostscript imagemagick libvips42t64"
+ARG OFFICE_PACKAGES="libreoffice-core-nogui libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui"
 
 # ---- Build: the server for the target platform, the web page once --------------------------------------------
 FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-${DEBIAN} AS build
@@ -73,44 +79,86 @@ COPY --from=build /out/ /
 # the real one with `--build-context notices=target/dist/notices`, so a plain `docker build .` still works.
 FROM scratch AS notices
 
+# ---- Which Debian packages there are today -------------------------------------------------------------------------
+# The names and versions the image would get. The packages' layer below is made again only when this list (or the
+# base) changes, not for every version of Fileflop, so an update doesn't download some hundred megabytes of the same
+# programs. scripts/release.sh gives PACKAGES_CHECKED a new value each time, so Debian is asked on every release.
+FROM debian:${DEBIAN}-slim AS packages
+ARG PACKAGES_CHECKED
+ARG WITH_OFFICE
+ARG PACKAGES
+ARG OFFICE_PACKAGES
+RUN apt-get update \
+ && if [ "$WITH_OFFICE" = 1 ]; then PACKAGES="$PACKAGES $OFFICE_PACKAGES"; fi \
+ && apt-get -s install --no-install-recommends $PACKAGES libvips-tools > /tmp/plan \
+ && awk '$1 == "Inst" { print $2, $3 }' /tmp/plan | sort > /packages.list && [ -s /packages.list ]
+
 # ---- Run ------------------------------------------------------------------------------------------------------
+# What changes rarely comes first, and every COPY is `--link`: a layer of its own, the same as long as its files
+# are, so a person who updates downloads only what is new.
 FROM debian:${DEBIAN}-slim
-ARG VERSION=dev
-# LibreOffice is the biggest part (pictures of office documents); WITH_OFFICE=0 leaves it out.
-ARG WITH_OFFICE=1
+ARG WITH_OFFICE
+ARG PACKAGES
+ARG OFFICE_PACKAGES
 
 LABEL org.opencontainers.image.title="Fileflop" \
       org.opencontainers.image.description="Fileflop - your files, tidy and close at hand" \
       org.opencontainers.image.source="https://github.com/EagletLabs/fileflop" \
-      org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.version="${VERSION}"
+      org.opencontainers.image.licenses="Apache-2.0"
 
 # The helpers Fileflop looks for, by their program names: thumbnails of videos, PDFs, pictures, office documents.
 # ImageMagick gets Fileflop's own policy (docker/imagemagick-policy.xml): no format that reads other files or the
 # network. The build stops when there is no ImageMagick policy to replace.
+#
+# Two things are left out that nothing here uses:
+#  - libvips-tools asks for Python, for a script Fileflop doesn't call. Only `vipsthumbnail` is taken from it.
+#  - ffmpeg's package brings Mesa's 3D drivers and with them LLVM (some 200 MB). They are loaded only to draw with
+#    OpenGL on a screen or a graphics card; the server's ffmpeg never does. Their files are removed, the packages stay
+#    listed, so `apt-get install` in an image built on this one works as before.
+COPY --from=packages /packages.list /usr/share/doc/fileflop/packages.list
 COPY docker/imagemagick-policy.xml /tmp/imagemagick-policy.xml
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tini ffmpeg ghostscript imagemagick libvips-tools \
- && if [ "$WITH_OFFICE" = 1 ]; then apt-get install -y --no-install-recommends libreoffice-core-nogui libreoffice-writer-nogui \
-        libreoffice-calc-nogui libreoffice-impress-nogui; fi \
- && rm -rf /var/lib/apt/lists/* \
+ && if [ "$WITH_OFFICE" = 1 ]; then PACKAGES="$PACKAGES $OFFICE_PACKAGES"; fi \
+ && apt-get install -y --no-install-recommends $PACKAGES \
+ && mkdir /tmp/vips && cd /tmp/vips \
+ && apt-get download "libvips-tools=$(dpkg-query -W -f='${Version}' libvips42t64)" \
+ && dpkg-deb -x libvips-tools_*.deb files \
+ && cp files/usr/bin/vipsthumbnail /usr/bin/ && cp -r files/usr/share/doc/libvips-tools /usr/share/doc/ \
+ && cd / && rm -rf /tmp/vips \
+ && L="/usr/lib/$(uname -m)-linux-gnu" \
+ && rm -r "$L"/libLLVM* "$L"/libz3.so* "$L"/libgallium* "$L"/libGLX_mesa.so* "$L"/dri "$L"/gbm \
+ && for p in ffmpeg gs magick vipsthumbnail; do \
+        if ldd "$(command -v $p)" | grep 'not found'; then echo "$p misses a library" >&2; exit 1; fi; \
+    done \
+ && ffmpeg -version > /dev/null && vipsthumbnail --version > /dev/null \
+ && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/*.log /var/cache/debconf/*-old \
  && set -- /etc/ImageMagick-*/policy.xml && [ -f "$1" ] \
  && for p in "$@"; do cp /tmp/imagemagick-policy.xml "$p"; done && rm /tmp/imagemagick-policy.xml \
  && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin fileflop \
  && mkdir -p /data && chown fileflop:fileflop /data
 
-# The editors: owned by root, read-only for Fileflop. Their licences and notices beside Fileflop's own.
-COPY --from=editors /out/editors /usr/share/fileflop/editors
-COPY --from=editors /out/notices /usr/share/doc/fileflop/editors
-# The crafts' programs for agents: the same, each with the notices of its own package.
-COPY --from=crafts /out/crafts /usr/share/fileflop/crafts
-COPY --from=crafts /out/notices /usr/share/doc/fileflop/crafts
-COPY --from=build /out/fileflop /usr/local/bin/fileflop
-COPY --from=build /out/web /usr/share/fileflop/web
-COPY LICENSE THIRD-PARTY.md /usr/share/doc/fileflop/
-COPY assets/fonts/OFL-*.txt /usr/share/doc/fileflop/licenses/
-COPY crates/draw/LICENSE crates/draw/licenses/*.txt /usr/share/doc/fileflop/licenses/draw/
-COPY --from=notices / /usr/share/doc/fileflop/
+# The crafts' programs for agents and the editors: owned by root, read-only for Fileflop, one layer each. Their
+# licences and notices beside Fileflop's own.
+COPY --link --from=crafts /out/crafts/wordcraft-cli /usr/share/fileflop/crafts/wordcraft-cli
+COPY --link --from=crafts /out/crafts/gridcraft-cli /usr/share/fileflop/crafts/gridcraft-cli
+COPY --link --from=crafts /out/crafts/deckcraft-cli /usr/share/fileflop/crafts/deckcraft-cli
+COPY --link --from=crafts /out/crafts/pdfcraft-cli /usr/share/fileflop/crafts/pdfcraft-cli
+COPY --link --from=editors /out/editors/wordcraft /usr/share/fileflop/editors/wordcraft
+COPY --link --from=editors /out/editors/gridcraft /usr/share/fileflop/editors/gridcraft
+COPY --link --from=editors /out/editors/deckcraft /usr/share/fileflop/editors/deckcraft
+COPY --link --from=editors /out/editors/pdfcraft /usr/share/fileflop/editors/pdfcraft
+COPY --link --from=crafts /out/notices /usr/share/doc/fileflop/crafts
+COPY --link --from=editors /out/notices /usr/share/doc/fileflop/editors
+COPY --link --from=build /out/fileflop /usr/local/bin/fileflop
+COPY --link --from=build /out/web /usr/share/fileflop/web
+COPY --link LICENSE THIRD-PARTY.md /usr/share/doc/fileflop/
+COPY --link assets/fonts/OFL-*.txt /usr/share/doc/fileflop/licenses/
+COPY --link crates/draw/LICENSE crates/draw/licenses/*.txt /usr/share/doc/fileflop/licenses/draw/
+COPY --link --from=notices / /usr/share/doc/fileflop/
+
+# (Down here: a value given before the packages' step would make that layer again for every version.)
+ARG VERSION=dev
+LABEL org.opencontainers.image.version="${VERSION}"
 
 ENV FILEFLOP_DATA=/data \
     FILEFLOP_ADDR=0.0.0.0:8080 \

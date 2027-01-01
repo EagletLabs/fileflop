@@ -130,8 +130,10 @@ mkdir -p "$DIST/notices"
 cargo about generate --no-default-features -c scripts/about.toml scripts/about.hbs -o "$DIST/notices/THIRD-PARTY-LIBRARIES.txt"
 
 docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
+# (Debian is asked again for its packages on each run; their layer is made anew only when they have changed.)
+CHECKED="$(date -u +%Y%m%dT%H%M%S)"
 build() { # build <more buildx options...>
-    docker buildx build --builder "$BUILDER" --build-arg VERSION="$V" \
+    docker buildx build --builder "$BUILDER" --build-arg VERSION="$V" --build-arg PACKAGES_CHECKED="$CHECKED" \
         --build-context notices="$DIST/notices" "$@" .
 }
 
