@@ -181,8 +181,10 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 
 ## The never-publish list
 
-`scripts/release.sh` stops when a word of `plans/never-publish.txt` is in something about to be published. The file
-is each person's own, in a folder git ignores: it is never committed, and each checkout needs its own copy.
+`scripts/release.sh` stops when a word of `plans/never-publish.txt` is in something about to be published, and the
+pre-push hook below stops a push. The file is each person's own, in a folder git ignores: it is never committed. The
+check looks for it in the main checkout first, so one list there guards every worktree; without one there, the
+checkout's own is used. The second file below is taken from the same folder.
 
 ```text
 # One word or phrase per line. A line starting with # is a comment; empty lines are ignored.
@@ -195,31 +197,62 @@ heron => sheronda
 ```
 
 - A word is found anywhere, also inside a longer word. Capitals don't count (for the letters A to Z only: write an
-  accented word once for each way it may appear). There are no patterns, and a word is not found across a line end.
+  accented word once for each way it may appear). There are no patterns.
+- A phrase (a line with spaces) is also found across a line end (also between commented or quoted lines), with
+  several spaces, a hard space, `-`, `_` or `%20` between its words. It is not found when the words are written
+  together (`greenotter`) or joined by something else (`.`, `+`, `/`): list those too, or list the telling word alone.
 - Spaces at the ends are dropped; Windows line ends and a byte order mark are fine. The file is UTF-8.
+- Refused, because the line would silently never match: a tab or other control character, and characters that can't
+  be seen or only look like a space (hard space, zero-width space, soft hyphen and the like).
+- Warned about, by line number: quotes around a word, words separated by commas, a note at the end, a list mark.
 - A word shorter than 4 characters is refused: shorter ones turn up by chance in programs and compressed files.
 - A comment has a line of its own; `word # why` is refused.
 - `word => harmless text` allows that word, and no other, where it lies wholly inside that text. The text has to
   hold the word and be longer than it, capitals don't count, and a word may have several such lines. Every other
-  word still searches the text as it is, so an allowance can't hide it. To drop a word, comment out all its lines.
+  word still searches the text as it is, so an allowance can't hide it. An allowance hides everything its text
+  matches, so keep it long. To drop a word, comment out all its lines.
 - Such allowances may also stand in a second file, `plans/never-publish-allow.txt`, so that the list itself stays
   only words. It takes `word => harmless text` lines and comments, nothing else; a line for a word the list doesn't
   have does nothing.
 
-**Searched:** the files tracked at the commit and their names, the commit messages (with author and committer) since
-the last release tag, the release notes, both platforms' programs and page programs, and Fileflop's own text files in
-the image (the page, the notices, the editors' uncompressed files). A build also searches the files not yet
-committed. The release searches the commit, the notes and the image in your registry once more before it pushes.
+**Searched by the release and by builds:** the files tracked at the commit and their names; everything in the commits
+since the last release (each file as it was in any of them, also one removed again, the names, the messages with
+author and committer); the release notes; both platforms' programs and page programs; Fileflop's own text files in
+the image; the image's settings, labels and build record. The release also checks the name and e-mail its tag will
+carry, looks at the image by its digest and copies that digest, and tags the commit it checked. A build also searches
+the files not yet committed. "Last release" means a `v` tag that `origin` has and the commit comes after; when
+`origin` can't be asked, every commit is searched.
 
 **Not searched:** anything compressed (`.br`, `.gz`, zips, most of the editors, text inside PDFs or office files),
-pictures and videos as pictures, text stored as UTF-16, the editors' and crafts' programs, Debian's own packages, and
-what is written on GitHub itself (pull requests, issues, release texts of earlier releases).
+pictures and videos as pictures, text stored as UTF-16 or encoded (base64, `&#64;`), the editors' and crafts'
+programs, Debian's own packages, what is inside a submodule, and what is written on GitHub itself (pull requests,
+issues, release texts of earlier releases).
 
 Without a list, `--build-only` and `--lab` warn and go on; the release stops unless it is run with `--no-list`.
-A build also stops when a program holds a path of your home folder. To run the check alone, or its tests:
+A build also stops when a program or the build record holds a path of your home folder.
+
+### Before every push: the hook
+
+The repository is public, and the release needs `main` to be pushed already: for files and messages the release
+check comes too late. `scripts/hooks/pre-push` runs the check on exactly what a push would make public (the new
+commits, the names of branches and tags, tag messages), for any branch, and stops the push on a hit or when there
+is no list. Switch it on once, in the main checkout; the setting is shared with its worktrees:
 
 ```sh
-scripts/never-publish.sh --require-list --commit HEAD   # the tracked files and the commit messages
+git config core.hooksPath "$(pwd)/scripts/hooks"   # an absolute path: see below
+```
+
+- Use the absolute path. With a relative one, a worktree whose branch lacks `scripts/hooks` runs no hook at all,
+  without a word. Even so, the hook is gone while the main checkout is on a branch from before it was added.
+- It replaces the hooks in `.git/hooks`.
+- `git push --no-verify` goes around it. Pushes made elsewhere (GitHub's web pages, another computer without the
+  hook) aren't checked.
+- What is "new" is judged from the remote's branches as last fetched.
+
+To run the check alone, or its tests:
+
+```sh
+scripts/never-publish.sh --require-list --commit HEAD   # the tracked files and the commits since the last release
 bash scripts/tests/never-publish.sh                     # its tests (made-up words; `cargo test` runs them too)
 ```
 
@@ -378,7 +411,7 @@ bash scripts/tests/never-publish.sh                     # its tests (made-up wor
 | `crates/web/src/widgets.rs`, `theme.rs`, `themes.rs`, `icons.rs` | Drawing: controls, colours and sizes, the 15 extra themes, icons. The control panel's tables: `fit_table` (which columns fit, the rest go under the name), `table_head`, `list_row`, `row_action` and `revoke_step`; a view of one thing: `view_head` (back link, title, pencil, line) and `view_end` (its Remove) |
 | `crates/web/static/` | `index.html` and `start.js`, which load the page (and send uploads, ask before leaving during one, and read pictures with the browser's decoder) |
 | `Dockerfile`, `scripts/release.sh`, `scripts/web.sh` | The image, its release, the page for local runs |
-| `scripts/never-publish.sh` | The release's check for names that must not be published; tests: `scripts/tests/never-publish.sh` |
+| `scripts/never-publish.sh`, `scripts/hooks/pre-push`, `scripts/release-publish.sh` | The check for names that must not be published, the hook that runs it before a push, and the release's publishing steps; tests: `scripts/tests/never-publish.sh` |
 | `deploy/` | Examples: Docker Compose and Kubernetes |
 
 ## The page on GitHub Pages

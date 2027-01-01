@@ -51,7 +51,9 @@ TOP="$(git rev-parse --show-toplevel)" || bad "not in a git repository"
 # The list is looked for in the main checkout first, so that one list guards every worktree.
 PLANS_IN="$TOP"
 common="$(cd "$TOP" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" || bad "the repository's own folder wasn't found"
-if [ "${common##*/}" = .git ] && [ -e "${common%/.git}/$LIST_NAME" ]; then PLANS_IN="${common%/.git}"; fi
+if [ "${common##*/}" = .git ] && { [ -e "${common%/.git}/$LIST_NAME" ] || [ ! -e "$TOP/$LIST_NAME" ]; }; then
+    PLANS_IN="${common%/.git}"
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

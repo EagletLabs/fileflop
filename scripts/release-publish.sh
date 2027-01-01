@@ -22,7 +22,8 @@ take_record() { # take_record <name@digest> <folder>
         n=$((n + 1))
         crane manifest "$name@$child" > "$2/manifest-$n.json" || return 1
         if grep -q 'in-toto' "$2/manifest-$n.json"; then
-            for blob in $(digests < "$2/manifest-$n.json"); do
+            # (Its settings and layers only: it also names the image it is about, which is no blob.)
+            for blob in $(tr -d ' \n' < "$2/manifest-$n.json" | grep -o -e '"config":{[^}]*}' -e '"layers":\[[^]]*\]' | digests); do
                 crane blob "$name@$blob" > "$2/build-record-$n-${blob#sha256:}.json" || return 1
             done
         else

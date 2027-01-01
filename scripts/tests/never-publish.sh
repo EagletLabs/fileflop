@@ -227,10 +227,10 @@ publishing() { # publishing <what to do between the check and the copy>
                 export) tar -c -f - -C "$T/img" usr ;;
                 manifest) case "$2" in
                     *@sha256:c1) echo '{"config": {"digest": "sha256:cf"}, "layers": []}' ;;
-                    *@sha256:a7) echo '{"config": {"digest": "sha256:a0"}, "layers": [{"mediaType": "application/vnd.in-toto+json", "digest": "sha256:b0"}]}' ;;
+                    *@sha256:a7) echo '{"config": {"digest": "sha256:a0"}, "layers": [{"mediaType": "application/vnd.in-toto+json", "digest": "sha256:b0", "annotations": {"a": "b"}}], "subject": {"digest": "sha256:c1"}}' ;;
                     *) echo '{"manifests": [{"digest": "sha256:c1"}, {"digest": "sha256:a7"}]}' ;;
                     esac ;;
-                blob) case "$2" in *sha256:b0) cat "$T/record-says" 2>/dev/null || echo '{}' ;; *) cat "$T/settings-say" 2>/dev/null || echo '{}' ;; esac ;;
+                blob) case "$2" in *sha256:c1) return 1 ;; *sha256:b0) cat "$T/record-says" 2>/dev/null || echo '{}' ;; *) cat "$T/settings-say" 2>/dev/null || echo '{}' ;; esac ;;
                 copy) case "$2" in *@*) echo "${2#*@}" >> "$T/copied" ;; *) echo "sha256:$(cat "$T/tag-points-at")" >> "$T/copied" ;; esac ;;
                 tag) echo "tagged $2" >> "$T/latest" ;;
             esac
