@@ -495,13 +495,7 @@ impl FileflopApp {
         ui.allocate_ui_with_layout(egui::vec2(width, 56.0), Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(12.0);
             ui.spacing_mut().item_spacing.x = 6.0;
-            let image = egui::Image::new(&logo).fit_to_exact_size(egui::vec2(24.0, 24.0));
-            let mark = if width < 700.0 { egui::Button::image(image) } else { egui::Button::image_and_text(image, RichText::new(&site).font(font(14.5)).color(pal.text)) };
-            let mark = ui.add(mark.frame(false));
-            let back = t("Back to Fileflop").replace("Fileflop", &site);
-            mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &back));
-            home = mark.on_hover_text(&back).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-            ui.add_space(6.0);
+            home = logo_back(ui, &logo, &site, width, &pal);
             if icon_button(ui, Icon::Left, t("Close (Esc)"), &pal, false, true).clicked() {
                 close = true;
             }
@@ -1126,6 +1120,19 @@ fn md_tools(ui: &mut Ui, pal: &Pal) -> Option<Tool> {
 }
 
 /// The address of the folder a file is in, with the file selected.
+/// Fileflop's logo (and name, where there is room) in the upper left of a full-page view: the way back.
+pub(crate) fn logo_back(ui: &mut Ui, logo: &egui::TextureHandle, site: &str, width: f32, pal: &theme::Pal) -> bool {
+    let image = egui::Image::new(logo).fit_to_exact_size(egui::vec2(24.0, 24.0));
+    let mark = if width < 700.0 { egui::Button::image(image) } else { egui::Button::image_and_text(image, RichText::new(site).font(font(14.5)).color(pal.text)) };
+    let mark = ui.add(mark.frame(false));
+    let back = t("Back to Fileflop").replace("Fileflop", site);
+    mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &back));
+    let went = mark.on_hover_text(&back).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    ui.add_space(6.0);
+    went
+}
+
+/// The folder with the file selected.
 pub(crate) fn home_address(root: &str, dir: &std::path::Path, name: &str) -> String {
     let mut out = format!("#/files/{}", crate::net::encode(root));
     for part in dir.to_string_lossy().split('/').filter(|p| !p.is_empty()) {

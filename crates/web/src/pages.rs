@@ -620,22 +620,27 @@ impl FileflopApp {
         let has_switch = is_md || v.shaped.ready();
         let may_edit = self.may_edit_text(&e);
         // A narrow window has the switch on a line of its own, under the bar.
-        let bar = ui.available_width();
+        // (The bar less what the logo, and beside it the name where there is room, takes.)
+        let full = ui.available_width();
+        let bar = full - if full < 700.0 { 34.0 } else { 110.0 };
         let switch_below = has_switch && bar < 780.0;
         // (The switch in the bar takes this much of it.)
         let switch = if has_switch && !switch_below { 200.0 } else { 0.0 };
         // In a narrow window the size and date, then "3 of 9", give way to the name; the size and date also to
         // words being found.
         let finding = is_text && v.find.open;
-        let (show_meta, show_count) = (bar >= if finding { 1150.0 } else { 820.0 } + switch, bar >= 600.0);
+        let (mut show_meta, show_count) = (bar >= if finding { 1150.0 } else { 820.0 } + switch, bar >= 600.0);
         let position = {
             let files: Vec<&Entry> = self.items.iter().filter(|x| !x.is_dir).collect();
             files.iter().position(|x| x.path == e.path).map(|i| (i + 1, files.len()))
         };
 
+        let (logo, site) = (self.logo.clone(), self.site_looks().name.clone());
+        let mut home = false;
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 56.0), Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(12.0);
             ui.spacing_mut().item_spacing.x = 4.0;
+            home = crate::textedit::logo_back(ui, &logo, &site, full, &pal);
             if icon_button(ui, Icon::Left, t("Back to the files (Esc)"), &pal, false, true).clicked() {
                 close = true;
             }
@@ -660,7 +665,12 @@ impl FileflopApp {
             } else {
 220.0 + if is_text && !narrow { 250.0 } else { 0.0 } + if may_edit { 36.0 } else { 0.0 } + find_room + if is_text && !narrow { 40.0 } else { 0.0 } - if is_text && narrow { 40.0 } else { 0.0 } + if show_count { 120.0 } else { 72.0 } + if has_switch && !switch_below { 190.0 } else { 0.0 } + if show_meta { 150.0 } else { 0.0 }
             };
-            let room = (ui.available_width() - right).max(60.0);
+            let mut room = (ui.available_width() - right).max(60.0);
+            // (The name comes before the size and date: they give way where it would be cut to nothing.)
+            if show_meta && !squeezed && room < 190.0 {
+                show_meta = false;
+                room = (ui.available_width() - right + 150.0).max(60.0);
+            }
             let g = elided(ui.painter(), &e.name, font(16.0), pal.text, room);
             let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x, 30.0), Sense::hover());
             ui.painter().galley(Pos2::new(r.min.x, r.center().y - g.size().y / 2.0), g, pal.text);
@@ -1014,6 +1024,11 @@ impl FileflopApp {
             }
         }
 
+        if home {
+            let root = self.root_id();
+            self.home_after = Some(crate::textedit::home_address(&root, e.path.parent().unwrap_or(std::path::Path::new("/")), &e.name));
+            close = true;
+        }
         if !close && self.viewer.is_none() {
             self.viewer = Some(v);
         }
