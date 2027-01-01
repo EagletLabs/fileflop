@@ -43,6 +43,7 @@ const HALF_FROM: usize = 40;
 /// When another person takes over the typing, what was there is kept, at most this often. (An agent that
 /// takes something out of a person's text, or a person out of an agent's: always.)
 const HANDOVER_AT_MOST: Duration = Duration::from_secs(60);
+const AGENT_HANDOVER_AT_MOST: Duration = Duration::from_secs(10);
 /// A removed pad is kept this long in `removed/`.
 const REMOVED_KEPT: u64 = 30 * DAY;
 
@@ -81,6 +82,9 @@ struct Kept {
 struct Who {
     by: Option<PadAuthor>,
     changed: u64,
+    /// Who was about to change it, when that is why it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<PadAuthor>,
 }
 
 struct Session {
@@ -245,7 +249,8 @@ pub fn thin(versions: &[(u64, u64, bool)], now: u64, most: u64) -> Vec<u64> {
 }
 
 /// Keeps `text` as a version (unless the newest version is the same text), then thins the history.
-fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, now: u64) -> Result<(), String> {
+fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, before: Option<&PadAuthor>, now: u64) -> Result<(), String> {
+    let before = before.filter(|b| Some(*b) != by);
     // (An empty text is nothing to go back to.)
     if text.is_empty() {
         return Ok(());
@@ -254,6 +259,12 @@ fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, no
     let versions = kept_versions(dir);
     if let Some(last) = versions.last() {
         if last.size == text.len() as u64 && crate::sealed::own_text(&last.path).map(|t| t == text).unwrap_or(false) {
+            // (Kept already: what is about to change it is noted there.)
+            if before.is_some() {
+                let mut who: Who = crate::sealed::own_text(&last.note()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Who { by: by.cloned(), changed, before: None });
+                who.before = before.cloned();
+                write(&last.note(), serde_json::to_string(&who).map_err(|e| e.to_string())?.as_bytes())?;
+            }
             return Ok(());
         }
     }
@@ -262,7 +273,7 @@ fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, no
     let at = versions.last().map(|last| now.max(last.at + 1)).unwrap_or(now);
     let path = history.join(format!("{at}_{}.txt", text.lines().count()));
     // (The note first: a version is never there without it.)
-    let who = serde_json::to_string(&Who { by: by.cloned(), changed }).map_err(|e| e.to_string())?;
+    let who = serde_json::to_string(&Who { by: by.cloned(), changed, before: before.cloned() }).map_err(|e| e.to_string())?;
     let agent = by.is_some_and(|b| !b.agent.is_empty());
     write(&path.with_extension(if agent { "agent" } else { "by" }), who.as_bytes())?;
     write(&path, text.as_bytes())?;
@@ -356,7 +367,10 @@ impl Session {
         let big = removed >= BIG_REMOVAL || (total >= HALF_FROM && removed * 2 >= total) || (op.target_len() == 0 && removed > 0);
         let other = self.by.as_ref().is_some_and(|b| b != who);
         let with_agent = !who.agent.is_empty() || self.by.as_ref().is_some_and(|b| !b.agent.is_empty());
-        let handover = other && ((with_agent && removed > 0) || self.handover.map_or(true, |t| t.elapsed() >= HANDOVER_AT_MOST));
+        let since = |least: Duration| self.handover.map_or(true, |t| t.elapsed() >= least);
+        // (An agent taking over, also one that only adds: what was there before it is what one goes back to.)
+        let agent_takes = !who.agent.is_empty() && since(AGENT_HANDOVER_AT_MOST);
+        let handover = other && ((with_agent && removed > 0) || agent_takes || since(HANDOVER_AT_MOST));
         if handover {
             self.handover = Some(Instant::now());
         }
@@ -383,7 +397,7 @@ impl Session {
         }
         if self.keeps_first(who, &op) {
             let _disk = disk.lock().unwrap();
-            if let Err(e) = keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, crate::model::now()) {
+            if let Err(e) = keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, Some(who), crate::model::now()) {
                 // (Nothing is taken out of a pad that couldn't be kept first; adding goes on.)
                 if removed_chars(&op) > 0 {
                     return Err(refused(format!("The pad couldn't be kept first, so nothing was taken out: {e}")));
@@ -514,7 +528,7 @@ impl Pads {
                 if mode == AgentEdit::Restore {
                     // Same lock order as write_all_then. A refused restore saves nothing.
                     let _disk = self.disk.lock().unwrap();
-                    keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, crate::model::now()).map_err(refused)?;
+                    keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(who), crate::model::now()).map_err(refused)?;
                 }
                 let edit = s.take(&self.disk, who, pad, page, s.revision as u64 + 1, base.revision, op)?;
                 self.changed.notify_all();
@@ -661,7 +675,8 @@ impl Pads {
         let versions = kept_versions(&dir).into_iter().rev().map(|v| {
             let who: Option<Who> = crate::sealed::own_text(&v.note()).and_then(|t| serde_json::from_str(&t).ok());
             let at = who.as_ref().map(|w| w.changed).unwrap_or(v.at);
-            PadVersion { id: format!("{}_{}", v.at, v.lines), at, size: v.size, lines: v.lines, by: who.and_then(|w| w.by) }
+            let (by, before) = who.map_or((None, None), |w| (w.by, w.before));
+            PadVersion { id: format!("{}_{}", v.at, v.lines), at, size: v.size, lines: v.lines, by, before }
         });
         Ok(versions.collect())
     }
@@ -684,7 +699,7 @@ impl Pads {
             let Some(op) = fine_diff(&s.text, &old) else { return Ok(()) };
             {
                 let _disk = self.disk.lock().unwrap();
-                keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, crate::model::now()).map_err(refused)?;
+                keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(&who), crate::model::now()).map_err(refused)?;
             }
             let edit = s.take(&self.disk, &who, pad, "", 0, s.revision, op)?;
             self.changed.notify_all();
@@ -730,7 +745,7 @@ impl Pads {
                 failed.push(key);
             }
             if version {
-                if let Err(e) = keep_version(&dir, &text, kept.by.as_ref(), kept.changed, crate::model::now()) {
+                if let Err(e) = keep_version(&dir, &text, kept.by.as_ref(), kept.changed, None, crate::model::now()) {
                     eprintln!("fileflop: a pad's version couldn't be kept: {e}");
                 }
             }
@@ -776,7 +791,7 @@ impl Pads {
                     continue;
                 }
             }
-            match keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, crate::model::now()) {
+            match keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, None, crate::model::now()) {
                 Ok(()) => s.unversioned_since = None,
                 Err(e) => eprintln!("fileflop: a version of the pad in {} couldn't be kept: {e}", s.dir.display()),
             }
@@ -1040,9 +1055,9 @@ mod tests {
         assert_eq!((versions.len(), versions[0].lines, versions[1].lines), (2, 2, 1));
         // The same text isn't kept twice.
         let dir = root.join("data/pads/alice01").join(&made.id);
-        keep_version(&dir, "one\ntwo\n", None, 0, crate::model::now() + 5).unwrap();
+        keep_version(&dir, "one\ntwo\n", None, 0, None, crate::model::now() + 5).unwrap();
         assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), 2);
-        keep_version(&dir, "older text\n", None, crate::model::now(), crate::model::now() + 6).unwrap();
+        keep_version(&dir, "older text\n", None, crate::model::now(), None, crate::model::now() + 6).unwrap();
         let versions = pads.versions("alice01", &made.id).unwrap();
         assert_eq!(pads.version_text("alice01", &made.id, &versions[0].id).unwrap(), "older text\n");
         // Bringing one back: an edit like any other, and what was there is kept first.
@@ -1144,6 +1159,20 @@ mod tests {
         pads.bring_back("alice01", &gone[0].id).unwrap();
         assert!(pads.versions("alice01", &made.id).unwrap().len() >= many);
         assert_eq!(pads.versions("riley01", &made.id), Err(No::Gone));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_text_from_before_an_agent_says_so() {
+        let root = scratch("before");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, "mine");
+        // (No time has passed, and the agent only adds.)
+        agent_writes(&pads, &made.id, "mine and the agent's");
+        let kept = &pads.versions("alice01", &made.id).unwrap()[0];
+        assert_eq!(pads.version_text("alice01", &made.id, &kept.id).unwrap(), "mine");
+        assert_eq!(kept.before.as_ref().map(|b| b.agent.as_str()), Some("Helper"));
         let _ = std::fs::remove_dir_all(root);
     }
 

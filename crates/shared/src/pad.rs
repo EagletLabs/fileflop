@@ -139,6 +139,9 @@ pub struct PadVersion {
     /// Who had changed it last then. None: not known (kept before this was noted).
     #[serde(default)]
     pub by: Option<PadAuthor>,
+    /// Kept because someone else was about to change it: who.
+    #[serde(default)]
+    pub before: Option<PadAuthor>,
 }
 
 /// Who changed a pad: a person, or a program using one of that person's keys.

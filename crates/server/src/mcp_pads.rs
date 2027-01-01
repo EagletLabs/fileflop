@@ -252,7 +252,7 @@ pub(super) fn history(r: &Reach, name: &str, a: &Args) -> Said<Vec<String>> {
         let versions = r.app.pads.versions(&access.owner, &pad.id).map_err(error)?;
         let start = a.number("from")?.unwrap_or(1).max(1) as usize - 1;
         let found: Vec<_> = versions.iter().skip(start).take(MOST_LISTED)
-            .map(|v| json!({"id":v.id,"at":when(v.at),"lines":v.lines,"size":v.size,"by_agent":v.by.as_ref().map(|b| b.agent.clone())})).collect();
+            .map(|v| json!({"id":v.id,"at":when(v.at),"lines":v.lines,"size":v.size})).collect();
         let mut about = json!({"versions":found});
         if start.saturating_add(found.len()) < versions.len() {
             about["next_from"] = json!(start + found.len() + 1);

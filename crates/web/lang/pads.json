@@ -1540,5 +1540,6 @@
   "Redo ({keys})": {"nl": "Opnieuw ({keys})", "de": "Wiederholen ({keys})", "fr": "Rétablir ({keys})", "es": "Rehacer ({keys})"},
   "You": {"nl": "Jij", "de": "Du", "fr": "Vous", "es": "Tú"},
   "Agent {agent}": {"nl": "Agent {agent}", "de": "Agent {agent}", "fr": "Agent {agent}", "es": "Agente {agent}"},
-  "{name}, agent {agent}": {"nl": "{name}, agent {agent}", "de": "{name}, Agent {agent}", "fr": "{name}, agent {agent}", "es": "{name}, agente {agent}"}
+  "{name}, agent {agent}": {"nl": "{name}, agent {agent}", "de": "{name}, Agent {agent}", "fr": "{name}, agent {agent}", "es": "{name}, agente {agent}"},
+  "Before a change by {who}": {"nl": "Vóór een wijziging door {who}", "de": "Vor einer Änderung durch {who}", "fr": "Avant une modification par {who}", "es": "Antes de un cambio de {who}"}
 }

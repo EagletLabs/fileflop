@@ -538,13 +538,15 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     let version = "1700000000_2";
     std::fs::write(history.join(format!("{version}.txt")), "1\nold").unwrap();
     let versions = || parse(&s.tool(&look, "list_pad_versions", json!({"pad":draft})).unwrap()[0]);
-    assert_eq!(versions()["versions"][0]["id"], version);
+    // The server has kept its own before the text was emptied; the seeded one is the oldest.
+    let kept = versions()["versions"].as_array().unwrap().clone();
+    assert_eq!(kept.last().unwrap()["id"], version);
     let earlier = |v: &str| s.tool(&look, "read_pad_version", json!({"pad":draft,"version":v})).unwrap();
     assert_eq!(earlier(version)[1], "1\nold");
     let changes = s.tool(&look, "read_pad", json!({"pad":draft,"since_version":version})).unwrap();
     assert_eq!(changes[1], "-2 old [no newline]\n+2 3 [no newline]\n");
     assert!(s.tool(&full, "restore_pad_version", json!({"pad":draft,"version":version,"changed":start})).is_err());
-    assert_eq!(versions()["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(versions()["versions"].as_array().unwrap(), &kept);
     s.tool(&full, "restore_pad_version", json!({"pad":draft,"version":version,"changed":live["changed"]})).unwrap();
     assert_eq!(read()[1], "1\nold");
     assert_eq!(earlier(versions()["versions"][0]["id"].as_str().unwrap())[1], "1\n3");

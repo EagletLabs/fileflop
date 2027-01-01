@@ -1639,7 +1639,8 @@ impl FileflopApp {
         let mut look = None;
         let (mut bring_back, mut copy, mut leave) = (false, false, false);
         let body = ui.available_rect_before_wrap();
-        let history_width = if !pad.history_open { 0.0 } else if narrow { body.width() } else { HISTORY_WIDTH };
+        // (Where the history takes the whole width, a version that is looked at takes its place.)
+        let history_width = if !pad.history_open || (narrow && pad.looking.is_some()) { 0.0 } else if narrow { body.width() } else { HISTORY_WIDTH };
         let text_rect = Rect::from_min_max(body.min, Pos2::new(body.max.x - if history_width > 0.0 { history_width + 12.0 } else { 0.0 }, body.max.y));
         // A quiet line under the text with its count of words (always there, so nothing moves when it changes).
         let foot = (pad.looking.is_none() && text_rect.width() > 60.0).then(|| Rect::from_min_max(Pos2::new(text_rect.min.x, text_rect.max.y - FOOT), text_rect.max));
@@ -1990,7 +1991,11 @@ impl FileflopApp {
                                 }
                                 p.text(rect.min + egui::vec2(10.0, 14.0), Align2::LEFT_CENTER, model::full_time(v.at), font(13.5), pal.text);
                                 let lines = tn(v.lines, "1 line", "{n} lines");
-                                let about = format!("{} · {lines} · {}", who_changed(v.by.as_ref(), &me), model::human_size(v.size));
+                                // (Kept because someone else was about to change it: that is what one looks for.)
+                                let about = match v.before.as_ref().filter(|b| b.user != me || !b.agent.is_empty()) {
+                                    Some(b) => format!("{} · {lines}", tf("Before a change by {who}", &[("who", &who_changed(Some(b), &me))])),
+                                    None => format!("{} · {lines} · {}", who_changed(v.by.as_ref(), &me), model::human_size(v.size)),
+                                };
                                 let g = elided(p, &about, font(11.5), pal.faint, rect.width() - 20.0);
                                 p.galley(rect.min + egui::vec2(10.0, 31.0 - g.size().y / 2.0), g, pal.faint);
                                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
