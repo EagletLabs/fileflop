@@ -10,7 +10,7 @@
 #                                    GitHub. Builds nothing; asks before it pushes.
 #
 # Each of them stops when a word from plans/never-publish.txt (your own list, never in git; docs/DEVELOPING.md) is in
-# what is tracked, in the commit messages since the last release or in what was built. Without a list the release
+# what is tracked, in the commits since the last release or in what was built. Without a list the release
 # stops too, unless --no-list says to release unchecked; the other two warn and go on.
 #
 # The version is the one in Cargo.toml. Source and image are in the same place on GitHub ($GH_REPO, the remote
@@ -53,13 +53,9 @@ TAG="v$V"
 DIST="$ROOT/target/dist"
 NOTES_FILE="docs/releases/$V.md"
 
-never_publish() { scripts/never-publish.sh "$@" || stop "the never-publish check (see above)"; }
-# The files Fileflop puts into its image, out of a tar of the image's files, into a folder. (Not the crafts' programs:
-# they aren't searched, and are big.)
-take_out() { # take_out <folder>
-    mkdir -p "$1"
-    tar -x -f - -C "$1" --exclude 'usr/share/fileflop/crafts' usr/local/bin/fileflop usr/share/fileflop usr/share/doc/fileflop
-}
+# (never_publish, take_out and the steps that publish.)
+unset GREP_OPTIONS TAR_OPTIONS CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+. scripts/release-publish.sh
 
 SHORT="$(git rev-parse --short HEAD)"
 if [ "$BUILD_ONLY" = 0 ]; then
@@ -80,43 +76,12 @@ if [ "$BUILD_ONLY" = 0 ] && [ "$LAB" = 0 ]; then
     [ -s "docs/releases/$V.md" ] || stop "docs/releases/$V.md (the release notes) is missing"
     git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && stop "the tag $TAG exists already; raise the version in Cargo.toml"
     gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1 && stop "$GH_REPO has a release $TAG already"
-    crane digest "$LAB_REF" >/dev/null 2>&1 || stop "$LAB_REF isn't there: run scripts/release.sh --lab on this commit first"
-    FOUND="$(crane manifest "$LAB_REF" | tr -d ' \n' | grep -o '"architecture":"[a-z0-9]*"' | sort -u | tr '\n' ' ')"
+    pin_release
+    trap 'rm -rf "$LOOK"' EXIT
+    FOUND="$(crane manifest "$PINNED" | tr -d ' \n' | grep -o '"architecture":"[a-z0-9]*"' | sort -u | tr '\n' ' ')"
     case "$FOUND" in *amd64*arm64*) ;; *) stop "$LAB_REF isn't for both platforms ($FOUND)" ;; esac
 
-    # Checked again, on what is about to go out: the commit, the notes, and the image in the registry itself.
-    say "Names that must never be published"
-    required=--require-list
-    [ "$NO_LIST" = 0 ] || required=""
-    # shellcheck disable=SC2086
-    never_publish $required --commit HEAD --notes "$NOTES_FILE"
-    LOOK="$(mktemp -d)"; trap 'rm -rf "$LOOK"' EXIT
-    for arch in amd64 arm64; do
-        crane export --platform "linux/$arch" "$LAB_REF" - | take_out "$LOOK/image-$arch" || stop "$LAB_REF ($arch) can't be looked inside"
-    done
-    # shellcheck disable=SC2086
-    never_publish $required --built "$LOOK/image-amd64" --built "$LOOK/image-arm64"
-    rm -rf "$LOOK"; trap - EXIT
-
-    echo
-    echo "Next: $LAB_REF is copied to $IMAGE:$V and :latest,"
-    echo "then: the tag $TAG and a release $TAG on github.com/$GH_REPO."
-    printf 'Type the version (%s) to go on, anything else to stop: ' "$V"
-    read -r answer
-    [ "$answer" = "$V" ] || stop "nothing was pushed"
-
-    say "Copy the image"
-    gh auth token | crane auth login ghcr.io -u "$(gh api user -q .login)" --password-stdin >/dev/null
-    crane copy "$LAB_REF" "$IMAGE:$V"
-    crane tag "$IMAGE:$V" latest
-    DIGEST="$(crane digest "$IMAGE:$V")"
-    [ -n "$DIGEST" ] || stop "the pushed image's digest wasn't found"
-
-    say "Tag and release"
-    git tag -a "$TAG" -m "Fileflop $V"
-    git push -q origin "$TAG"
-    WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-    NOTES="$WORK/notes.md"
+    # The notes as they will be published, written before the check.
     cp "docs/releases/$V.md" "$NOTES"
     cat >> "$NOTES" <<NOTES_END
 
@@ -128,6 +93,24 @@ docker run -d --name fileflop -p 8080:8080 -v fileflop-data:/data $IMAGE:$V
 
 Then open http://localhost:8080. For linux/amd64 and linux/arm64. Image digest: \`$DIGEST\`. See the [README](https://github.com/$GH_REPO#run-it).
 NOTES_END
+
+    # Checked again, on what is about to go out.
+    say "Names that must never be published"
+    check_release
+
+    echo
+    echo "Next: $PINNED is copied to $IMAGE:$V and :latest,"
+    echo "then: the tag $TAG and a release $TAG on github.com/$GH_REPO."
+    printf 'Type the version (%s) to go on, anything else to stop: ' "$V"
+    read -r answer
+    [ "$answer" = "$V" ] || stop "nothing was pushed"
+
+    say "Copy the image"
+    gh auth token | crane auth login ghcr.io -u "$(gh api user -q .login)" --password-stdin >/dev/null
+    copy_release
+
+    say "Tag and release"
+    tag_release
     gh release create "$TAG" --repo "$GH_REPO" --verify-tag --title "Fileflop $V" --notes-file "$NOTES"
     say "Done: https://github.com/$GH_REPO/releases/tag/$TAG"
     echo "Try it: docker pull $IMAGE:$V"
@@ -236,7 +219,8 @@ for arch in amd64 arm64; do
     docker export "$inside" | take_out "$DIST/looked/image-$arch" || { docker rm "$inside" >/dev/null; stop "the image for $arch can't be looked inside"; }
     docker rm "$inside" >/dev/null
 done
-never_publish --built "$DIST/looked/image-amd64" --built "$DIST/looked/image-arm64"
+take_record_of_archive "$DIST/fileflop-$V.oci.tar" "$DIST/looked/record" || stop "the image's settings and build record can't be read"
+never_publish --built "$DIST/looked/image-amd64" --built "$DIST/looked/image-arm64" --record "$DIST/looked/record"
 rm -rf "$DIST/looked"
 
 say "Made, in target/dist"

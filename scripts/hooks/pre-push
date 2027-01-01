@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stops a push that would make a word of the never-publish list public (docs/DEVELOPING.md). The list is needed.
+# Switch it on in the main checkout, for it and all its worktrees:
+#   git config core.hooksPath "$(pwd)/scripts/hooks"
+exec "$(dirname "$0")/../never-publish.sh" --require-list --push "$1"
