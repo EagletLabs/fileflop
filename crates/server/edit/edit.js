@@ -28,10 +28,13 @@
   let savedOnce = false;
   let queue = Promise.resolve();
   let toastTimer = 0;
-  let peekTimer = 0;
   let lastState = '';
   /** The page is going on to another address by itself: nothing to ask about. */
   let leaving = false;
+  /** The free pieces of the editor's title row, in the frame's pixels, the one to use first in front. */
+  let gaps = [];
+  let measuring = false;
+  let measureTimer = 0;
   /** The file, being read while the editor starts (null: not, or used). */
   let ahead = null;
 
@@ -108,9 +111,21 @@
     'Replace with mine': ['Vervangen door het mijne', 'Durch meine ersetzen', 'Remplacer par le mien', 'Sustituir por el mío'],
     'Kept again as a new unsaved file.': ['Opnieuw bewaard als een nieuw niet-opgeslagen bestand.', 'Erneut als neue ungespeicherte Datei aufbewahrt.', 'Conservé à nouveau comme un nouveau fichier non enregistré.', 'Conservado de nuevo como un archivo sin guardar nuevo.'],
     'You were signed out. Keep this tab open, sign in to Fileflop in another tab, then save.': ['Je bent afgemeld. Houd dit tabblad open, meld je in een ander tabblad aan bij Fileflop en sla dan op.', 'Du wurdest abgemeldet. Lass diesen Tab offen, melde dich in einem anderen Tab bei Fileflop an und speichere dann.', 'Vous avez été déconnecté. Gardez cet onglet ouvert, connectez-vous à Fileflop dans un autre onglet, puis enregistrez.', 'Se ha cerrado tu sesión. Deja abierta esta pestaña, inicia sesión en Fileflop en otra y guarda.'],
+    'Save as…': ['Opslaan als…', 'Speichern unter…', 'Enregistrer sous…', 'Guardar como…'],
+    'Edit': ['Bewerken', 'Bearbeiten', 'Modifier', 'Editar'],
+    'No changes': ['Geen wijzigingen', 'Keine Änderungen', 'Aucune modification', 'Sin cambios'],
+    'Not saved': ['Niet opgeslagen', 'Nicht gespeichert', 'Non enregistré', 'Sin guardar'],
+    'Viewing': ['Bekijken', 'Ansicht', 'Lecture', 'Viendo'],
+    'Can view': ['Alleen bekijken', 'Nur ansehen', 'Lecture seule', 'Solo lectura'],
+    'More': ['Meer', 'Mehr', 'Plus', 'Más'],
+    'Show in folder': ['In map tonen', 'Im Ordner zeigen', 'Afficher dans le dossier', 'Mostrar en la carpeta'],
+    'Leave without saving?': ['Weggaan zonder op te slaan?', 'Ohne Speichern verlassen?', 'Quitter sans enregistrer ?', '¿Salir sin guardar?'],
+    'Your changes aren\'t saved yet.': ['Je wijzigingen zijn nog niet opgeslagen.', 'Deine Änderungen sind noch nicht gespeichert.', 'Vos modifications ne sont pas encore enregistrées.', 'Tus cambios aún no están guardados.'],
+    'Stay': ['Blijven', 'Bleiben', 'Rester', 'Quedarse'],
+    'Leave without saving': ['Weggaan zonder op te slaan', 'Ohne Speichern verlassen', 'Quitter sans enregistrer', 'Salir sin guardar'],
   };
   function say(text) {
-    const at = draft ? ['nl', 'de', 'fr', 'es'].indexOf(draft.lang) : -1;
+    const at = ['nl', 'de', 'fr', 'es'].indexOf((draft || info || {}).lang);
     return at >= 0 && WORDS[text] ? WORDS[text][at] : text;
   }
 
@@ -548,12 +563,9 @@
     savedOnce = true;
     maySave = true;
     history.replaceState(null, '', '/edit?' + new URLSearchParams({ root: saved.root, path: saved.path }));
-    // (The editor's own title would go on saying "Untitled". WordCraft takes the name; the others are opened
+    // (The editor's own title would go on saying "Untitled". WordCraft takes the name (below); the others are opened
     // again on the file, which holds what was on the screen.)
-    const app = frame().contentWindow[info.prefix];
-    if (info.prefix === 'wordcraft' && app) {
-      try { await app.execute('file.rename', { name: saved.name }); } catch (_) { /* (its title stays) */ }
-    } else {
+    if (info.prefix !== 'wordcraft') {
       leaving = true;
       location.replace('/edit?' + new URLSearchParams({ root: saved.root, path: saved.path, saved: was.lang || 'en', ...(saved.other ? { other: '1' } : {}) }));
       return;
@@ -564,11 +576,13 @@
     } catch (_) {
       info.may_save = true;
     }
+    $('save').textContent = say('Save');
     $('save').hidden = true;
     $('note').hidden = true;
     showFile();
     sayOpen(false);
     toEditor({ type: info.prefix + ':saved', name: saved.name });
+    nameInEditor(saved.name);
     setState();
     const at = ['nl', 'de', 'fr', 'es'].indexOf(was.lang);
     toast((at >= 0 ? WORDS.Saved[at] : 'Saved') + ' "' + saved.name + '"' + (saved.other ? '. ' + say(NEWER) : ''));
@@ -589,7 +603,7 @@
     let text = savedOnce ? 'Saved' : 'No changes';
     if (asking) {
       state = 'asking';
-      text = 'Not saved yet';
+      text = 'Not saved';
     } else if (saving > 0) {
       state = 'saving';
       text = 'Saving';
@@ -601,15 +615,17 @@
       text = 'Viewing';
     } else if (editorDirty) {
       state = 'unsaved';
-      text = 'Unsaved changes';
+      text = 'Not saved';
     } else if (!opened) {
       state = 'opening';
       text = 'Opening';
     } else if (!maySave && info && !info.copies) {
       state = 'look';
-      text = 'Look only';
+      text = 'Can view';
     }
-    putState(state, text);
+    // (The editor's own Save is there too; this one is for changes that wait.)
+    $('save').hidden = !(opened && !viewing && maySave && (editorDirty || failed) && canAsk());
+    putState(state, say(text));
   }
 
   function draftState() {
@@ -634,27 +650,13 @@
   }
 
   function putState(state, text) {
+    const key = state + '|' + text + '|' + $('save').hidden;
+    if (key === lastState) return;
+    lastState = key;
     $('state').dataset.state = state;
     $('state').title = text;
     $('state-text').textContent = text;
-    // The bar is out of the way while the editor works: it stays while there is something to answer or
-    // nothing is open yet, and shows itself for a moment when what it says matters (viewing, a failed save).
-    // (A new file without a name keeps it, above the editor: Save is there.)
-    const stays = !!draft || !opened || state === 'failed' || state === 'asking';
-    $('bar').classList.toggle('pinned', stays);
-    $('bar').classList.toggle('still', !!draft || !opened);
-    if (state !== lastState) {
-      const was = lastState;
-      lastState = state;
-      if (!stays && (was === 'opening' || was === 'failed' || was === 'asking' || state === 'look')) peek(was === 'opening' ? 4000 : 2500);
-    }
-  }
-
-  /** Shows the bar for a moment. */
-  function peek(ms) {
-    $('bar').classList.add('peek');
-    clearTimeout(peekTimer);
-    peekTimer = setTimeout(() => $('bar').classList.remove('peek'), ms);
+    place();
   }
 
   /** From looking to editing: the same file stays open, and what the place allows is said as for any edit. */
@@ -662,6 +664,7 @@
     if (!viewing) return;
     viewing = false;
     $('edit').hidden = true;
+    lastState = '';
     sayOpen(false);
     showNote();
     setState();
@@ -724,11 +727,194 @@
   }
 
   function showFile() {
+    const brand = $('brand').textContent;
     $('name').textContent = current.name;
+    $('name').title = current.name;
+    $('menu-name').textContent = current.name;
     $('where').textContent = where({ place: current.place, dir: current.dir });
-    document.title = current.name + ' · Fileflop';
-    // Back to the folder the file is in (the page opens `#open=<place>&path=<folder>`, as links in mails do).
-    $('back').href = '/#open=' + encodeURIComponent(current.root) + '&path=' + encodeURIComponent(current.dir);
+    document.title = current.name + ' - ' + brand;
+    // Back to the folder the file is in, with the file selected.
+    const dir = current.dir.split('/').filter(Boolean).map((s) => '/' + encodeURIComponent(s)).join('');
+    const href = '/#/files/' + encodeURIComponent(current.root) + dir + (current.path ? '?select=' + encodeURIComponent(current.name) : '');
+    $('back').href = href;
+    $('folder').href = href;
+    $('back').setAttribute('aria-label', say('Back to Fileflop').replace('Fileflop', brand));
+    $('back').title = $('back').getAttribute('aria-label');
+    $('more').setAttribute('aria-label', say('More'));
+    $('more').title = say('More');
+    $('folder').textContent = say('Show in folder');
+  }
+
+  // ───────── the pill ─────────
+
+  /** The editor can be asked to save from here. */
+  function canAsk() {
+    return !!info && ['wordcraft', 'gridcraft', 'deckcraft', 'pdfcraft'].includes(info.prefix);
+  }
+
+  /** Puts Fileflop's part into the free piece of the title row, as much of it as fits; else in its own row. */
+  function place() {
+    const bar = $('bar');
+    const levels = ['', 'no-brand', 'no-brand no-words', 'no-brand no-words no-name'];
+    if (opened && !$('frame').hidden) {
+      const box = $('frame').getBoundingClientRect();
+      // (The fullest that fits anywhere: logo and name of the file matter more than which side it is on.)
+      for (const level of levels) {
+        bar.className = 'bar pill ' + level;
+        const width = bar.offsetWidth;
+        const gap = gaps.find((g) => width <= g.to - g.from);
+        if (gap) {
+          // (At the end of the gap nearest the editor's own buttons on the right, as a part of that row.)
+          bar.style.setProperty('left', (box.left + gap.to - width) + 'px');
+          bar.style.setProperty('top', (box.top + 3) + 'px');
+          return;
+        }
+      }
+    }
+    bar.style.removeProperty('left');
+    bar.style.removeProperty('top');
+    bar.className = 'bar strip';
+  }
+
+  /** The free pieces of the editor's title row, from a picture the editor makes of itself. */
+  async function freeGaps() {
+    const w = frame().contentWindow;
+    const app = w && w[info.prefix];
+    const width = frame().clientWidth;
+    if (info.prefix === 'pdfcraft') {
+      // (No picture to be had: its row is tabs from the left and its buttons from the right.)
+      return width >= 960 ? [{ from: 520, to: width - 320 }] : [];
+    }
+    if (!app || typeof app.screenshot !== 'function') return [];
+    const shot = await app.screenshot({});
+    const data = shot && (shot.base64 || shot.png || shot.data);
+    if (typeof data !== 'string') return [];
+    const raw = atob(data.replace(/^data:[^,]*,/, ''));
+    const picture = await createImageBitmap(new Blob([Uint8Array.from(raw, (c) => c.charCodeAt(0))], { type: 'image/png' }));
+    const scale = picture.width / width;
+    const canvas = document.createElement('canvas');
+    canvas.width = picture.width;
+    canvas.height = Math.round(27 * scale);
+    const draw = canvas.getContext('2d', { willReadFrequently: true });
+    draw.drawImage(picture, 0, Math.round(4 * scale), picture.width, canvas.height, 0, 0, picture.width, canvas.height);
+    const dots = draw.getImageData(0, 0, canvas.width, canvas.height).data;
+    const count = new Map();
+    for (let i = 0; i < dots.length; i += 4) {
+      const key = dots[i] << 16 | dots[i + 1] << 8 | dots[i + 2];
+      count.set(key, (count.get(key) || 0) + 1);
+    }
+    const ground = [...count].sort((a, b) => b[1] - a[1])[0][0];
+    const taken = (x) => {
+      for (let y = 0; y < canvas.height; y++) {
+        const i = (y * canvas.width + x) * 4;
+        if (Math.abs(dots[i] - (ground >> 16)) + Math.abs(dots[i + 1] - (ground >> 8 & 255)) + Math.abs(dots[i + 2] - (ground & 255)) > 12) return true;
+      }
+      return false;
+    };
+    const gaps = [];
+    let start = 0;
+    for (let x = 0; x <= canvas.width; x++) {
+      if (x === canvas.width || taken(x)) {
+        // (Room left on both sides, so nothing of the editor is touched or crowded.)
+        const from = start / scale + 14;
+        const to = x / scale - 14;
+        if (to - from > 120) gaps.push({ from, to });
+        start = x + 1;
+      }
+    }
+    return gaps;
+  }
+
+  async function measure() {
+    if (measuring || !opened || !info || $('frame').hidden) return;
+    measuring = true;
+    try {
+      const found = await freeGaps();
+      // (Right of the middle, where the editors keep their row empty, unless there is much more room left of it.)
+      const middle = frame().clientWidth / 2;
+      const size = (g) => g.to - g.from + (g.from >= middle - 20 ? 200 : 0);
+      gaps = found.sort((a, b) => size(b) - size(a));
+    } catch (_) {
+      gaps = [];
+    } finally {
+      measuring = false;
+      place();
+    }
+  }
+
+  /** Measured again a moment after something that can move the row. */
+  function measureSoon(ms) {
+    clearTimeout(measureTimer);
+    measureTimer = setTimeout(measure, ms || 400);
+  }
+
+  /** The keys of Fileflop inside the editor: Ctrl+Alt+F goes to its part of the row. */
+  function pillKey(e) {
+    if (e.ctrlKey && e.altKey && e.code === 'KeyF') {
+      e.preventDefault();
+      e.stopPropagation();
+      window.focus();
+      $('back').focus();
+    }
+  }
+
+  /** Light or dark as Fileflop has it, and the person's language, where the editor takes them from outside. */
+  async function dressEditor() {
+    const app = frame().contentWindow && frame().contentWindow[info.prefix];
+    if (!app || typeof app.execute !== 'function') return;
+    const dark = getComputedStyle(document.documentElement).colorScheme === 'dark' || (getComputedStyle(document.documentElement).colorScheme === 'normal' && matchMedia('(prefers-color-scheme: dark)').matches);
+    const calls = {
+      wordcraft: [['view.interfaceTheme', { value: dark ? 'dark' : 'light' }]],
+      deckcraft: [['view.dark', { on: dark }]],
+      gridcraft: [['app.language.set', { language: info.lang || 'en' }]],
+    }[info.prefix] || [];
+    for (const [what, args] of calls) {
+      try { await app.execute(what, args); } catch (_) { /* (an editor that doesn't know it) */ }
+    }
+    if (info.prefix === 'gridcraft' && app.uiInspect) {
+      try {
+        const seen = await app.uiInspect({});
+        if (seen.ui.dark !== dark) await app.execute('view.darkMode', {});
+      } catch (_) { /* (as above) */ }
+    }
+  }
+
+  /** The editor's own title after a draft got its name. */
+  function nameInEditor(name) {
+    const app = frame().contentWindow && frame().contentWindow[info.prefix];
+    if (!app || typeof app.execute !== 'function') return;
+    if (info.prefix === 'wordcraft') Promise.resolve(app.execute('file.rename', { name })).catch(() => {});
+    measureSoon(1200);
+  }
+
+  /** The logo: back to Fileflop, asking first when something would be lost. */
+  async function leave(href) {
+    if (draft && unkept()) {
+      await keepNow();
+      for (let i = 0; i < 30 && expected; i++) await new Promise((go) => setTimeout(go, 100));
+      await queue;
+    }
+    const lost = draft ? unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed;
+    if (lost) {
+      const pick = await ask(say('Leave without saving?'), say('Your changes aren\'t saved yet.'), [
+        { key: 'cancel', text: say('Stay'), main: true },
+        { key: 'leave', text: say('Leave without saving') },
+      ]);
+      if (pick !== 'leave') return;
+    }
+    leaving = true;
+    location.href = href;
+  }
+
+  function menu(open) {
+    const box = $('menu');
+    box.hidden = !open;
+    $('more').setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    const at = $('more').getBoundingClientRect();
+    box.style.setProperty('top', (at.bottom + 6) + 'px');
+    box.style.setProperty('left', Math.max(8, Math.min(at.right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px');
+    $('folder').focus();
   }
 
   /** A whole-page message instead of the editor: a heading, a sentence, and what can be done. */
@@ -736,6 +922,8 @@
     $('loading').hidden = true;
     $('frame').hidden = true;
     $('state').hidden = true;
+    menu(false);
+    place();
     $('message-title').textContent = title;
     $('message-text').textContent = text;
     const box = $('message-actions');
@@ -892,9 +1080,19 @@
       if (draft) kept = new Uint8Array(bytes.slice(0));
       toEditor({ type: info.prefix + ':open', name: current.handed || current.name, bytes }, [bytes]);
       if (draft) watch(frame().contentWindow);
+      const w = frame().contentWindow;
+      w.addEventListener('keydown', pillKey, true);
+      // (A click in the title row can change what stands in it.)
+      w.addEventListener('pointerup', (e) => { if (e.clientY < 40) measureSoon(800); }, true);
       opened = true;
+      // (Behind the waiting picture: the editor takes Fileflop's colours and says where its row is free.)
+      await new Promise((go) => setTimeout(go, 600));
+      await dressEditor();
+      await new Promise((go) => setTimeout(go, 200));
+      await measure();
       $('loading').hidden = true;
       setState();
+      measureSoon(3000);
       // (A new file is there to be typed in, and its Save to be pressed.)
       if (draft) frame().focus();
     } catch (e) {
@@ -1140,22 +1338,19 @@
       current = { root: draft.root, path: '', dir: draft.dir, name: say('Untitled') + '.' + draft.ext, stamp: '', place };
       // (A draft with work in it: it was kept before.)
       changed = !!draft.changed;
-      $('save').textContent = say('Save');
+      $('save').textContent = say('Save as…');
       $('save').hidden = !draft.may_save;
       $('save').addEventListener('click', personSaves);
-      $('back').textContent = say('Back to Fileflop');
       setInterval(() => { if (draft) keeper(); }, 700);
       document.addEventListener('visibilitychange', () => { if (document.hidden) keepNow(); });
     } else {
       current = { root: info.root, path: info.path, dir: info.dir, name: info.name, stamp: info.stamp, place: info.place };
     }
     if (info.handed && info.handed !== info.name) current.handed = info.handed;
+    if (!draft) $('save').textContent = say('Save');
+    $('edit').textContent = say('Edit');
     maySave = info.may_save;
     showFile();
-    if (draft) {
-      // (No folder of its own yet: back to the one it was started in.)
-      $('where').textContent = where({ place: current.place, dir: current.dir });
-    }
     sayOpen(false);
     if (viewing) {
       $('edit').hidden = false;
@@ -1210,6 +1405,37 @@
     e.preventDefault();
     if (!asking && opened && !e.repeat) personSaves();
   });
+
+  for (const id of ['back', 'folder']) {
+    $(id).addEventListener('click', (e) => {
+      // (A new tab or window loses nothing.)
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      menu(false);
+      leave($(id).href);
+    });
+  }
+  $('more').addEventListener('click', () => menu($('menu').hidden));
+  document.addEventListener('keydown', (e) => {
+    pillKey(e);
+    if (e.key !== 'Escape' || asking || !$('dialog').hidden) return;
+    if (!$('menu').hidden) {
+      menu(false);
+      $('more').focus();
+    } else if ($('bar').contains(document.activeElement)) {
+      frame().focus();
+    }
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!$('menu').contains(e.target) && !$('more').contains(e.target)) menu(false);
+  });
+  // (The editor's frame taking a click doesn't reach this page.)
+  window.addEventListener('blur', () => menu(false));
+  new ResizeObserver(() => {
+    menu(false);
+    place();
+    measureSoon();
+  }).observe(document.querySelector('.stage'));
 
   start().then(() => {
     // (Opened again on the file a draft became.)

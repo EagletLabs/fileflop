@@ -610,6 +610,10 @@ impl FileflopApp {
         if self.user.is_none() {
             return site;
         }
+        let editing = self.text_editor.as_ref().map(|e| &e.entry.name).or_else(|| self.draw_editor.as_ref().map(|e| &e.entry.name));
+        if let Some(name) = editing {
+            return format!("{name} - {site}");
+        }
         let place: String = match &self.place {
             Place::Files(dir) => {
                 if let Some(v) = self.viewer.as_ref().filter(|v| v.entry.path.parent() == Some(dir.as_path())) {

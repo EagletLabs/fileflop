@@ -894,6 +894,8 @@ pub struct FileflopApp {
     /// The page's own editor for a text or code file (`textedit.rs`), over everything else while open.
     pub text_editor: Option<crate::textedit::TextEditor>,
     pub drafts: crate::drafts::Drafts,
+    /// The logo was clicked in an editor: where to go once it is closed (`#/files/…`).
+    pub(crate) home_after: Option<String>,
     pub draw_editor: Option<crate::draw::DrawEditor>,
     /// Two text files being compared (the whole window).
     pub compare: Option<crate::compare::Compare>,
@@ -1024,6 +1026,7 @@ impl FileflopApp {
             as_pdf: None,
             text_editor: None,
             drafts: Default::default(),
+            home_after: None,
             draw_editor: None,
             compare: None,
             md_as_text: false,
@@ -3875,6 +3878,7 @@ impl FileflopApp {
         self.was_focused = focused;
         self.dropped(&ctx);
         self.keys(&ctx);
+        self.home_when_closed();
         self.draft_tick(&ctx);
         self.new_focused = false;
         self.apply_actions();

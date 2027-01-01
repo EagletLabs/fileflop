@@ -582,6 +582,16 @@ impl App {
         // ticking tools leaves the menu open
         let open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         egui::MenuBar::new().ui(ui, |ui| {
+            if let Some((logo, name, back)) = &bar.home {
+                let image = egui::Image::new((*logo, vec2(22.0, 22.0)));
+                let mark = if tight { egui::Button::image(image) } else { egui::Button::image_and_text(image, crate::lang::visual(name).to_string()) };
+                let mark = ui.add(mark.frame(false).min_size(vec2(30.0, 30.0)));
+                mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, back));
+                if mark.on_hover_text(back).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.out.push(Out::Home);
+                }
+                ui.add_space(4.0);
+            }
             if icon_button(ui, icons::ARROW_BACK, &bar.close, false, true, 30.0, "").clicked() {
                 self.out.push(Out::Close);
             }

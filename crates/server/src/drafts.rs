@@ -362,7 +362,7 @@ fn where_to(app: &App, user: &User, id: &str) -> Result<DraftWhere, Answer> {
 }
 
 /// The language this person's pages are shown in.
-fn lang_of(app: &App, user: &User) -> String {
+pub(crate) fn lang_of(app: &App, user: &User) -> String {
     let start = app.settings.lock().unwrap().start.clone();
     let own = store::prefs_for(&user.id, &start).lang;
     let (languages, default) = app.accounts.lock().unwrap().languages_now();

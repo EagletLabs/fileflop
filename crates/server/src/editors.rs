@@ -503,6 +503,12 @@ fn edit_html(app: &App) -> String {
     for address in ["/favicon.svg", "/favicon.ico"] {
         html = html.replace(&format!("\"{address}\""), &format!("\"{address}?v={}\"", looks.tab_icon_mark()));
     }
+    // This Fileflop's own name and picture, as in the page's corner.
+    if looks.picture > 0 {
+        html = html.replace("src=\"/logo.png\"", &format!("src=\"/api/looks/picture?v={}\"", looks.picture));
+    }
+    let name = looks.name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    html = html.replace("id=\"brand\">Fileflop<", &format!("id=\"brand\">{name}<")).replace("aria-label=\"Fileflop\"", &format!("aria-label=\"{name}\""));
     if looks.tab_icon == "logo" {
         // (The logo is a PNG at both addresses.)
         html = html.replace(r#"type="image/svg+xml""#, r#"type="image/png""#);
@@ -658,6 +664,8 @@ struct EditInfo {
     made: bool,
     /// A line to show once the file is open (what isn't kept), or empty.
     note: String,
+    /// The person's language, for this page's own words and the editor's.
+    lang: String,
 }
 
 /// `GET /api/edit?root=&path=`: which editor opens this file, and what may be done with it.
@@ -708,6 +716,7 @@ pub fn info(req: Request, app: &App, user: &User) {
             handed,
             made,
             note,
+            lang: crate::drafts::lang_of(app, user),
         })
     })();
     match r {

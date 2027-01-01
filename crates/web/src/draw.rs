@@ -297,10 +297,15 @@ impl FileflopApp {
             _ if !ed.may_save && !ed.loading && ed.failed.is_none() => (t("Can view").to_string(), false),
             _ => (String::new(), false),
         };
+        let site = self.site_looks().name.clone();
+        let back = t("Back to Fileflop").replace("Fileflop", &site);
+        let home = (self.logo.id(), site, back);
         let mut outs = vec![];
+        let mut go_home = false;
         if let Some(d) = ed.drawing.as_mut() {
             Drawing::set_language(fileflop_shared::words::lang());
             d.set_bar(Bar {
+                home: Some(home),
                 name: ed.entry.name.clone(),
                 state,
                 state_bad: bad,
@@ -372,6 +377,7 @@ impl FileflopApp {
             match out {
                 Out::Save => self.drawing_save(false),
                 Out::Close => close = true,
+                Out::Home => go_home = true,
                 Out::PickImage => {
                     let later = self.later();
                     net::pick_picture(move |mime, bytes| later(Box::new(move |app: &mut FileflopApp| app.drawing_picture(&mime, &bytes))));
@@ -395,6 +401,13 @@ impl FileflopApp {
         }
         if close {
             self.close_drawing();
+        }
+        if go_home {
+            let file = self.draw_editor.as_ref().filter(|ed| ed.draft.is_none()).map(|ed| (ed.root.clone(), ed.entry.clone()));
+            match file {
+                Some((root, entry)) => self.editor_home(&root, entry.path.parent().unwrap_or(std::path::Path::new("/")), &entry.name),
+                None => self.close_drawing(),
+            }
         }
     }
 }

@@ -13,23 +13,24 @@
 <script src="/edit/edit.js" defer></script>
 </head>
 <body>
-<div class="edge" id="edge" aria-hidden="true"></div>
-<header class="bar pinned" id="bar">
-  <img class="logo" src="/logo.png" alt="" width="22" height="22">
-  <div class="file">
-    <span class="name" id="name"></span>
-    <span class="where" id="where"></span>
-  </div>
+<header class="bar strip" id="bar" aria-label="Fileflop">
+  <a class="home" id="back" href="/"><img class="logo" src="/logo.png" alt="" width="18" height="18"><span class="brand" id="brand">Fileflop</span></a>
+  <span class="name" id="name"></span>
   <div class="state" id="state" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="state-text">Opening</span></div>
-  <button class="back edit" id="edit" type="button" hidden>Edit</button>
-  <button class="back edit" id="save" type="button" hidden>Save</button>
-  <a class="back" id="back" href="/">Back to Fileflop</a>
+  <button class="act" id="edit" type="button" hidden>Edit</button>
+  <button class="act" id="save" type="button" hidden></button>
+  <button class="more" id="more" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu" aria-label="More">⋯</button>
 </header>
+<div class="menu" id="menu" hidden>
+  <div class="menu-name" id="menu-name"></div>
+  <div class="menu-where" id="where"></div>
+  <a id="folder" href="/">Show in folder</a>
+</div>
 <div class="note" id="note" hidden></div>
 <div class="note others" id="others" role="status" aria-live="polite" hidden></div>
 <main class="stage">
   <iframe id="frame" title="Editor"></iframe>
-  <div class="loading" id="loading"><span class="spinner" aria-hidden="true"></span><span id="loading-text">Opening the file</span></div>
+  <div class="loading" id="loading"><img class="logo" src="/logo.png" alt="" width="40" height="40"><span class="spinner" aria-hidden="true"></span><span id="loading-text">Opening the file</span></div>
   <section class="message" id="message" hidden>
     <h1 id="message-title"></h1>
     <p id="message-text"></p>

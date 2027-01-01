@@ -382,6 +382,35 @@ impl FileflopApp {
         });
     }
 
+    /// The logo in an editor: closes it as its Close does (asking about changes), then shows the folder the
+    /// file is in, with the file selected.
+    pub(crate) fn editor_home(&mut self, root: &str, dir: &std::path::Path, name: &str) {
+        self.home_after = Some(home_address(root, dir, name));
+        if self.text_editor.is_some() {
+            self.close_text_editor();
+        } else {
+            self.close_drawing();
+        }
+    }
+
+    /// Once a frame: goes there when the editor is gone; forgets it when the person stayed.
+    pub(crate) fn home_when_closed(&mut self) {
+        if self.home_after.is_none() || self.dialog.is_some() {
+            return;
+        }
+        let asking = self.text_editor.as_ref().map(|e| e.ask.is_some()).or_else(|| self.draw_editor.as_ref().map(|e| e.ask.is_some()));
+        match asking {
+            None => {
+                if let Some(address) = self.home_after.take() {
+                    self.viewer = None;
+                    self.go_address(&address);
+                }
+            }
+            Some(false) => self.home_after = None,
+            Some(true) => {}
+        }
+    }
+
     /// Closing: asks first when there are changes that aren't saved.
     pub fn close_text_editor(&mut self) {
         let Some(ed) = self.text_editor.as_mut() else { return };
@@ -457,6 +486,8 @@ impl FileflopApp {
         let width = ui.available_width();
         let wide = width >= SIDE_BY_SIDE;
         let (mut close, mut save, mut format, mut reload) = (false, false, false, false);
+        let mut home = false;
+        let (logo, site) = (self.logo.clone(), self.site_looks().name.clone());
         let mut copied = false;
         let changed = ed.changed();
 
@@ -464,6 +495,13 @@ impl FileflopApp {
         ui.allocate_ui_with_layout(egui::vec2(width, 56.0), Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(12.0);
             ui.spacing_mut().item_spacing.x = 6.0;
+            let image = egui::Image::new(&logo).fit_to_exact_size(egui::vec2(24.0, 24.0));
+            let mark = if width < 700.0 { egui::Button::image(image) } else { egui::Button::image_and_text(image, RichText::new(&site).font(font(14.5)).color(pal.text)) };
+            let mark = ui.add(mark.frame(false));
+            let back = t("Back to Fileflop").replace("Fileflop", &site);
+            mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &back));
+            home = mark.on_hover_text(&back).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            ui.add_space(6.0);
             if icon_button(ui, Icon::Left, t("Close (Esc)"), &pal, false, true).clicked() {
                 close = true;
             }
@@ -735,6 +773,14 @@ impl FileflopApp {
         let ask = ed.ask;
         let name = ed.entry.name.clone();
         self.text_editor = Some(ed);
+        if home {
+            // (A new file has no folder yet: the page behind is the folder it was started in.)
+            let file = self.text_editor.as_ref().filter(|ed| ed.draft.is_none()).map(|ed| (ed.root.clone(), ed.entry.clone()));
+            match file {
+                Some((root, entry)) => self.editor_home(&root, entry.path.parent().unwrap_or(std::path::Path::new("/")), &entry.name),
+                None => self.close_text_editor(),
+            }
+        }
         if close {
             self.close_text_editor();
         }
@@ -1077,4 +1123,16 @@ fn md_tools(ui: &mut Ui, pal: &Pal) -> Option<Tool> {
         }
     });
     picked
+}
+
+/// The address of the folder a file is in, with the file selected.
+pub(crate) fn home_address(root: &str, dir: &std::path::Path, name: &str) -> String {
+    let mut out = format!("#/files/{}", crate::net::encode(root));
+    for part in dir.to_string_lossy().split('/').filter(|p| !p.is_empty()) {
+        out.push('/');
+        out.push_str(&crate::net::encode(part));
+    }
+    out.push_str("?select=");
+    out.push_str(&crate::net::encode(name));
+    out
 }
