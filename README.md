@@ -693,7 +693,7 @@ refused for uploads and renames. Files dragged in from your computer land in the
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
-time left, and Cancel (a file cut off is not kept); leaving the page while one runs asks first. Files bigger than
+time left, and Cancel (a file cut off is not kept, except on an FTP account as above; one already sent whole may have arrived); leaving the page while one runs asks first. Files bigger than
 32 MB use resumable uploads. A smaller file, and any file sent to FTP, S3 or SMB storage that is at most 32 MB, is
 sent again whole when the connection drops, and is not stored twice if only the answer was lost. The browser first reads the file in small slices to calculate SHA-256,
 which the server checks before publishing. Pieces vary from 1 to 16 MB, with fewer simultaneous files on

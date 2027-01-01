@@ -32,6 +32,9 @@ use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use web_time::{Duration, Instant};
 
+/// What the server says of a temporary file it could not remove (`remote.rs`).
+const LEFT_THERE: &str = " could not be removed from the server";
+
 /// Files of one batch on their way at the same time,
 const AT_ONCE: usize = 3;
 /// and when none of them is bigger than `SMALL`. (A browser talks to one server over six connections at most:
@@ -1073,11 +1076,21 @@ impl FileflopApp {
                     let now = b.started.elapsed().as_secs_f64();
                     b.gap = Some(Gap::GoingOn((b.fraction() * 100.0).floor() as u32, now));
                 }
-                if b.names.len() == 1 {
-                    b.said = serde_json::from_slice::<fileflop_shared::api::OpResult>(&bytes).ok().map(|r| r.text);
+                let said = serde_json::from_slice::<fileflop_shared::api::OpResult>(&bytes).ok().map(|r| r.text);
+                let one = b.names.len() == 1;
+                let counts = b.after != After::Remote;
+                let mut left = None;
+                if one {
+                    b.said = said;
+                } else {
+                    left = said.filter(|text| text.contains(LEFT_THERE));
                 }
-                if b.after != After::Remote {
+                if counts {
                     self.uploads.arrived += 1;
+                }
+                // (The end of a batch only counts: what stays on the server is said as it comes.)
+                if let Some(left) = left {
+                    self.toast(left);
                 }
             }
             Err(e) if b.states[i] == State::Sending => {
@@ -1724,6 +1737,18 @@ mod tests {
 
     fn toasts(app: &FileflopApp) -> Vec<String> {
         app.toasts.iter().map(|t| t.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_file_left_on_the_server_is_named_also_in_a_batch() {
+        let mut app = signed_in();
+        app.start_upload(After::Remote, vec![("a".into(), "u".into(), file("A")), ("b".into(), "u".into(), file("B"))]);
+        let id = app.uploads.batches[0].id;
+        let text = format!("Sent \"a\" to the server. The temporary file \"x\"{LEFT_THERE}; remove it there.");
+        let said = serde_json::to_vec(&fileflop_shared::api::OpResult { text: text.clone(), problems: Vec::new(), select: Vec::new(), meta: Default::default() }).unwrap();
+        app.upload_started(id, 0);
+        app.upload_done(id, 0, Ok((200, said)));
+        assert_eq!(toasts(&app), [text]);
     }
 
     #[test]

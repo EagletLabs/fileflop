@@ -220,7 +220,8 @@ pub fn upload(target: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -
             renaming = Some((item.clone(), c.shown.clone()));
             match ftp.rename(temp.as_str(), item.as_str()) {
                 Ok(()) => return Ok(Sent::As(c.shown)),
-                Err(FtpError::UnexpectedResponse(answer)) => {
+                // (A refusal for good. "Try again later", a 4xx, says nothing of what this account may do.)
+                Err(FtpError::UnexpectedResponse(answer)) if answer.status.code() >= 500 => {
                     renaming = None;
                     // (Put there this very moment: the next name.)
                     if taken(ftp, &item)? {
@@ -892,6 +893,8 @@ pub(crate) mod tests {
         stall_stor: Option<Duration>,
         /// The account may not rename, or not delete.
         no_rename: bool,
+        /// RNFR and RNTO are refused for the moment.
+        busy_rename: bool,
         no_delete: bool,
         /// RNTO renames and then the connection is gone, without an answer.
         lose_rename: bool,
@@ -899,7 +902,7 @@ pub(crate) mod tests {
 
     impl Setup {
         fn new(feat: Feat) -> Setup {
-            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, no_delete: false, lose_rename: false }
+            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false }
         }
     }
 
@@ -1123,6 +1126,7 @@ pub(crate) mod tests {
                     // A refusal that doesn't say why, as some servers give.
                     _ => self.say("550 Remove directory operation failed."),
                 },
+                "RNFR" | "RNTO" if self.setup.busy_rename => self.say("450 Not now."),
                 "RNFR" | "RNTO" if self.setup.no_rename => self.say("550 Permission denied."),
                 "DELE" if self.setup.no_delete => self.say("550 Permission denied."),
                 "DELE" => match self.find(argument) {
@@ -1731,6 +1735,24 @@ pub(crate) mod tests {
             assert_eq!(fs::read(server.dir().join("a.txt")).unwrap(), b"first");
             assert_eq!(fs::read(server.dir().join("a (3).txt")).unwrap(), b"second");
         }
+    }
+
+    /// "Not now" to a rename is no "never": the next upload tries the temporary name again.
+    #[test]
+    fn a_rename_refused_for_the_moment_is_not_remembered() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        let mut setup = Setup::new(Feat::Mlsd);
+        setup.busy_rename = true;
+        let server = Server::start(setup);
+        let local = TempDir::new("busy");
+        let from = local.path().join("new");
+        fs::write(&from, b"second").unwrap();
+        let m = Mount { id: "busy".into(), name: "Server".into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp: server.target(), s3: Default::default(), smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+        for _ in 0..2 {
+            assert!(remote::upload(&m, &from, "", "a.bin").is_err());
+        }
+        assert_eq!(fs::read_dir(server.dir()).unwrap().count(), 0);
     }
 
     /// The rename was done and its answer lost: the file is there, and no second one is made.
