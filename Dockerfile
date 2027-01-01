@@ -88,10 +88,12 @@ ARG PACKAGES_CHECKED
 ARG WITH_OFFICE
 ARG PACKAGES
 ARG OFFICE_PACKAGES
-RUN apt-get update \
+# (`Error-Mode=any`: a list that can't be fetched, as Debian's security list, stops the build. Without it apt goes on
+# with older packages, and the kept layer would carry them into later releases.)
+RUN apt-get -o APT::Update::Error-Mode=any update \
  && if [ "$WITH_OFFICE" = 1 ]; then PACKAGES="$PACKAGES $OFFICE_PACKAGES"; fi \
  && apt-get -s install --no-install-recommends $PACKAGES > /tmp/plan \
- && awk '$1 == "Inst" { print $2, $3 }' /tmp/plan | sort > /packages.list && [ -s /packages.list ]
+ && sed -n 's/^Inst \([^ ]*\) [^(]*(\([^ ]*\) .*/\1 \2/p' /tmp/plan | sort > /packages.list && [ -s /packages.list ]
 
 # ---- Run ------------------------------------------------------------------------------------------------------
 # What changes rarely comes first, and every COPY is `--link`: a layer of its own, the same as long as its files
@@ -113,20 +115,31 @@ LABEL org.opencontainers.image.title="Fileflop" \
 # Two things are left out that nothing here uses:
 #  - libvips-tools asks for Python, for a script Fileflop doesn't call. Only `vipsthumbnail` is taken from it.
 #  - ffmpeg's package brings Mesa's 3D drivers and with them LLVM (some 200 MB). They are loaded only to draw with
-#    OpenGL on a screen or a graphics card; the server's ffmpeg never does. Their files are removed, the packages stay
-#    listed, so `apt-get install` in an image built on this one works as before.
+#    OpenGL on a screen or a graphics card; the server's ffmpeg never does. dpkg is told not to unpack their files
+#    (as the slim base does for manuals), so an upgrade doesn't bring them back either. The packages stay listed, so
+#    `apt-get install` in an image built on this one works as before. To have OpenGL there:
+#    rm /etc/dpkg/dpkg.cfg.d/fileflop-no-opengl && apt-get update && apt-get install -y --reinstall \
+#      libllvm19 libz3-4 mesa-libgallium libglx-mesa0 libgl1-mesa-dri libgbm1
 COPY --from=packages /packages.list /usr/share/doc/fileflop/packages.list
 COPY docker/imagemagick-policy.xml /tmp/imagemagick-policy.xml
-RUN apt-get update \
+RUN printf 'path-exclude=/usr/lib/*-linux-gnu/%s\n' 'libLLVM*' 'libz3.so*' 'libgallium*' 'libGLX_mesa.so*' \
+        'libGLX_indirect.so*' 'dri/*' 'gbm/*' > /etc/dpkg/dpkg.cfg.d/fileflop-no-opengl \
+ && apt-get -o APT::Update::Error-Mode=any update \
  && if [ "$WITH_OFFICE" = 1 ]; then PACKAGES="$PACKAGES $OFFICE_PACKAGES"; fi \
  && apt-get install -y --no-install-recommends $PACKAGES \
+ && while read -r name version; do \
+        got="$(dpkg-query -W -f='${Version}' "$name")"; \
+        if [ "$got" != "$version" ]; then echo "$name is $got, Debian listed $version" >&2; exit 1; fi; \
+    done < /usr/share/doc/fileflop/packages.list \
  && mkdir /tmp/vips && cd /tmp/vips \
  && apt-get download "libvips-tools=$(dpkg-query -W -f='${Version}' libvips42t64)" \
  && dpkg-deb -x libvips-tools_*.deb files \
  && cp files/usr/bin/vipsthumbnail /usr/bin/ && cp -r files/usr/share/doc/libvips-tools /usr/share/doc/ \
  && cd / && rm -rf /tmp/vips \
  && L="/usr/lib/$(uname -m)-linux-gnu" \
- && rm -r "$L"/libLLVM* "$L"/libz3.so* "$L"/libgallium* "$L"/libGLX_mesa.so* "$L"/dri "$L"/gbm \
+ && for f in "$L"/libLLVM* "$L"/libz3.so* "$L"/libgallium* "$L"/libGLX_mesa.so*; do \
+        if [ -e "$f" ]; then echo "$f was unpacked" >&2; exit 1; fi; \
+    done \
  && for p in ffmpeg gs magick vipsthumbnail; do \
         if ldd "$(command -v $p)" | grep 'not found'; then echo "$p misses a library" >&2; exit 1; fi; \
     done \

@@ -51,7 +51,8 @@ server and page were written anew for it.
 ## Programs in the image
 
 The image is based on Debian and holds these programs from Debian's own packages, unchanged, which Fileflop starts
-to make thumbnails. Their licences are in the image under `/usr/share/doc/<package>/copyright`.
+to make thumbnails. Of the Mesa and LLVM
+packages that come with them (with z3) the files are left out, as nothing here draws with OpenGL. Their licences are in the image under `/usr/share/doc/<package>/copyright`.
 
 | Program | Used for | Licence |
 |---|---|---|
