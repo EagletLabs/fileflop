@@ -246,6 +246,10 @@ pub fn thin(versions: &[(u64, u64, bool)], now: u64, most: u64) -> Vec<u64> {
 
 /// Keeps `text` as a version (unless the newest version is the same text), then thins the history.
 fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, now: u64) -> Result<(), String> {
+    // (An empty text is nothing to go back to.)
+    if text.is_empty() {
+        return Ok(());
+    }
     let history = dir.join("history");
     let versions = kept_versions(dir);
     if let Some(last) = versions.last() {
@@ -1127,6 +1131,7 @@ mod tests {
         let newest = pads.versions("alice01", &made.id).unwrap()[0].id.clone();
         pads.restore("alice01", &made.id, &newest, |_| {}).unwrap();
         assert_eq!(pads.text("alice01", &made.id).unwrap().1, long);
+        assert!(texts(&pads, &made.id).iter().all(|(t, _)| !t.is_empty()), "the emptied pad itself isn't a version");
         // Typing on makes no more of them.
         let many = pads.versions("alice01", &made.id).unwrap().len();
         for i in 0..20 {

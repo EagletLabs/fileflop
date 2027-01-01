@@ -382,6 +382,17 @@ fn an_upload_written_in_scratch_space_is_put_in_place_sealed() {
 fn a_sealed_picture_is_drawn_and_no_picture_of_it_is_kept() {
     let w = world("picture", key());
     let home = w.home();
+    // (Emptied: the text is kept as a version first, with the note of who wrote it, both sealed.)
+    pads.restore(&alice.id, &pad.id, "no", |_| {}).unwrap_err();
+    let mut page = fileflop_shared::pad::PadClient::new(&pads.open(&alice.id, &pad.id).unwrap_or_else(|_| panic!("open")), "one");
+    page.typed("");
+    pads.edit(&alice.id, &alice.id, "one", &page.to_send().unwrap(), |_| {}).unwrap_or_else(|_| panic!("edit"));
+    let kept = pads.versions(&alice.id, &pad.id).unwrap_or_else(|_| panic!("versions"));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].by.as_ref().map(|b| b.user.as_str()), Some(alice.id.as_str()));
+    let history = crate::store::pads_dir().join(&alice.id).join(&pad.id).join("history");
+    let files: Vec<_> = std::fs::read_dir(history).unwrap().flatten().map(|e| e.path()).collect();
+    assert!(files.len() == 2 && files.iter().all(|f| is_sealed_on_disk(f)), "{files:?}");
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(40, 20, image::Rgba([200, 30, 30, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let stored = sealed::write(&home.join("red.png"), &png.into_inner()).unwrap();

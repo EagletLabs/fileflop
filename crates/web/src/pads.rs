@@ -19,6 +19,8 @@ const LIST_WIDTH: f32 = 250.0;
 /// From this width the Markdown preview is beside the text; below it, instead of it.
 const BOTH_FROM: f32 = 620.0;
 const HISTORY_WIDTH: f32 = 250.0;
+/// A history that is shown is asked for again this long after the last time, when others changed the pad.
+const HISTORY_AGAIN: Duration = Duration::from_secs(5);
 /// The line under the text: undo and redo, and the count of words.
 const FOOT: f32 = 32.0;
 /// An edit the server didn't confirm within this time is asked after.
@@ -300,6 +302,8 @@ pub struct OpenPad {
     /// The cursor is to be scrolled to (after a step was taken back or done again).
     show_cursor: bool,
     history_asked: Option<Instant>,
+    /// Others changed the pad since the history that is shown was asked for.
+    history_stale: bool,
     /// Whose it is and who may do what (pad_share.rs), as the list says.
     pub info: PadInfo,
     /// What the editor holds.
@@ -342,6 +346,7 @@ impl OpenPad {
             steps: PadUndo::default(),
             show_cursor: false,
             history_asked: None,
+            history_stale: false,
             info: open.info.clone(),
             editor: open.text.clone(),
             title: open.info.title.clone(),
@@ -694,13 +699,10 @@ impl FileflopApp {
     pub fn pad_news(&mut self, edit: PadEdit) {
         let Some(p) = self.pads.open.as_mut().filter(|p| p.id() == edit.pad) else { return };
         let took = p.took(&edit);
-        // The history that is shown follows what others do.
-        let stale = matches!(took, Took::Theirs(_)) && p.history_open && p.history_asked.map_or(true, |t| t.elapsed() > Duration::from_secs(5));
+        // The history that is shown follows what others do (`pad_pump` asks again, not too often).
+        p.history_stale |= p.history_open && matches!(took, Took::Theirs(_));
         if took == Took::Gap {
             self.pad_ask();
-        }
-        if stale {
-            self.pad_history();
         }
     }
 
@@ -790,6 +792,14 @@ impl FileflopApp {
         if self.user.is_none() {
             self.pads = PadsState::default();
             return;
+        }
+        if p.history_stale && p.history_open {
+            let left = p.history_asked.map_or(Duration::ZERO, |t| HISTORY_AGAIN.saturating_sub(t.elapsed()));
+            if left.is_zero() {
+                self.pad_history();
+                return;
+            }
+            ctx.request_repaint_after(left);
         }
         if let Some(send) = p.client.to_send() {
             self.pad_send(send);
@@ -927,6 +937,7 @@ impl FileflopApp {
         let id = p.id().to_string();
         if let Some(p) = &mut self.pads.open {
             p.history_asked = Some(Instant::now());
+            p.history_stale = false;
         }
         self.get(net::url("/api/pad/versions", &[("pad", &id)]), move |app, r: Result<Vec<PadVersion>, String>| {
             let Some(p) = app.pads.open.as_mut().filter(|p| p.id() == id) else { return };
