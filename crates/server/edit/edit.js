@@ -49,6 +49,11 @@
   let edits = 0;
   let keptEdits = 0;
   let lastInput = 0;
+  let cellTimer = 0;
+  /** Bytes the editor handed over to be kept that the server hasn't answered for yet. */
+  let storing = 0;
+  /** When the editor last handed over a file. */
+  let answered = 0;
   let pressed = false;
   /** A save asked of the editor to keep the work, until it arrives (null: none). */
   let expected = null;
@@ -172,18 +177,33 @@
   /** PdfCraft says nothing when asked to save a file without changes: then what the draft holds is what
    *  the editor has. */
   function cleanPdf() {
-    return !!draft && info.prefix === 'pdfcraft' && !editorDirty && !notKept && !typing(frame().contentWindow);
+    return !!draft && info.prefix === 'pdfcraft' && !editorDirty && !storing && !notKept && !typing(frame().contentWindow);
   }
 
   /** The person's Save (their keys, or the button). */
   function personSaves() {
-    if (expected) wanted = true;
-    else if (cleanPdf()) {
-      queue = queue.then(async () => saveDraft({}, new Uint8Array((await readFile()).bytes), current.name)).catch(() => {
-        failed = true;
-        setState();
-      });
-    } else askSave();
+    // (Bytes that couldn't be stored are still what a PdfCraft without changes has.)
+    const unstored = held && info.prefix === 'pdfcraft' && !editorDirty && !typing(frame().contentWindow) ? held.bytes : null;
+    if (expected || storing) wanted = true;
+    else if (unstored || cleanPdf()) saveStored(unstored);
+    else {
+      const asked = Date.now();
+      askSave();
+      // (It may have been clean without the page knowing yet: silence is answered with what is stored.)
+      if (draft && info.prefix === 'pdfcraft') {
+        setTimeout(() => {
+          if (draft && answered < asked && !editorDirty && !storing && !expected && !asking && saving === 0) saveStored(held && held.bytes);
+        }, 2500);
+      }
+    }
+  }
+
+  /** Name and place for the draft's own bytes (or those that couldn't be stored). */
+  function saveStored(bytes) {
+    queue = queue.then(async () => saveDraft({}, bytes || new Uint8Array((await readFile()).bytes), current.name)).catch(() => {
+      failed = true;
+      setState();
+    });
   }
 
   function unkept() {
@@ -195,14 +215,17 @@
   /** The work as it is now, asked of the editor, when that can be done without ending what is being typed.
    *  GridCraft and DeckCraft hand over their bytes without a Save; the others are asked to save. */
   async function keepNow() {
-    if (!unkept() || keeping || expected || held || asking || saving > 0) return;
+    if (!unkept() || keeping || storing || expected || held || asking || saving > 0) return;
     const w = frame().contentWindow;
     const app = w && w[info.prefix];
     if (!app && info.prefix !== 'pdfcraft') return;
     keeping = true;
     try {
       if (info.prefix === 'gridcraft' || info.prefix === 'deckcraft') {
+        const before = edits;
         const seen = await app.uiInspect({});
+        // (A key that came meanwhile may have begun a cell.)
+        if (edits !== before) return;
         // (Asking for the bytes ends what is being typed in a cell or a text box: not then.)
         if (info.prefix === 'gridcraft' && (seen.mode !== 'Ready' || seen.editor)) return;
         if (info.prefix === 'deckcraft' && typing(w)) return;
@@ -297,13 +320,14 @@
       if (e.type !== 'keyup' && e.type !== 'pointerdown') edits++;
       if (e.type === 'pointerdown') pressed = true;
       if (e.type === 'pointerup' || e.type === 'pointercancel') pressed = false;
-      // (A cell ended: kept at once, before the next one is begun.)
-      if (e.type === 'keyup' && (e.key === 'Enter' || e.key === 'Tab') && draft && info.prefix === 'gridcraft') setTimeout(keepNow, 60);
+      // (A cell ended and no key followed at once: kept now, so that it is kept while the next one is typed.)
+      if (e.type === 'keydown') clearTimeout(cellTimer);
+      if (e.type === 'keyup' && (e.key === 'Enter' || e.key === 'Tab') && draft && info.prefix === 'gridcraft') cellTimer = setTimeout(keepNow, 300);
       if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && draft) {
         // (While a keeping is under way its answer would be taken for theirs: theirs is asked after it.
         // Before the editor's program had the keys, as right after it opened, it is asked of it here too, not
         // left to the browser's "Save page".)
-        if (expected || cleanPdf() || !/^(CANVAS|INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) {
+        if (expected || storing || cleanPdf() || !/^(CANVAS|INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) {
           e.preventDefault();
           e.stopImmediatePropagation();
           if (!asking && !e.repeat) personSaves();
@@ -316,9 +340,9 @@
   /** The keeping asked of the editor arrived, or never will: a Save that waited for it is asked now. */
   function arrived() {
     expected = null;
-    if (wanted) {
+    if (wanted && !storing) {
       wanted = false;
-      askSave();
+      personSaves();
     }
   }
 
@@ -998,12 +1022,22 @@
         sendFile();
         break;
       case 'save': {
+        answered = Date.now();
         // (Asked for to keep the work, or the person's own?)
         const kept_ = draft && expected && m.export !== true && m.saveAs !== true && m.bytes ? expected : null;
-        if (kept_) arrived();
+        if (kept_) {
+          storing++;
+          arrived();
+        }
         queue = queue.then(() => kept_ ? keep(new Uint8Array(m.bytes), kept_.at).then(() => toEditor({ type: info.prefix + ':saved', name: current.name })) : takeSave(m)).catch(() => {
           failed = true;
           setState();
+        }).then(() => {
+          // (A Save that waited for it.)
+          if (kept_ && !--storing && wanted && !expected) {
+            wanted = false;
+            personSaves();
+          }
         });
         break;
       }
