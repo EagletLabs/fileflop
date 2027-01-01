@@ -550,6 +550,13 @@ fn an_agent_reads_and_writes_what_its_key_sees_and_nothing_else() {
     s.tool(&full, "restore_pad_version", json!({"pad":draft,"version":version,"changed":live["changed"]})).unwrap();
     assert_eq!(read()[1], "1\nold");
     assert_eq!(earlier(versions()["versions"][0]["id"].as_str().unwrap())[1], "1\n3");
+    // Who changed a version is shown to people, not to a key.
+    let listed = format!("/api/pad/versions?pad={draft_id}");
+    let auth = format!("Bearer {full}");
+    let (status, _, body) = s.ask("GET", &listed, &[("Authorization", &auth)], b"");
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert!(status == 200 && body.contains(version) && !body.contains("\"by\"") && !body.contains("\"before\""), "{status} {body}");
+    assert!(String::from_utf8_lossy(&s.ask("GET", &listed, &[("Cookie", &riley)], b"").2).contains("\"by\""));
     // Being allowed to type in a shared pad does not grant access to its history.
     let owner = s.make_key(&admin, "Writer", true, "");
     let shared = parse(&s.tool(&owner, "create_pad", json!({"title":"Shared","text":"today"})).unwrap()[0])["made"]["id"].clone();

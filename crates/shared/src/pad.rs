@@ -137,10 +137,10 @@ pub struct PadVersion {
     pub size: u64,
     pub lines: u64,
     /// Who had changed it last then. None: not known (kept before this was noted).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<PadAuthor>,
     /// Kept because someone else was about to change it: who.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<PadAuthor>,
 }
 

@@ -2606,6 +2606,10 @@ pub fn handle(req: Request, app: &App, method: &Method, route: &str, by_key: Opt
             let r = pad_access(app, &user, &q(&req, "pad")).and_then(|a| {
                 a.owners_only().map_err(no)?;
                 let mut versions = app.pads.versions(&a.owner, &q(&req, "pad")).map_err(no)?;
+                // A key gets the list as before: who changed what is shown to people.
+                if crate::log::by_key() {
+                    versions.iter_mut().for_each(|v| (v.by, v.before) = (None, None));
+                }
                 let accounts = app.accounts.lock().unwrap();
                 for by in versions.iter_mut().flat_map(|v| [v.by.as_mut(), v.before.as_mut()]).flatten() {
                     by.name = accounts.users.iter().find(|u| u.id == by.user).map(|u| u.shown_name().to_string()).unwrap_or_default();
