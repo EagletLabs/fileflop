@@ -36,6 +36,7 @@ const TILES: [NewKind; 6] = [DOCUMENT, SPREADSHEET, PRESENTATION, PDF, TEXT, DRA
 const ROWS: [NewKind; 7] = [TEXT, MARKDOWN, DOCUMENT, SPREADSHEET, PRESENTATION, PDF, DRAWING];
 
 const TILE_HEIGHT: f32 = 56.0;
+const LOW_TILE_HEIGHT: f32 = 34.0;
 /// The width of its popups.
 const MENU_WIDTH: f32 = 214.0;
 
@@ -69,23 +70,20 @@ impl FileflopApp {
         self.features().editing && self.state.as_ref().is_some_and(|s| s.editors.iter().any(|e| e.found && e.endings.iter().any(|x| x == ext)))
     }
 
-    /// The key that pressed a button here is used up by it: Enter would else also answer the box it opens.
-    fn key_spent(&self) {
-        self.ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
-            i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == " "));
-        });
-    }
-
     fn ask_new(&mut self, kind: &NewKind) {
-        self.key_spent();
+        key_spent(&self.ctx);
         self.dialog = Some(Dialog::NewFile { name: kind.suggested(), ending: kind.ending });
     }
 
+    /// Asks for a new folder's name: every "New folder" of the box, its popup and a folder's menu.
+    pub fn ask_new_folder(&mut self) {
+        key_spent(&self.ctx);
+        self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
+    }
+
     /// The box in the side list, and (`in_menu`) under the top bar's "+", where what is under its "⋯" is listed
-    /// below the icons instead.
-    pub fn new_box(&mut self, ui: &mut Ui, in_menu: bool) {
+    /// below the icons instead. `low`: a window of little height, where the icons are in one row, without words.
+    pub fn new_box(&mut self, ui: &mut Ui, in_menu: bool, low: bool) {
         let pal = self.pal;
         let (writable, may) = (self.writable(), self.may());
         let add = writable && may.upload;
@@ -113,31 +111,36 @@ impl FileflopApp {
                             icons::draw(ui.painter(), r.shrink(7.0), Icon::Lock, pal.subtle);
                             resp.on_hover_text(t("You can look, not change"));
                         } else if !in_menu {
-                            if may.upload || may.pad {
-                                let more = small_button(ui, Icon::More, t("More"), &pal, &mut focused);
-                                egui::Popup::menu(&more).show(|ui| {
-                                    ui.set_width(MENU_WIDTH);
-                                    self.new_more(ui);
-                                });
-                            }
-                            if add {
-                                if small_button(ui, Icon::Upload, t("Add files…"), &pal, &mut focused).clicked() {
-                                    self.actions.push(Action::AddFiles);
+                            // Pushed to the right, and made from the left, so Tab goes through them as they are read.
+                            let shown = [add, add, may.upload || may.pad].iter().filter(|on| **on).count() as f32;
+                            ui.allocate_ui_with_layout(egui::vec2(shown * 30.0 - 2.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if add {
+                                    if small_button(ui, Icon::FolderPlus, t("New folder"), &pal, &mut focused).clicked() {
+                                        self.ask_new_folder();
+                                    }
+                                    if small_button(ui, Icon::Upload, t("Add files…"), &pal, &mut focused).clicked() {
+                                        self.actions.push(Action::AddFiles);
+                                    }
                                 }
-                                if small_button(ui, Icon::FolderPlus, t("New folder"), &pal, &mut focused).clicked() {
-                                    self.key_spent();
-                                    self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
+                                if may.upload || may.pad {
+                                    let more = small_button(ui, Icon::More, t("More"), &pal, &mut focused);
+                                    egui::Popup::menu(&more).show(|ui| {
+                                        ui.set_width(MENU_WIDTH);
+                                        self.new_more(ui);
+                                    });
                                 }
-                            }
+                            });
                         }
                     });
                 });
-                let each = (ui.available_width() - 4.0) / 3.0;
-                for line in TILES.chunks(3) {
+                let across = if low { TILES.len() } else { 3 };
+                let each = (ui.available_width() - 2.0 * (across - 1) as f32) / across as f32;
+                for line in TILES.chunks(across) {
                     ui.horizontal(|ui| {
                         for kind in line {
                             let refused = self.new_refused(kind);
-                            let resp = tile(ui, kind, each, refused, &pal);
+                            let resp = tile(ui, kind, each, refused, low, &pal);
                             focused |= resp.has_focus();
                             if refused.is_none() && resp.clicked() {
                                 self.ask_new(kind);
@@ -148,7 +151,7 @@ impl FileflopApp {
                         }
                     });
                 }
-                if !writable {
+                if !writable && !low {
                     ui.vertical_centered(|ui| ui.label(egui::RichText::new(t("You can look, not change")).font(font(12.0)).color(pal.subtle)));
                 }
             });
@@ -159,7 +162,7 @@ impl FileflopApp {
             menu_line(ui, &pal);
             if may.upload {
                 if menu_row(ui, Icon::FolderPlus, t("New folder"), &pal, false) {
-                    self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
+                    self.ask_new_folder();
                 }
                 if menu_row(ui, Icon::Upload, t("Add files…"), &pal, false) {
                     self.actions.push(Action::AddFiles);
@@ -203,6 +206,15 @@ impl FileflopApp {
     }
 }
 
+/// The key that pressed a button is used up by it: Enter would else also answer the box the button opens.
+fn key_spent(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == " "));
+    });
+}
+
 /// A button of the box's title line.
 fn small_button(ui: &mut Ui, icon: Icon, tip: &str, pal: &Pal, focused: &mut bool) -> Response {
     let resp = icon_button_sized(ui, icon, tip, pal, false, true, 28.0);
@@ -214,8 +226,9 @@ fn small_button(ui: &mut Ui, icon: Icon, tip: &str, pal: &Pal, focused: &mut boo
 }
 
 /// One icon with its word. `refused`: faint, not to be pressed, and the tip says why.
-fn tile(ui: &mut Ui, kind: &NewKind, width: f32, refused: Option<&str>, pal: &Pal) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, TILE_HEIGHT), if refused.is_none() { Sense::click() } else { Sense::hover() });
+fn tile(ui: &mut Ui, kind: &NewKind, width: f32, refused: Option<&str>, low: bool, pal: &Pal) -> Response {
+    let height = if low { LOW_TILE_HEIGHT } else { TILE_HEIGHT };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), if refused.is_none() { Sense::click() } else { Sense::hover() });
     let on = refused.is_none();
     let word = look(kind.word);
     let label = look(kind.row);
@@ -229,7 +242,11 @@ fn tile(ui: &mut Ui, kind: &NewKind, width: f32, refused: Option<&str>, pal: &Pa
     }
     let color = if on { theme::kind_color(model::kind_of(&format!("a{}", kind.ending), false)) } else { pal.faint.gamma_multiply(0.6) };
     let color = if on && kind.ending == ".excalidraw" { theme::kind_color(Kind::Audio) } else { color };
-    glyph(p, Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 21.0), egui::vec2(28.0, 32.0)), kind.ending, color);
+    let picture = if low { Rect::from_center_size(rect.center(), egui::vec2(24.5, 28.0)) } else { Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 21.0), egui::vec2(28.0, 32.0)) };
+    glyph(p, picture, kind.ending, color);
+    if low {
+        return with_tip(resp, refused, label);
+    }
     // (A long word is drawn smaller, then cut.)
     let mut size = 11.0;
     while size > 9.5 && text_width(p, word, font(size)) > width - 2.0 {
@@ -237,6 +254,11 @@ fn tile(ui: &mut Ui, kind: &NewKind, width: f32, refused: Option<&str>, pal: &Pa
     }
     let g = elided(p, word, font(size), if on { pal.text } else { pal.faint }, width - 2.0);
     p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, rect.max.y - 10.0 - g.size().y / 2.0), g, pal.text);
+    with_tip(resp, refused, label)
+}
+
+/// An icon's tip: what it makes, or why it can't.
+fn with_tip(resp: Response, refused: Option<&str>, label: &str) -> Response {
     match refused {
         None => resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label),
         Some(why) => resp.on_hover_text(why),
@@ -297,6 +319,21 @@ fn glyph(p: &egui::Painter, rect: Rect, ending: &str, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_key_that_pressed_a_button_is_gone_for_the_box_it_opens() {
+        let ctx = egui::Context::default();
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let input = egui::RawInput { events: vec![event, egui::Event::Text(" ".into())], ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                assert!(ui.input(|i| i.key_pressed(key)));
+                key_spent(ui.ctx());
+                assert!(!ui.input(|i| i.key_pressed(key) || i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))));
+            });
+            out.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn every_kind_keeps_its_ending() {

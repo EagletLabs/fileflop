@@ -340,7 +340,7 @@ impl FileflopApp {
     // ───────────────────────── the side list ─────────────────────────
 
     /// What is above the places: the "New" box (or "Send files…" on a server looked at) and the Scratchpad.
-    fn side_top(&mut self, ui: &mut Ui) {
+    fn side_top(&mut self, ui: &mut Ui, low: bool) {
         let remote = self.place == Place::Remote;
         let may = self.may();
         if self.no_places() && !remote {
@@ -350,7 +350,7 @@ impl FileflopApp {
                 self.actions.push(Action::AddFiles);
             }
         } else if !self.writable() || may.upload || may.pad {
-            self.new_box(ui, false);
+            self.new_box(ui, false, low);
         }
         ui.add_space(8.0);
         if may.pad && !self.settings.side_hidden.contains(fileflop_shared::start::PADS) {
@@ -372,7 +372,7 @@ impl FileflopApp {
         // In a short window the "New" box and the Scratchpad scroll with the places, so these keep their room.
         let short = ui.available_height() < SIDE_SHORT;
         if !short {
-            self.side_top(ui);
+            self.side_top(ui, short);
         }
 
         let at_home = matches!(&self.place, Place::Files(_));
@@ -381,7 +381,7 @@ impl FileflopApp {
         let scrolled = ScrollArea::vertical().id_salt("side").max_height((ui.available_height() - bottom).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         if short {
-            self.side_top(ui);
+            self.side_top(ui, short);
         }
         // The person's places and the fixed rows, then the folders other people shared with them, the collections and
         // the folders of the place shown: all as the person put them (places.rs).
@@ -545,7 +545,7 @@ impl FileflopApp {
             let may = self.may();
             if !self.tiny && !self.settings.side && self.place != Place::Remote && self.writable() && (may.upload || may.pad) {
                 let new = icon_button(ui, Icon::Plus, t("New"), &pal, false, true);
-                egui::Popup::menu(&new).show(|ui| self.new_box(ui, true));
+                egui::Popup::menu(&new).show(|ui| self.new_box(ui, true, false));
             }
             if (self.tiny || !self.settings.side || self.settings.side_hidden.contains(fileflop_shared::start::PADS)) && self.may().pad && icon_button(ui, Icon::Pencil, t("Scratchpad"), &pal, self.place == Place::Pads, true).clicked() {
                 self.actions.push(Action::Go(Place::Pads));
@@ -1119,6 +1119,12 @@ impl FileflopApp {
     /// The menu of the folder (or place) being shown: on its empty space with a right-click, and
     /// (`from_path`, with a little more) on the last part of the path in the top bar.
     fn folder_menu(&mut self, ui: &mut Ui, from_path: bool) {
+        // In a low window the menu scrolls, so its last rows are never off the bottom.
+        let room = (ui.ctx().content_rect().height() - 32.0).max(120.0);
+        ScrollArea::vertical().id_salt("folder-menu").max_height(room).show(ui, |ui| self.folder_menu_rows(ui, from_path));
+    }
+
+    fn folder_menu_rows(&mut self, ui: &mut Ui, from_path: bool) {
         let pal = self.pal;
         ui.spacing_mut().item_spacing.y = 1.0;
         let folder = match &self.place {
@@ -1128,7 +1134,7 @@ impl FileflopApp {
         let may = self.may();
         if folder.is_some() && self.writable() && (may.upload || may.pad) {
             if may.upload && menu_row(ui, Icon::FolderPlus, t("New folder"), &pal, false) {
-                self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
+                self.ask_new_folder();
             }
             if may.upload {
                 self.new_rows(ui);
@@ -1262,7 +1268,7 @@ impl FileflopApp {
         let (title, line, icon) = match &self.place {
             Place::Files(_) if self.listing => (t("Opening…"), "", Icon::Folder),
             Place::Files(_) if !self.may().upload || !self.writable() => (t("This folder is empty"), "", Icon::Folder),
-            Place::Files(_) => (t("This folder is empty"), t("Drop files here, or press New to add some."), Icon::Folder),
+            Place::Files(_) => (t("This folder is empty"), t("Drop files here, or add some under New."), Icon::Folder),
             Place::Photos if !self.index_ready => (t("Looking for pictures…"), "", Icon::Picture),
             Place::Photos => (t("No pictures yet"), t("Pictures from all your folders show up here."), Icon::Picture),
             Place::Recent => (t("Nothing yet"), t("The files you changed last show up here."), Icon::Clock),
