@@ -262,6 +262,7 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
         let info: Value = serde_json::from_slice(&s.ask("GET", &format!("/api/edit?root={home}&path=/Older%20talk.{ext}"), &hr, b"").2).unwrap();
         assert_eq!((info["handed"].as_str(), info["made"].as_bool()), (Some("Older talk.pptx"), Some(true)), "{ext}");
         assert!(info["note"].as_str().unwrap().contains("writes a .pptx"), "{ext}: {info}");
+        assert!(info["as_is_note"].as_str().unwrap().ends_with("If slides are missing, the file is damaged."), "{ext}: {info}");
         let route = format!("/api/edit/made?root={home}&path=/Older%20talk.{ext}");
         let mut got = (0, Vec::new());
         for _ in 0..100 {
@@ -276,6 +277,21 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
     }
 
     assert!(std::fs::read_to_string(&asked).unwrap().contains("--convert-to fodp"), "in two steps");
+    // A picture LibreOffice couldn't read is left out of the copy, and the page is told, also later.
+    up(&riley, &home, "Picture.ppt", b"<draw:frame><draw:image><office:binary-data>M6oAAA</office:binary-data></draw:image></draw:frame>");
+    let picture = format!("/api/edit/made?root={home}&path=/Picture.ppt");
+    let mut got = s.ask("GET", &picture, &hr, b"");
+    for _ in 0..100 {
+        if got.0 != 503 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        got = s.ask("GET", &picture, &hr, b"");
+    }
+    for answer in [got, s.ask("GET", &picture, &hr, b"")] {
+        assert!(answer.0 == 200 && answer.1.contains("A picture couldn't be copied; it is still in the original."), "{}", answer.1);
+    }
+    assert!(!s.ask("GET", &format!("/api/edit/made?root={home}&path=/Older%20talk.ppt"), &hr, b"").1.to_ascii_lowercase().contains("x-fileflop-note"));
     // When no copy can be made: a file DeckCraft reads itself may be handed over as it is, and one with a
     // password says so.
     let record = |token: [u8; 4]| {
@@ -326,7 +342,7 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
         assert_eq!(status, 200, "{ext}");
         let info: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!((info["handed"].as_str(), info["made"].as_bool()), (Some(format!("Older talk.{ext}").as_str()), Some(false)));
-        assert!(info["note"].as_str().unwrap().contains(".deckcraft"), "{ext}: {info}");
+        assert!(info["note"].as_str().unwrap().contains(".deckcraft") && info["note"].as_str().unwrap().ends_with("If slides are missing, the file is damaged."), "{ext}: {info}");
         assert_eq!(s.ask("GET", &format!("/api/edit/made?root={home}&path=/Older%20talk.{ext}"), &hr, b"").0, 400);
     }
     // In the trash, what was made of it goes (it is kept by the file's path, which the trash changes).

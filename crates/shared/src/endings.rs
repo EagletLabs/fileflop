@@ -328,10 +328,26 @@ pub fn read_by_libreoffice() -> Vec<&'static str> {
 
 /// A list of endings for the page: ".a, .b and .c" (the "and" in the page's language).
 pub fn listed(endings: &[&str]) -> String {
+    match split(endings) {
+        Ok((rest, last)) => crate::words::tf("{list} and {last}", &[("list", &rest), ("last", &last)]),
+        Err(one) => one,
+    }
+}
+
+/// The same for any one of them: ".a, .b or .c".
+pub fn either(endings: &[&str]) -> String {
+    match split(endings) {
+        Ok((rest, last)) => crate::words::tf("{list} or {last}", &[("list", &rest), ("last", &last)]),
+        Err(one) => one,
+    }
+}
+
+/// The endings with their dots: all but the last, and the last; or the one (or none) there is.
+fn split(endings: &[&str]) -> Result<(String, String), String> {
     let dotted: Vec<String> = endings.iter().map(|x| format!(".{x}")).collect();
     match dotted.split_last() {
-        Some((last, rest)) if !rest.is_empty() => crate::words::tf("{list} and {last}", &[("list", &rest.join(", ")), ("last", last)]),
-        _ => dotted.join(""),
+        Some((last, rest)) if !rest.is_empty() => Ok((rest.join(", "), last.clone())),
+        _ => Err(dotted.join("")),
     }
 }
 
@@ -339,6 +355,12 @@ pub fn listed(endings: &[&str]) -> String {
 mod tests {
     use super::*;
     use crate::model::kind_of;
+
+    #[test]
+    fn a_list_of_endings_is_all_of_them_or_any_one() {
+        assert_eq!((listed(&["pot", "pps", "ppt"]), either(&["pot", "pps", "ppt"])), (".pot, .pps and .ppt".to_string(), ".pot, .pps or .ppt".to_string()));
+        assert_eq!((either(&["ppt"]), either(&[])), (".ppt".to_string(), String::new()));
+    }
 
     #[test]
     fn the_table_is_in_order_and_names_each_ending_once() {

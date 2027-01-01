@@ -126,7 +126,7 @@ pub(crate) fn ask_in(dir: &Path, path: &Path, to: To, soffice: Option<&Path>, wa
         return State::Failed(Why::Failed);
     }
     let kept = kept_at(dir, path, &md, to);
-    if kept.is_file() {
+    if let Some(kept) = found(&kept) {
         // (Used now: the last to go when the room is made.)
         let _ = std::fs::File::options().append(true).open(&kept).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         return State::Ready(kept);
@@ -145,12 +145,11 @@ pub(crate) fn ask_in(dir: &Path, path: &Path, to: To, soffice: Option<&Path>, wa
             if started {
                 return match w.failed.get(&kept) {
                     Some((_, why)) => State::Failed(*why),
-                    None if kept.is_file() => State::Ready(kept),
-                    None => State::Failed(Why::Failed),
+                    None => found(&kept).map(State::Ready).unwrap_or(State::Failed(Why::Failed)),
                 };
             }
             // (Made meanwhile by another request, or failed.)
-            if kept.is_file() {
+            if let Some(kept) = found(&kept) {
                 return State::Ready(kept);
             }
             if let Some((_, why)) = w.failed.get(&kept) {
@@ -185,6 +184,56 @@ pub(crate) fn ask_in(dir: &Path, path: &Path, to: To, soffice: Option<&Path>, wa
     }
 }
 
+/// What is kept under `kept`, when it is: the name itself, or the one that says a picture is missing from it.
+fn found(kept: &Path) -> Option<PathBuf> {
+    [kept.to_path_buf(), short_of_a_picture(kept)].into_iter().find(|p| p.is_file())
+}
+
+/// The name a copy is kept under when a picture couldn't be copied into it.
+fn short_of_a_picture(kept: &Path) -> PathBuf {
+    let ext = kept.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    kept.with_extension(format!("{LOST}.{ext}"))
+}
+
+const LOST: &str = "lost";
+
+/// A copy, as `ask` gives it, that a picture of the file is missing from.
+pub fn lost_a_picture(kept: &Path) -> bool {
+    kept.file_stem().is_some_and(|s| Path::new(s).extension().is_some_and(|e| e == LOST))
+}
+
+/// `xml` (flat OpenDocument) holds a picture LibreOffice couldn't read, which it leaves out when it reads the
+/// file again: a `draw:image` with content and no `draw:mime-type`, with no PNG of it beside it. (Its own
+/// drawing of a table, a "VCLMTF" file, has no type either and is made again.)
+fn holds_an_unread_picture(xml: &[u8]) -> bool {
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+    let mut rest = xml;
+    // (Images that follow each other are one picture in several forms.)
+    let (mut unread, mut png) = (false, false);
+    while let Some(at) = find(rest, b"<draw:image") {
+        if !rest[..at].iter().all(u8::is_ascii_whitespace) {
+            if unread && !png {
+                return true;
+            }
+            (unread, png) = (false, false);
+        }
+        let tag = &rest[at..];
+        let Some(open) = tag.iter().position(|b| *b == b'>') else { break };
+        let head = &tag[..open];
+        let end = if head.ends_with(b"/") { open + 1 } else { find(tag, b"</draw:image>").map_or(tag.len(), |e| e + b"</draw:image>".len()) };
+        png |= find(head, b"image/png").is_some();
+        if find(head, b"draw:mime-type").is_none() {
+            let body = &tag[open..end];
+            let data = find(body, b"<office:binary-data>").map(|d| body[d + b"<office:binary-data>".len()..].trim_ascii_start());
+            unread |= data.is_some_and(|d| !d.starts_with(b"VkNMTVRG"));
+        }
+        rest = &tag[end..];
+    }
+    unread && !png
+}
+
 /// Makes `to` of `path` with LibreOffice and keeps it at `kept`.
 fn convert(path: &Path, to: To, soffice: &Path, kept: &Path, dir: &Path) -> Result<(), Why> {
     let copy = crate::sealed::plain_copy(path).map_err(|_| Why::Failed)?;
@@ -206,16 +255,18 @@ fn convert(path: &Path, to: To, soffice: &Path, kept: &Path, dir: &Path) -> Resu
     // An old PowerPoint file goes in two steps: made into .pptx at once, LibreOffice (26.8) names some of its
     // colours after its own theme, and they come out green. Its flat XML has the true colour beside that name.
     let old = to == To::Pptx && matches!(endings::of(&crate::model::shown_name(&copy.path)).handed, Handed::Remade(_));
+    let mut lost = false;
     let result = if old {
         run(&copy.path, "fodp").and_then(|flat| {
             let xml = std::fs::read(&flat).map_err(|_| Why::Failed)?;
+            lost = holds_an_unread_picture(&xml);
             std::fs::write(&flat, without_theme_colours(&xml)).map_err(|_| Why::Failed)?;
             run(&flat, to.ext())
         })
     } else {
         run(&copy.path, to.ext())
     };
-    let result = result.and_then(|made| keep(&made, kept, dir));
+    let result = result.and_then(|made| keep(&made, &if lost { short_of_a_picture(kept) } else { kept.to_path_buf() }, dir));
     let _ = std::fs::remove_dir_all(&work);
     result
 }
@@ -363,12 +414,28 @@ pub fn why_text(why: Why) -> &'static str {
 pub fn forget(path: &Path, md: &std::fs::Metadata) {
     let dir = dir();
     for to in [To::Pdf, To::Pptx] {
-        let _ = std::fs::remove_file(kept_at(&dir, path, md, to));
+        let kept = kept_at(&dir, path, md, to);
+        let _ = std::fs::remove_file(short_of_a_picture(&kept));
+        let _ = std::fs::remove_file(kept);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_libreoffice_could_not_read_is_noticed() {
+        let image = |mime: &str, data: &str| format!("<draw:image{mime}>\n <office:binary-data>{data}</office:binary-data>\n </draw:image>");
+        let frame = |images: &[String]| format!("<draw:frame>\n {}\n </draw:frame>", images.join("\n "));
+        let lost = |xml: String| super::holds_an_unread_picture(xml.as_bytes());
+        assert!(lost(frame(&[image("", "M6oAAA")])));
+        assert!(lost([frame(&[image(" draw:mime-type=\"image/png\"", "iVBOR")]), frame(&[image("", "M6oAAA")])].concat()));
+        // A PNG of it beside it, a kind it knows, its own drawing of a table, and a picture linked to.
+        assert!(!lost(frame(&[image("", "M6oAAA"), image(" draw:mime-type=\"image/png\"", "iVBOR")])));
+        assert!(!lost(frame(&[image(" draw:mime-type=\"image/x-wmf\"", "183GmgAA")])));
+        assert!(!lost(frame(&[image("", "VkNMTVRGAQAx")])));
+        assert!(!lost("<draw:frame><draw:image xlink:href=\"x\"/></draw:frame>".to_string()));
+    }
+
     #[test]
     fn theme_colour_names_are_taken_out_and_nothing_else() {
         let xml = br##"<a draw:fill-color="#5b9bd5"><loext:fill-complex-color loext:theme-type="accent1"/><loext:char-complex-color x="1"><loext:transformation/></loext:char-complex-color><loext:table x="y"/></a>"##;

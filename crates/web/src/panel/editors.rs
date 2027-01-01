@@ -102,7 +102,7 @@ impl FileflopApp {
         let old: Vec<&str> = ways.editor.iter().copied().filter(|ext| !libreoffice && matches!(endings::of_ext(ext).handed, Handed::Remade(_))).collect();
         if !old.is_empty() && editors.iter().any(|e| e.folder == "deckcraft" && e.found) {
             ui.add_space(6.0);
-            small(ui, &tf("Without LibreOffice, saving a {kinds} file writes a .deckcraft beside it, not a .pptx.", &[("kinds", &endings::listed(&old))]), &pal);
+            small(ui, &tf("Without LibreOffice, saving a {kinds} file writes a .deckcraft beside it, not a .pptx.", &[("kinds", &endings::either(&old))]), &pal);
         }
         if !ways.as_pdf.is_empty() {
             ui.add_space(6.0);

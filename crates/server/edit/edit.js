@@ -34,6 +34,8 @@
   let ahead = null;
   // No copy could be made: the editor is handed the file as it is.
   let asIs = false;
+  // What the server says about the copy it sent (a picture that isn't in it).
+  let copyNote = '';
 
   // ───────── showing ─────────
 
@@ -113,6 +115,7 @@
     }
     // (That a copy was made is only said once there is one.)
     if (info.note && current && (opened || !info.made)) lines.push(info.note);
+    if (copyNote && opened) lines.push(copyNote);
     $('note').textContent = lines.join(' ');
     $('note').hidden = !lines.length;
   }
@@ -263,6 +266,7 @@
         e.asIs = made && !!r.headers.get('X-Fileflop-As-Is');
         throw e;
       }
+      if (made) copyNote = r.headers.get('X-Fileflop-Note') || '';
       return r.arrayBuffer();
     }
   }

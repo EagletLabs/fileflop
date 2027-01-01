@@ -742,7 +742,13 @@ pub fn made(req: Request, app: &App, user: &User) {
     })();
     match r {
         Ok((State::Ready(kept), ..)) => match crate::sealed::own_open(&kept) {
-            Ok((f, len)) => crate::parts::send(req, f, len, None, vec![header("Content-Type", "application/octet-stream"), header("Cache-Control", "private, no-cache")]),
+            Ok((f, len)) => {
+                let mut headers = vec![header("Content-Type", "application/octet-stream"), header("Cache-Control", "private, no-cache")];
+                if crate::converted::lost_a_picture(&kept) {
+                    headers.push(header("X-Fileflop-Note", LOST_NOTE));
+                }
+                crate::parts::send(req, f, len, None, headers)
+            }
             Err(_) => http::respond(req, problem(422, "The copy made for the editor can't be read. Download the original instead.")),
         },
         Ok((State::Making, ..)) => http::respond(req, problem(503, "The copy for the editor is being made. Try again in a moment.").with_header(header("Retry-After", "2"))),
@@ -760,7 +766,9 @@ pub fn made(req: Request, app: &App, user: &User) {
     }
 }
 
-const AS_IS_NOTE: &str = "This is an old PowerPoint file, and no .pptx copy of it could be made. Saving writes a .deckcraft beside it; the original stays as it is.";
+const AS_IS_NOTE: &str = "This is an old PowerPoint file, and no .pptx copy of it could be made. Saving writes a .deckcraft beside it; the original stays as it is. If slides are missing, the file is damaged.";
+
+const LOST_NOTE: &str = "A picture couldn't be copied; it is still in the original.";
 
 fn is_remade(ending: &fileflop_shared::endings::Ending) -> bool {
     matches!(ending.handed, fileflop_shared::endings::Handed::Remade(_))
@@ -792,7 +800,7 @@ fn handed_note(name: &str, libreoffice: bool) -> String {
     match fileflop_shared::endings::of(name).handed {
         Handed::AsIs => String::new(),
         Handed::Named(_) => "Macros in this file don't run here and aren't kept in the copy you save.".into(),
-        Handed::Remade(_) if !libreoffice => "This is an old PowerPoint file. Without LibreOffice, saving writes a .deckcraft beside it, not a .pptx; the original stays as it is.".into(),
+        Handed::Remade(_) if !libreoffice => "This is an old PowerPoint file. Without LibreOffice, saving writes a .deckcraft beside it, not a .pptx; the original stays as it is. If slides are missing, the file is damaged.".into(),
         Handed::Made(to) | Handed::Remade(to) => format!("This is a copy made for this editor. Saving writes a .{to} beside the file; the original stays as it is."),
     }
 }
