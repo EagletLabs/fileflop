@@ -314,8 +314,9 @@ fn helper_picture(path: &Path, kind: Kind, edge: u32, h: &Helpers) -> Option<ima
             }
             if !done(&result) {
                 if let Some(soffice) = &h.soffice {
-                    // LibreOffice draws the first page as a picture.
-                    if run(Command::new(soffice).args(["--headless", "--norestore", "--convert-to", "png", "--outdir"]).arg(&dir).arg(path)) {
+                    // LibreOffice draws the first page as a picture. A profile of its own: several pictures are made
+                    // at once, and two LibreOffices can't use one profile.
+                    if run(Command::new(soffice).arg(profile_arg(&dir)).args(["--headless", "--norestore", "--convert-to", "png", "--outdir"]).arg(&dir).arg(path)) {
                         result = first_png(&dir);
                     }
                 }
