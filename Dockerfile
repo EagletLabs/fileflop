@@ -11,8 +11,8 @@ ARG RUST_VERSION=1.95.0
 ARG DEBIAN=trixie
 # LibreOffice is the biggest part (pictures of office documents); WITH_OFFICE=0 leaves it out.
 ARG WITH_OFFICE=1
-# The Debian packages of the image: the helper programs Fileflop looks for, and what they need. (libvips-tools is
-# listed to notice a new version of it; only one program is taken out of it, see below.)
+# The Debian packages of the image: the helper programs Fileflop looks for, and what they need. (`vipsthumbnail` is
+# taken out of libvips-tools, of the same version as libvips42t64, see below.)
 ARG PACKAGES="ca-certificates netbase media-types tini ffmpeg ghostscript imagemagick libvips42t64"
 ARG OFFICE_PACKAGES="libreoffice-core-nogui libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui"
 
@@ -90,7 +90,7 @@ ARG PACKAGES
 ARG OFFICE_PACKAGES
 RUN apt-get update \
  && if [ "$WITH_OFFICE" = 1 ]; then PACKAGES="$PACKAGES $OFFICE_PACKAGES"; fi \
- && apt-get -s install --no-install-recommends $PACKAGES libvips-tools > /tmp/plan \
+ && apt-get -s install --no-install-recommends $PACKAGES > /tmp/plan \
  && awk '$1 == "Inst" { print $2, $3 }' /tmp/plan | sort > /packages.list && [ -s /packages.list ]
 
 # ---- Run ------------------------------------------------------------------------------------------------------
