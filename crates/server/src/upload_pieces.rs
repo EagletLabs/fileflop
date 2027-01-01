@@ -703,7 +703,7 @@ pub fn clean(now: SystemTime) -> usize {
             }
             continue;
         }
-        if !dir.is_dir() {
+        if !dir.is_dir() || person.file_name() == crate::remote::SENDING_DIR {
             continue;
         }
         let who = person.file_name().to_string_lossy().to_string();

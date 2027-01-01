@@ -76,7 +76,9 @@ pub fn reachable(addresses: Vec<std::net::SocketAddr>, outside_only: bool) -> Re
 
 /// The folders and files in a folder. Names that `clean_name` refuses are left out.
 pub fn list(m: &Mount, path: &str) -> Result<Vec<RemoteEntry>, String> {
-    let stored = list_stored(m, path)?;
+    let mut stored = list_stored(m, path)?;
+    // (A file being sent, or left by a send that broke off and not cleaned up yet.)
+    stored.retain(|e| e.is_dir || !is_temporary(&e.name));
     Ok(if m.sealed { shown(stored) } else { stored })
 }
 
@@ -184,40 +186,179 @@ impl Drop for Name {
     }
 }
 
+/// One name a file sent may get, held for as long as it is tried.
+pub struct Candidate {
+    /// The name as it is shown.
+    pub shown: String,
+    /// Where it would be stored.
+    pub path: String,
+    /// The other spelling of the same file (with or without `.ffenc`), which takes the name too.
+    pub other: Option<String>,
+    _mine: Name,
+}
+
 /// Sends a local file into the folder `dir` under `name`, or when that is taken under the next free one
 /// ("name (2)"): nothing that is there is ever replaced. Gives the name it has now. Only the names tried are
 /// asked for, never the whole folder (but an FTP server too old to be asked about one name). Where
 /// `m.encrypt` is on, `from` must hold sealed bytes already: it is stored under the name with `.ffenc`. Where
 /// the mount opens sealed files, a name is taken by either spelling.
+///
+/// Onto an FTP server or a share the bytes go to a temporary name in the same folder and get their name only
+/// when all are there, so nothing half is ever under a real name. (A bucket stores a file whole or not at all.)
 pub fn upload(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<String, String> {
     if m.sealed && sealed::shown_name(name).is_some() {
         return Err(sealed::OWN_ENDING.into());
     }
-    for n in 1..1000 {
-        let shown = crate::ops::numbered(name, n);
-        let Some(_mine) = Name::take(m, dir, &shown) else { continue };
-        let plain = join(dir, &shown);
-        let with = format!("{plain}{}", sealed::ENDING);
-        let (target, other) = match (m.sealed, m.encrypt) {
-            (true, true) => (with, Some(plain)),
-            (true, false) => (plain, Some(with)),
-            _ => (plain, None),
-        };
-        if upload_new(m, from, &target, other.as_deref())? {
-            return Ok(shown);
+    let mut n = 0;
+    let mut next = || {
+        while n < 999 {
+            n += 1;
+            let shown = crate::ops::numbered(name, n);
+            let Some(mine) = Name::take(m, dir, &shown) else { continue };
+            let plain = join(dir, &shown);
+            let with = format!("{plain}{}", sealed::ENDING);
+            let (path, other) = match (m.sealed, m.encrypt) {
+                (true, true) => (with, Some(plain)),
+                (true, false) => (plain, Some(with)),
+                _ => (plain, None),
+            };
+            return Some(Candidate { shown, path, other, _mine: mine });
         }
-    }
-    Err("No free name was found for it.".into())
-}
-
-/// Sends the file to `path`; false: `path` or `other` is taken, and nothing was changed.
-fn upload_new(m: &Mount, from: &Path, path: &str, other: Option<&str>) -> Result<bool, String> {
+        None
+    };
+    let none = || "No free name was found for it.".to_string();
     match m.kind {
-        MountKind::Ftp => ftp::upload(&m.ftp, from, path, other),
-        MountKind::S3 => s3::upload(&m.s3, from, path, other),
-        MountKind::Smb => smb::upload(&m.smb, from, path, other),
+        MountKind::S3 => {
+            while let Some(c) = next() {
+                if s3::upload(&m.s3, from, &c.path, c.other.as_deref())? {
+                    return Ok(c.shown);
+                }
+            }
+            Err(none())
+        }
+        MountKind::Ftp | MountKind::Smb => {
+            let temp = Temporary::new(m, dir)?;
+            let sent = match m.kind {
+                MountKind::Ftp => ftp::upload(&m.ftp, from, &temp.path, &mut next),
+                _ => smb::upload(&m.smb, from, &temp.path, &mut next),
+            };
+            temp.done(m, matches!(sent, Ok(Some(_))));
+            sent?.ok_or_else(none)
+        }
         _ => Err(NOT_REMOTE.into()),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Temporary names
+// ---------------------------------------------------------------------------------------------
+
+const TEMPORARY: &str = "fileflop-unfinished-";
+
+/// Is this the name of a file still being sent (or left by a send that broke off)?
+pub fn is_temporary(name: &str) -> bool {
+    name.strip_prefix(TEMPORARY).and_then(|r| r.strip_suffix(".part")).is_some_and(|id| id.len() == crate::share::TOKEN_LENGTH && id.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// What is noted in the data folder of a temporary file, before it is made.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Left {
+    mount: String,
+    path: String,
+}
+
+/// The notes of temporary files being written now: not to be cleaned up.
+static WRITING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn left_dir() -> PathBuf {
+    // (Tests send from several threads, which don't share a test's data folder.)
+    #[cfg(test)]
+    if true {
+        return std::env::temp_dir().join(format!("fileflop-test-{}-sending", std::process::id()));
+    }
+    crate::store::parts_dir().join(SENDING_DIR)
+}
+
+/// The folder of those notes, inside the parts folder (which `upload_pieces::clean` leaves alone).
+pub const SENDING_DIR: &str = ".sending";
+
+struct Temporary {
+    path: String,
+    note: PathBuf,
+}
+
+impl Temporary {
+    fn new(m: &Mount, dir: &str) -> Result<Temporary, String> {
+        let id = crate::share::new_token();
+        let path = join(dir, &format!("{TEMPORARY}{id}.part"));
+        let note = left_dir().join(&id);
+        WRITING.lock().unwrap_or_else(|e| e.into_inner()).push(note.clone());
+        let t = Temporary { path: path.clone(), note };
+        crate::store::write_own_json(&t.note, &Left { mount: m.id.clone(), path }).map_err(|e| format!("The server has no room to work: {e}"))?;
+        Ok(t)
+    }
+
+    /// `renamed`: the file has its real name now. Else what is left of it goes, over a new connection; when
+    /// that can't be done now, the note stays and it is tried again later.
+    fn done(self, m: &Mount, renamed: bool) {
+        if renamed || discard(m, &self.path).is_ok() {
+            let _ = std::fs::remove_file(&self.note);
+        }
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        WRITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| n != &self.note);
+    }
+}
+
+/// (For tests: one name to try.)
+#[cfg(test)]
+pub fn test_candidate(path: &str, other: Option<&str>) -> Candidate {
+    Candidate { shown: path.into(), path: path.into(), other: other.map(str::to_string), _mine: Name((crate::share::new_token(), String::new(), String::new())) }
+}
+
+/// (For tests: the note a server stopped while sending leaves; gives the temporary file's path.)
+#[cfg(test)]
+pub fn test_left(m: &Mount) -> String {
+    let t = Temporary::new(m, "").unwrap();
+    t.path.clone()
+}
+
+/// Removes a temporary file; Ok also when there is none.
+fn discard(m: &Mount, path: &str) -> Result<(), String> {
+    match m.kind {
+        MountKind::Ftp => ftp::discard(&m.ftp, path),
+        MountKind::Smb => smb::discard(&m.smb, path),
+        _ => Ok(()),
+    }
+}
+
+/// Removes the temporary files that a stop or a lost connection left. `mount`: the one of that id, if it is
+/// still there (if not, its note goes: nothing can be reached any more). Gives how many notes are settled.
+pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
+    let mut gone = 0;
+    for item in std::fs::read_dir(left_dir()).into_iter().flatten().flatten() {
+        let note = item.path();
+        if WRITING.lock().unwrap_or_else(|e| e.into_inner()).contains(&note) {
+            continue;
+        }
+        // (What is written beside first isn't a note yet: taking it would break the send that writes it.)
+        if item.file_name().to_string_lossy().contains('.') {
+            continue;
+        }
+        // (One that can't be read now, for want of a key, is kept.)
+        let Ok(left) = crate::store::own_json::<Left>(&note) else { continue };
+        let name = left.path.rsplit('/').next().unwrap_or_default();
+        if !is_temporary(name) {
+            continue;
+        }
+        if mount(&left.mount).map_or(true, |m| discard(&m, &left.path).is_ok()) && std::fs::remove_file(&note).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
 }
 
 pub fn make_dir(m: &Mount, path: &str) -> Result<(), String> {
