@@ -682,16 +682,18 @@ Search includes collapsed folders. Select a destination and confirm with "Move h
 Things are moved by dragging: files and folders onto a folder in the list, in the path at the top or in the side
 list (hold one over a folder for a moment and it opens), onto the trash, or onto another place (which copies).
 Holding Alt copies instead of moving; a move can be taken back for a few seconds. A name that is already taken is
-never overwritten: both are kept. Files dragged in from your computer land in the folder they are dropped on.
+never overwritten: both are kept, on FTP, S3 and SMB storage too. (FTP has no way to create a file only when the
+name is free, so something else writing to the same server in that very moment can still be replaced.) Files dragged in from your computer land in the folder they are dropped on.
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
 time left, and Cancel (a file cut off is not kept); leaving the page while one runs asks first. Files bigger than
-32 MB use resumable uploads. The browser first reads the file in small slices to calculate SHA-256,
+32 MB use resumable uploads. A smaller file, and any file sent to FTP, S3 or SMB storage that is at most 32 MB, is
+sent again whole when the connection drops, and is not stored twice if only the answer was lost. The browser first reads the file in small slices to calculate SHA-256,
 which the server checks before publishing. Pieces vary from 1 to 16 MB, with fewer simultaneous files on
 slow connections. When the connection drops, the card says "Waiting for
 the connection…" and the upload goes on by itself once it is back; after a reload, choose or drop the same file into
-the same folder again and it goes on from where it was. A completion receipt kept for one hour lets a
+the same folder again and it goes on from where it was. A completion receipt kept for 24 hours lets a
 retry recover after a server restart. Across volumes the server copies to a hidden staging file and
 publishes it only when complete. The destination must support exclusive rename or hard links.
 What has arrived of an unfinished file waits in

@@ -52,7 +52,9 @@ ROOT=$(curl -s -H "Authorization: Bearer $KEY" "$FF/api/state" | jq -r '.roots[]
 **Upload a file** into a folder (`dir`). A name that is taken is never overwritten: the new file is then called
 `report (2).txt`. Write a space in `name` or `dir` as `%20`. `sub=Trip/Day%201` puts it into folders inside
 `dir`, made where they aren't there yet. The answer holds the notes of the place (`meta`); add `notes=no` when you
-send many files and don't read them.
+send many files and don't read them. With `once=` (a name of your own for this one upload: exactly 22 letters and digits) a
+request sent again after a lost answer gets the first answer and stores nothing twice, for 24 hours; while the first
+try is still arriving the answer is 503.
 
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -H "X-Fileflop: 1" --data-binary @report.txt "$FF/api/upload?root=$ROOT&dir=/&name=report.txt" | jq -r .text
