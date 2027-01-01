@@ -739,6 +739,34 @@ mod tests {
 
     const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+    /// A taken name is never replaced: on a store that refuses it by itself, on one that doesn't know how, and
+    /// when the object arrives between the question and the sending.
+    #[test]
+    fn a_taken_name_gets_a_number_and_nothing_is_replaced() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        use crate::s3_stand_in::{Store, Ways};
+        let dir = std::env::temp_dir().join(format!("fileflop-s3-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("new");
+        std::fs::write(&from, b"second").unwrap();
+        for (case, ways) in [("plain", Ways::default()), ("no condition", Ways { no_condition: true, ..Default::default() }), ("head misses", Ways { head_misses: true, ..Default::default() })] {
+            let store = Store::start(ways);
+            let s3 = Target { endpoint: store.endpoint(), region: "us-east-1".into(), bucket: "files".into(), prefix: String::new(), access_key: "AKIAEXAMPLE".into(), secret_key: "made-up".into(), path_style: true, outside_only: false };
+            let m = Mount { id: format!("s3-{case}"), name: "Bucket".into(), kind: MountKind::S3, folder: Default::default(), nfs_source: String::new(), ftp: Default::default(), s3, smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+            store.objects.lock().unwrap().insert("a.txt".into(), b"first".to_vec());
+            assert_eq!(remote::upload(&m, &from, "", "a.txt").unwrap(), "a (2).txt", "{case}");
+            let mut names: Vec<String> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4).map(|_| s.spawn(|| remote::upload(&m, &from, "", "many.bin").unwrap())).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            names.sort();
+            assert_eq!(names, ["many (2).bin", "many (3).bin", "many (4).bin", "many.bin"], "{case}");
+            assert_eq!(store.objects.lock().unwrap()["a.txt"], b"first", "{case}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn hmac_matches_rfc_4231() {
         // Test case 2 of RFC 4231.

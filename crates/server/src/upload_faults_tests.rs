@@ -126,6 +126,21 @@ pub(crate) fn uploads_hold(port: u16, session: &str, member: &str) {
     assert_eq!(slow.end(&slow_file[20_000..]), 200);
     delete(&["once-a.txt", "once-b.txt", "first.txt"]);
 
+    // ── To storage outside: sent again under the same name, stored once ──
+    let store = crate::s3_stand_in::Store::start(Default::default());
+    let add = format!(r#"{{"AddMount":{{"name":"Once bucket","kind":"S3","folder":"","nfs_source":"","ftp_host":"","ftp_port":"","ftp_user":"","ftp_password":"","ftp_dir":"","s3":{{"endpoint":"{}","bucket":"files","access_key":"AKIAEXAMPLE","secret_key":"made-up","path_style":true}},"writable":true,"everyone":true}}}}"#, store.endpoint());
+    assert_eq!(ask(port, "POST", "/api/admin", &admin_json, add.as_bytes()).0, 200);
+    let state: serde_json::Value = serde_json::from_slice(&ask(port, "GET", "/api/state", &[("Cookie", member)], b"").2).unwrap();
+    let mount = id_of(&state, "Once bucket").expect("the mount");
+    let remote = |name: &str, o: &str| format!("/api/remote/upload?mount={mount}&path=&name={name}&once={o}");
+    let o = "e".repeat(crate::share::TOKEN_LENGTH);
+    let (status, _, first) = ask(port, "POST", &remote("r.txt", &o), &riley, b"there");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&first));
+    let (status, _, again) = ask(port, "POST", &remote("r.txt", &o), &riley, b"there");
+    assert_eq!((status, text(&again)), (200, text(&first)));
+    assert_eq!(ask(port, "POST", &remote("other.txt", &o), &riley, b"there").0, 409);
+    assert_eq!(store.objects.lock().unwrap().keys().collect::<Vec<_>>(), ["r.txt"]);
+
     // ── Only so many answers are kept for a person ──
     let numbered = |i: usize| format!("{i:022}");
     for i in 0..crate::upload_pieces::RECEIPTS_EACH + 5 {
@@ -134,4 +149,14 @@ pub(crate) fn uploads_hold(port: u16, session: &str, member: &str) {
     let receipts = std::fs::read_dir(crate::store::parts_dir().join(".completed")).unwrap().count();
     assert!(receipts <= crate::upload_pieces::RECEIPTS_EACH + 5, "{receipts}");
     delete(&["once.txt", "once (2).txt", "slow.txt", "slow (2).txt"]);
+}
+
+/// The id beside `name`, wherever in the answer it is.
+fn id_of(v: &serde_json::Value, name: &str) -> Option<String> {
+    match v {
+        serde_json::Value::Object(o) if o.get("name").and_then(|n| n.as_str()) == Some(name) => o.get("id").and_then(|i| i.as_str()).map(str::to_string),
+        serde_json::Value::Object(o) => o.values().find_map(|v| id_of(v, name)),
+        serde_json::Value::Array(a) => a.iter().find_map(|v| id_of(v, name)),
+        _ => None,
+    }
 }
