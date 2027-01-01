@@ -339,7 +339,8 @@ every browser; "Put back in the usual order" is in the same menu and in My setti
 as they are on disk, by name.
 
 One image for linux/amd64 and linux/arm64: a server (Rust) that holds the files, and the page it serves, drawn with
-egui in WebAssembly. Every release is on ghcr.io as `ghcr.io/eagletlabs/fileflop`.
+egui in WebAssembly. Every release is on ghcr.io as `ghcr.io/eagletlabs/fileflop`. Pulling it needs Docker Engine
+23 or containerd 1.5, or newer (an older one stops with an error such as "invalid tar header").
 
 ## Run it
 
