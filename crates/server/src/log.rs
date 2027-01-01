@@ -101,6 +101,11 @@ pub fn by_key() -> bool {
     KEY.with(|k| k.borrow().is_some())
 }
 
+/// The name of the key this thread's request came with.
+pub fn key_name() -> Option<String> {
+    KEY.with(|k| k.borrow().as_ref().map(|(_, name)| name.clone()))
+}
+
 /// Adds an event to the day's file. A failure is said once on the server's output, and nothing else happens.
 pub fn write(e: &LogEvent) {
     let mut e = e.clone();

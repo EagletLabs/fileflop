@@ -1,7 +1,8 @@
 //! The Scratchpad: each person's pads of plain text, typed in live from several browsers, with history.
 //!
 //! A pad lives in `<data>/pads/<person's id>/<pad's id>/`: `pad.json` (its title and dates), `text.txt`,
-//! and `history/<when>_<lines>.txt` (earlier states). Not among the person's files: nothing else changes
+//! and `history/<when>_<lines>.txt` (earlier states), beside each who had changed it (`.by`, or `.agent`
+//! when a program with a key had: those go first when the history is full). Not among the person's files: nothing else changes
 //! a pad under an open editor. Ids are made here and checked on every request. Here a pad is named by its
 //! owner and its id; who else may reach it (a pad shared with them) is decided before, in pad_share.rs.
 //!
@@ -11,7 +12,7 @@
 //! stopped (stop.rs).
 
 use crate::store;
-use fileflop_shared::pad::{diff, sort_pads, OperationSeq, PadEdit, PadInfo, PadOpen, PadSend, PadSince, PadVersion, MOST_TEXT, MOST_TITLE};
+use fileflop_shared::pad::{diff, sort_pads, Operation, OperationSeq, PadAuthor, PadEdit, PadInfo, PadOpen, PadSend, PadSince, PadVersion, MOST_TEXT, MOST_TITLE};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,14 @@ const FORGET_AFTER: Duration = Duration::from_secs(900);
 const DAY: u64 = 24 * 3600;
 const MONTH: u64 = 30 * DAY;
 const MOST_HISTORY: u64 = 20 * 1024 * 1024;
+const MOST_VERSIONS: usize = 500;
+/// Before an edit that takes away this many characters (or half of the text, from HALF_FROM on), and
+/// before one that leaves the pad empty, what was there is kept as a version.
+const BIG_REMOVAL: usize = 200;
+const HALF_FROM: usize = 40;
+/// When another person takes over the typing, what was there is kept, at most this often. (An agent that
+/// takes something out of a person's text, or a person out of an agent's: always.)
+const HANDOVER_AT_MOST: Duration = Duration::from_secs(60);
 /// A removed pad is kept this long in `removed/`.
 const REMOVED_KEPT: u64 = 30 * DAY;
 
@@ -62,6 +71,16 @@ struct Kept {
     /// Kept at the top of the list (pads kept before there were pins have none).
     #[serde(default)]
     pinned: bool,
+    /// Who changed the text last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<PadAuthor>,
+}
+
+/// Beside a version: who had changed that text, and when.
+#[derive(Serialize, Deserialize)]
+struct Who {
+    by: Option<PadAuthor>,
+    changed: u64,
 }
 
 struct Session {
@@ -71,6 +90,9 @@ struct Session {
     changed: u64,
     pinned: bool,
     text: String,
+    by: Option<PadAuthor>,
+    /// When a version was last cut because another took over.
+    handover: Option<Instant>,
     revision: usize,
     epoch: String,
     /// The latest edits; the last one made `revision`.
@@ -150,76 +172,147 @@ fn info(id: &str, title: &str, changed: u64, text: &str, pinned: bool) -> PadInf
 
 // ───────────────────────── history ─────────────────────────
 
-/// The versions kept in a pad's folder, oldest first: (when, lines, bytes, file).
-fn kept_versions(dir: &Path) -> Vec<(u64, u64, u64, PathBuf)> {
+/// A version on disk.
+struct Version {
+    at: u64,
+    lines: u64,
+    size: u64,
+    path: PathBuf,
+    /// Written by a program with a key (its note is `<name>.agent`).
+    agent: bool,
+}
+
+impl Version {
+    fn note(&self) -> PathBuf {
+        self.path.with_extension(if self.agent { "agent" } else { "by" })
+    }
+}
+
+/// The versions kept in a pad's folder, oldest first.
+fn kept_versions(dir: &Path) -> Vec<Version> {
     let mut v = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir.join("history")) else { return v };
-    for item in rd.flatten() {
-        let path = item.path();
+    let all: Vec<PathBuf> = rd.flatten().map(|item| item.path()).collect();
+    let agents: std::collections::HashSet<&Path> = all.iter().filter(|p| p.extension().is_some_and(|e| e == "agent")).map(PathBuf::as_path).collect();
+    for path in &all {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
         if path.extension().and_then(|e| e.to_str()) != Some("txt") {
             continue;
         }
         let Some((at, lines)) = stem.split_once('_') else { continue };
         let (Ok(at), Ok(lines)) = (at.parse::<u64>(), lines.parse::<u64>()) else { continue };
-        let size = crate::sealed::own_len(&path);
-        v.push((at, lines, size, path));
+        let size = crate::sealed::own_len(path);
+        v.push(Version { at, lines, size, agent: agents.contains(path.with_extension("agent").as_path()), path: path.clone() });
     }
-    v.sort();
+    v.sort_by_key(|v| v.at);
     v
 }
 
-/// Which versions go, so history doesn't grow without end. `versions`: (when, bytes), oldest first.
-/// Everything of the last day stays; then the newest of each hour for a month; then the newest of each
-/// day; and when all that is still more than `most` bytes, the oldest go first.
-pub fn thin(versions: &[(u64, u64)], now: u64, most: u64) -> Vec<u64> {
+/// Which versions go, so history doesn't grow without end. `versions`: (when, bytes, by an agent), oldest
+/// first. Everything of the last day stays; then, for a person's and an agent's apart, the newest of each
+/// hour for a month and then the newest of each day. When all that is still more than `most` bytes or
+/// `MOST_VERSIONS`, agents' versions go first, the oldest first, so an agent writing again and again
+/// can't push out what a person wrote. The newest always stays.
+pub fn thin(versions: &[(u64, u64, bool)], now: u64, most: u64) -> Vec<u64> {
+    let slot = |t: u64| {
+        let age = now.saturating_sub(t);
+        if age <= DAY { None } else if age <= MONTH { Some(t / 3600) } else { Some(t / DAY + u64::MAX / 2) }
+    };
     let mut drop = Vec::new();
-    let mut keep: Vec<(u64, u64)> = Vec::new();
-    for (i, (at, size)) in versions.iter().enumerate() {
-        let age = now.saturating_sub(*at);
-        let slot = |t: u64| if age <= DAY { None } else if age <= MONTH { Some(t / 3600) } else { Some(t / DAY + u64::MAX / 2) };
+    let mut keep: Vec<(u64, u64, bool)> = Vec::new();
+    for (i, (at, size, agent)) in versions.iter().enumerate() {
         // A later version in the same hour (or day) takes this one's place.
-        let replaced = slot(*at).is_some() && versions.get(i + 1).map(|(next, _)| slot(*next) == slot(*at) && now.saturating_sub(*next) > DAY).unwrap_or(false);
+        let replaced = slot(*at).is_some() && versions[i + 1..].iter().find(|(_, _, a)| a == agent).is_some_and(|(next, ..)| slot(*next) == slot(*at));
         if replaced {
             drop.push(*at);
         } else {
-            keep.push((*at, *size));
+            keep.push((*at, *size, *agent));
         }
     }
-    let mut total: u64 = keep.iter().map(|(_, s)| s).sum();
-    // (The newest always stays, however big.)
-    for (at, size) in keep.iter().take(keep.len().saturating_sub(1)) {
-        if total <= most {
+    let mut total: u64 = keep.iter().map(|(_, s, _)| s).sum();
+    let mut left = keep.len();
+    let older = &keep[..keep.len().saturating_sub(1)];
+    for (at, size, _) in older.iter().filter(|v| v.2).chain(older.iter().filter(|v| !v.2)) {
+        if total <= most && left <= MOST_VERSIONS {
             break;
         }
         drop.push(*at);
         total -= size;
+        left -= 1;
     }
     drop.sort();
     drop
 }
 
 /// Keeps `text` as a version (unless the newest version is the same text), then thins the history.
-fn keep_version(dir: &Path, text: &str, now: u64) -> Result<(), String> {
+fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, now: u64) -> Result<(), String> {
     let history = dir.join("history");
     let versions = kept_versions(dir);
-    if let Some((_, _, size, path)) = versions.last() {
-        if *size == text.len() as u64 && crate::sealed::own_text(path).map(|t| t == text).unwrap_or(false) {
+    if let Some(last) = versions.last() {
+        if last.size == text.len() as u64 && crate::sealed::own_text(&last.path).map(|t| t == text).unwrap_or(false) {
             return Ok(());
         }
     }
     std::fs::create_dir_all(&history).map_err(|e| e.to_string())?;
     // (Never the same second twice: the name is what tells versions apart.)
-    let at = versions.last().map(|(last, ..)| now.max(last + 1)).unwrap_or(now);
-    write(&history.join(format!("{at}_{}.txt", text.lines().count())), text.as_bytes())?;
+    let at = versions.last().map(|last| now.max(last.at + 1)).unwrap_or(now);
+    let path = history.join(format!("{at}_{}.txt", text.lines().count()));
+    // (The note first: a version is never there without it.)
+    let who = serde_json::to_string(&Who { by: by.cloned(), changed }).map_err(|e| e.to_string())?;
+    let agent = by.is_some_and(|b| !b.agent.is_empty());
+    write(&path.with_extension(if agent { "agent" } else { "by" }), who.as_bytes())?;
+    write(&path, text.as_bytes())?;
     let all = kept_versions(dir);
-    let sizes: Vec<(u64, u64)> = all.iter().map(|(at, _, size, _)| (*at, *size)).collect();
+    let sizes: Vec<(u64, u64, bool)> = all.iter().map(|v| (v.at, v.size, v.agent)).collect();
     for gone in thin(&sizes, now, MOST_HISTORY) {
-        if let Some((.., path)) = all.iter().find(|(at, ..)| *at == gone) {
-            let _ = std::fs::remove_file(path);
+        if let Some(v) = all.iter().find(|v| v.at == gone) {
+            let _ = std::fs::remove_file(&v.path);
+            let _ = std::fs::remove_file(v.note());
         }
     }
     Ok(())
+}
+
+/// The edit that turns `old` into `new`, place by place: lines that didn't change aren't touched, so
+/// what was typed in them elsewhere (and can be taken back there) isn't taken to be replaced.
+pub fn fine_diff(old: &str, new: &str) -> Option<OperationSeq> {
+    use similar::{DiffTag, TextDiff};
+    if old == new {
+        return None;
+    }
+    let lines = TextDiff::configure().timeout(Duration::from_millis(500)).diff_lines(old, new);
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    // (`similar` splits at lone CRs too: where its lines aren't ours, the one-place edit does.)
+    if lines.old_slices().len() != a.len() || lines.new_slices().len() != b.len() {
+        return diff(old, new);
+    }
+    let mut op = OperationSeq::default();
+    for part in lines.ops() {
+        let (was, is) = (a[part.old_range()].concat(), b[part.new_range()].concat());
+        if part.tag() == DiffTag::Equal {
+            op.retain(was.chars().count() as u64);
+            continue;
+        }
+        // Within the changed lines: what they share at the start and the end stays.
+        match diff(&was, &is) {
+            Some(inner) => {
+                for o in inner.ops() {
+                    match o {
+                        Operation::Retain(n) => op.retain(*n),
+                        Operation::Delete(n) => op.delete(*n),
+                        Operation::Insert(s) => op.insert(s),
+                    }
+                }
+            }
+            None => op.retain(was.chars().count() as u64),
+        }
+    }
+    Some(op)
+}
+
+/// How many characters an edit takes out.
+fn removed_chars(op: &OperationSeq) -> usize {
+    op.ops().iter().map(|o| if let Operation::Delete(n) = o { *n as usize } else { 0 }).sum()
 }
 
 // ───────────────────────── the pads ─────────────────────────
@@ -237,20 +330,38 @@ impl Session {
             })?
             .unwrap_or_default();
         let now = Instant::now();
-        Ok(Session { dir: dir.to_path_buf(), title: kept.title, created: kept.created, changed: kept.changed, pinned: kept.pinned, text, revision: 0, epoch: crate::accounts::new_id("e"), edits: VecDeque::new(), seen: HashMap::new(), unsaved_since: None, unversioned_since: None, last_edit: now, used: now })
+        Ok(Session { dir: dir.to_path_buf(), title: kept.title, created: kept.created, changed: kept.changed, pinned: kept.pinned, text, by: kept.by, handover: None, revision: 0, epoch: crate::accounts::new_id("e"), edits: VecDeque::new(), seen: HashMap::new(), unsaved_since: None, unversioned_since: None, last_edit: now, used: now })
     }
 
     fn kept(&self) -> Kept {
-        Kept { title: self.title.clone(), created: self.created, changed: self.changed, pinned: self.pinned }
+        Kept { title: self.title.clone(), created: self.created, changed: self.changed, pinned: self.pinned, by: self.by.clone() }
     }
 
     fn opened(&self, id: &str) -> PadOpen {
         PadOpen { info: info(id, &self.title, self.changed, &self.text, self.pinned), text: self.text.clone(), revision: self.revision, epoch: self.epoch.clone() }
     }
 
-    /// Takes an edit made on `revision`: fits it over what came since, applies it, and gives it back as
-    /// everyone is told it.
-    fn take(&mut self, pad: &str, page: &str, counter: u64, revision: usize, op: OperationSeq) -> Result<PadEdit, No> {
+    /// Whether the text as it is now is kept as a version before `who` changes it by `op`: at the start
+    /// of a burst of changes, before much is taken out, and when another takes over.
+    fn keeps_first(&mut self, who: &PadAuthor, op: &OperationSeq) -> bool {
+        if self.text.is_empty() {
+            return false;
+        }
+        let removed = removed_chars(op);
+        let total = self.text.chars().count();
+        let big = removed >= BIG_REMOVAL || (total >= HALF_FROM && removed * 2 >= total) || (op.target_len() == 0 && removed > 0);
+        let other = self.by.as_ref().is_some_and(|b| b != who);
+        let with_agent = !who.agent.is_empty() || self.by.as_ref().is_some_and(|b| !b.agent.is_empty());
+        let handover = other && ((with_agent && removed > 0) || self.handover.map_or(true, |t| t.elapsed() >= HANDOVER_AT_MOST));
+        if handover {
+            self.handover = Some(Instant::now());
+        }
+        self.unversioned_since.is_none() || big || handover
+    }
+
+    /// Takes an edit made on `revision` by `who`: fits it over what came since, applies it, and gives it
+    /// back as everyone is told it. `disk` is held while a version is kept first.
+    fn take(&mut self, disk: &Mutex<()>, who: &PadAuthor, pad: &str, page: &str, counter: u64, revision: usize, op: OperationSeq) -> Result<PadEdit, No> {
         if revision > self.revision {
             return Err(No::Behind);
         }
@@ -266,6 +377,17 @@ impl Session {
         if text.len() > MOST_TEXT {
             return Err(refused(format!("A pad holds at most {} KB of text.", MOST_TEXT / 1024)));
         }
+        if self.keeps_first(who, &op) {
+            let _disk = disk.lock().unwrap();
+            if let Err(e) = keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, crate::model::now()) {
+                // (Nothing is taken out of a pad that couldn't be kept first; adding goes on.)
+                if removed_chars(&op) > 0 {
+                    return Err(refused(format!("The pad couldn't be kept first, so nothing was taken out: {e}")));
+                }
+                eprintln!("fileflop: a pad's version couldn't be kept: {e}");
+            }
+        }
+        self.by = Some(who.clone());
         self.text = text;
         self.revision += 1;
         let edit = PadEdit { pad: pad.to_string(), epoch: self.epoch.clone(), revision: self.revision, page: page.to_string(), counter, op };
@@ -355,7 +477,8 @@ impl Pads {
         let id = crate::accounts::new_id("");
         let dir = pad_dir(user, &id)?;
         let now = crate::model::now();
-        let kept = Kept { title: clean_title(title), created: now, changed: now, pinned: false };
+        let by = PadAuthor { user: user.to_string(), agent: crate::log::key_name().unwrap_or_default(), name: String::new() };
+        let kept = Kept { title: clean_title(title), created: now, changed: now, pinned: false, by: Some(by) };
         let _disk = self.disk.lock().unwrap();
         write_pad(&dir, &kept, text).map_err(|e| refused(format!("The pad couldn't be kept: {e}")))?;
         Ok(info(&id, &kept.title, now, text, false))
@@ -377,7 +500,7 @@ impl Pads {
 
     /// One live edit prepared outside the lock. A guarded edit must still fit exactly the
     /// snapshot it was made on. Older, unguarded tools still fit over concurrent typing.
-    pub fn agent_edit(&self, owner: &str, page: &str, base: &PadOpen, mode: AgentEdit, op: Option<OperationSeq>, tell: impl FnOnce(&PadEdit)) -> Result<PadOpen, No> {
+    pub fn agent_edit(&self, owner: &str, who: &PadAuthor, page: &str, base: &PadOpen, mode: AgentEdit, op: Option<OperationSeq>, tell: impl FnOnce(&PadEdit)) -> Result<PadOpen, No> {
         let pad = &base.info.id;
         self.with(owner, pad, |s| {
             if base.epoch != s.epoch || (mode != AgentEdit::Fit && base.revision != s.revision) {
@@ -387,9 +510,9 @@ impl Pads {
                 if mode == AgentEdit::Restore {
                     // Same lock order as write_all_then. A refused restore saves nothing.
                     let _disk = self.disk.lock().unwrap();
-                    keep_version(&s.dir, &s.text, crate::model::now()).map_err(refused)?;
+                    keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, crate::model::now()).map_err(refused)?;
                 }
-                let edit = s.take(pad, page, s.revision as u64 + 1, base.revision, op)?;
+                let edit = s.take(&self.disk, who, pad, page, s.revision as u64 + 1, base.revision, op)?;
                 self.changed.notify_all();
                 tell(&edit);
             }
@@ -404,6 +527,8 @@ impl Pads {
         if send.op.base_len() > MOST_TEXT || send.op.target_len() > MOST_TEXT {
             return Err(refused(format!("A pad holds at most {} KB of text.", MOST_TEXT / 1024)));
         }
+        // (A program with a key can type too: over the same routes as the page.)
+        let who = PadAuthor { user: by.to_string(), agent: crate::log::key_name().unwrap_or_default(), name: String::new() };
         self.with(user, &send.pad, |s| {
             if send.epoch != s.epoch {
                 return Err(No::Behind);
@@ -417,7 +542,7 @@ impl Pads {
                     return Ok(*revision);
                 }
             }
-            let edit = s.take(&send.pad, page, send.counter, send.revision, send.op.clone())?;
+            let edit = s.take(&self.disk, &who, &send.pad, page, send.counter, send.revision, send.op.clone())?;
             if s.seen.len() > 64 {
                 s.seen.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(3600));
             }
@@ -529,7 +654,12 @@ impl Pads {
         if !dir.join("pad.json").is_file() {
             return Err(No::Gone);
         }
-        Ok(kept_versions(&dir).into_iter().rev().map(|(at, lines, size, _)| PadVersion { id: format!("{at}_{lines}"), at, size, lines }).collect())
+        let versions = kept_versions(&dir).into_iter().rev().map(|v| {
+            let who: Option<Who> = crate::sealed::own_text(&v.note()).and_then(|t| serde_json::from_str(&t).ok());
+            let at = who.as_ref().map(|w| w.changed).unwrap_or(v.at);
+            PadVersion { id: format!("{}_{}", v.at, v.lines), at, size: v.size, lines: v.lines, by: who.and_then(|w| w.by) }
+        });
+        Ok(versions.collect())
     }
 
     pub fn version_text(&self, user: &str, pad: &str, version: &str) -> Result<String, No> {
@@ -544,14 +674,15 @@ impl Pads {
     /// nothing is lost by going back; the change reaches open pages as an edit like any other.
     pub fn restore(&self, user: &str, pad: &str, version: &str, tell: impl FnOnce(&PadEdit)) -> Result<(), No> {
         let old = self.version_text(user, pad, version)?;
-        let (dir, now_text) = self.with(user, pad, |s| (s.dir.clone(), s.text.clone()))?;
-        {
-            let _disk = self.disk.lock().unwrap();
-            keep_version(&dir, &now_text, crate::model::now()).map_err(refused)?;
-        }
+        let who = PadAuthor { user: user.to_string(), agent: crate::log::key_name().unwrap_or_default(), name: String::new() };
+        // (In one go: nothing typed can come between keeping what is there and putting the old text back.)
         self.with(user, pad, |s| {
-            let Some(op) = diff(&s.text, &old) else { return Ok(()) };
-            let edit = s.take(pad, "", 0, s.revision, op)?;
+            let Some(op) = fine_diff(&s.text, &old) else { return Ok(()) };
+            {
+                let _disk = self.disk.lock().unwrap();
+                keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, crate::model::now()).map_err(refused)?;
+            }
+            let edit = s.take(&self.disk, &who, pad, "", 0, s.revision, op)?;
             self.changed.notify_all();
             tell(&edit);
             Ok(())
@@ -595,7 +726,7 @@ impl Pads {
                 failed.push(key);
             }
             if version {
-                if let Err(e) = keep_version(&dir, &text, crate::model::now()) {
+                if let Err(e) = keep_version(&dir, &text, kept.by.as_ref(), kept.changed, crate::model::now()) {
                     eprintln!("fileflop: a pad's version couldn't be kept: {e}");
                 }
             }
@@ -641,7 +772,7 @@ impl Pads {
                     continue;
                 }
             }
-            match keep_version(&s.dir, &s.text, crate::model::now()) {
+            match keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, crate::model::now()) {
                 Ok(()) => s.unversioned_since = None,
                 Err(e) => eprintln!("fileflop: a version of the pad in {} couldn't be kept: {e}", s.dir.display()),
             }
@@ -745,11 +876,11 @@ mod tests {
         page.typed("milk and eggs");
         let send = page.to_send().unwrap();
         pads.edit("alice01", "alice01", "one", &send, |e| { page.server(e); }).unwrap();
-        let result = pads.agent_edit("alice01", "agent", &base, AgentEdit::Checked, diff(&base.text, ""), |_| panic!("sent stale edit"));
+        let result = pads.agent_edit("alice01", &agent("alice01"), "agent", &base, AgentEdit::Checked, diff(&base.text, ""), |_| panic!("sent stale edit"));
         assert!(matches!(result, Err(No::Behind)));
         let current = pads.open("alice01", &made.id).unwrap();
         assert_eq!(current.text, "milk and eggs");
-        pads.agent_edit("alice01", "agent", &current, AgentEdit::Checked, diff(&current.text, "bread"), |e| { page.server(e); }).unwrap();
+        pads.agent_edit("alice01", &agent("alice01"), "agent", &current, AgentEdit::Checked, diff(&current.text, "bread"), |e| { page.server(e); }).unwrap();
         assert_eq!(page.text, "bread");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -901,12 +1032,13 @@ mod tests {
         pads.edit("alice01", "alice01", "one", &page.to_send().unwrap(), |e| assert_eq!(page.clone().server(e), fileflop_shared::pad::Took::Mine)).unwrap();
         pads.write_all();
         let versions = pads.versions("alice01", &made.id).unwrap();
-        assert_eq!((versions.len(), versions[0].lines), (1, 2));
+        // (What the pad was made with, kept before the first change, and what was typed.)
+        assert_eq!((versions.len(), versions[0].lines, versions[1].lines), (2, 2, 1));
         // The same text isn't kept twice.
         let dir = root.join("data/pads/alice01").join(&made.id);
-        keep_version(&dir, "one\ntwo\n", crate::model::now() + 5).unwrap();
-        assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), 1);
-        keep_version(&dir, "older text\n", crate::model::now() + 6).unwrap();
+        keep_version(&dir, "one\ntwo\n", None, 0, crate::model::now() + 5).unwrap();
+        assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), 2);
+        keep_version(&dir, "older text\n", None, crate::model::now(), crate::model::now() + 6).unwrap();
         let versions = pads.versions("alice01", &made.id).unwrap();
         assert_eq!(pads.version_text("alice01", &made.id, &versions[0].id).unwrap(), "older text\n");
         // Bringing one back: an edit like any other, and what was there is kept first.
@@ -924,15 +1056,106 @@ mod tests {
         let now = 100 * DAY;
         let hour = 3600;
         // Three in the last day: all stay.
-        assert!(thin(&[(now - 3 * hour, 10), (now - 2 * hour, 10), (now - 60, 10)], now, 1000).is_empty());
+        assert!(thin(&[(now - 3 * hour, 10, false), (now - 2 * hour, 10, false), (now - 60, 10, false)], now, 1000).is_empty());
         // Three within one hour, a week ago: the newest of the hour stays.
         let base = (now - 7 * DAY) / hour * hour;
-        assert_eq!(thin(&[(base + 10, 10), (base + 20, 10), (base + 30, 10), (now - 60, 10)], now, 1000), vec![base + 10, base + 20]);
+        assert_eq!(thin(&[(base + 10, 10, false), (base + 20, 10, false), (base + 30, 10, false), (now - 60, 10, false)], now, 1000), vec![base + 10, base + 20]);
         // Two hours of one day, two months ago: the newest of the day stays.
         let base = (now - 60 * DAY) / DAY * DAY;
-        assert_eq!(thin(&[(base + hour, 10), (base + 5 * hour, 10), (now - 60, 10)], now, 1000), vec![base + hour]);
+        assert_eq!(thin(&[(base + hour, 10, false), (base + 5 * hour, 10, false), (now - 60, 10, false)], now, 1000), vec![base + hour]);
         // Too much altogether: the oldest go, the newest never.
-        assert_eq!(thin(&[(now - 300, 600), (now - 200, 600), (now - 100, 600)], now, 1000), vec![now - 300, now - 200]);
-        assert!(thin(&[(now - 100, 5000)], now, 1000).is_empty());
+        assert_eq!(thin(&[(now - 300, 600, false), (now - 200, 600, false), (now - 100, 600, false)], now, 1000), vec![now - 300, now - 200]);
+        assert!(thin(&[(now - 100, 5000, false)], now, 1000).is_empty());
+    }
+
+    #[test]
+    fn agents_versions_go_first_and_edits_touch_only_what_changed() {
+        for (a, b) in [("", "x"), ("x", ""), ("top\nmine\n", "new\ntop\nmine\nend"), ("a\rb\n", "a\rc\n"), ("é\n🐟\nz", "é\n🐟!\nz\n")] {
+            assert_eq!(fine_diff(a, b).unwrap().apply(a).unwrap(), b, "{a:?} -> {b:?}");
+        }
+        let op = fine_diff("top\nmine\n", "new\ntop\nmine\nend").unwrap();
+        assert_eq!(removed_chars(&op), 0, "nothing of the person's lines is taken out");
+        let now = 100 * DAY;
+        // Over the limit: the agent's go before the person's, though they are newer.
+        let v = [(now - 400, 600, false), (now - 300, 600, true), (now - 200, 600, true), (now - 100, 600, false)];
+        assert_eq!(thin(&v, now, 1300), vec![now - 300, now - 200]);
+        let many: Vec<(u64, u64, bool)> = (0..MOST_VERSIONS as u64 + 3).map(|i| (now - 1000 + i, 1, false)).collect();
+        assert_eq!(thin(&many, now, 1 << 30).len(), 3);
+    }
+
+    fn agent(user: &str) -> PadAuthor {
+        PadAuthor { user: user.into(), agent: "Helper".into(), name: String::new() }
+    }
+
+    /// Types the pad's text into `new`, as the person's page does.
+    fn types(pads: &Pads, id: &str, new: &str) {
+        let mut page = PadClient::new(&pads.open("alice01", id).unwrap(), "one");
+        page.typed(new);
+        let mut send = page.to_send().unwrap();
+        send.counter = crate::model::now() + send.revision as u64;
+        pads.edit("alice01", "alice01", "one", &send, |_| {}).unwrap();
+    }
+
+    fn agent_writes(pads: &Pads, id: &str, new: &str) {
+        let base = pads.open("alice01", id).unwrap();
+        pads.agent_edit("alice01", &agent("alice01"), "agent", &base, AgentEdit::Checked, diff(&base.text, new), |_| {}).unwrap();
+    }
+
+    fn texts(pads: &Pads, id: &str) -> Vec<(String, String)> {
+        pads.versions("alice01", id).unwrap().iter().map(|v| (pads.version_text("alice01", id, &v.id).unwrap(), v.by.as_ref().map(|b| b.agent.clone()).unwrap_or("?".into()))).collect()
+    }
+
+    #[test]
+    fn what_was_there_is_kept_before_it_is_changed_or_emptied() {
+        let root = scratch("first");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "the first text\n").unwrap();
+        // The text a pad was made with is kept at the first change of it.
+        types(&pads, &made.id, "the first text\nand typing");
+        assert_eq!(texts(&pads, &made.id), [("the first text\n".to_string(), String::new())]);
+        // An agent writes over it while the person is typing (no time has passed): kept first.
+        agent_writes(&pads, &made.id, "agent's own");
+        assert_eq!(texts(&pads, &made.id)[0], ("the first text\nand typing".to_string(), String::new()));
+        // The person goes on, over the agent's text: that is kept too, said to be the agent's.
+        types(&pads, &made.id, "agent's ow");
+        assert_eq!(texts(&pads, &made.id)[0], ("agent's own".to_string(), "Helper".to_string()));
+        // A long text emptied in one go can be had back.
+        let long = "words ".repeat(100);
+        types(&pads, &made.id, &long);
+        types(&pads, &made.id, "");
+        assert_eq!(texts(&pads, &made.id)[0].0, long);
+        let newest = pads.versions("alice01", &made.id).unwrap()[0].id.clone();
+        pads.restore("alice01", &made.id, &newest, |_| {}).unwrap();
+        assert_eq!(pads.text("alice01", &made.id).unwrap().1, long);
+        // Typing on makes no more of them.
+        let many = pads.versions("alice01", &made.id).unwrap().len();
+        for i in 0..20 {
+            types(&pads, &made.id, &format!("{long}{}", "x".repeat(i + 1)));
+        }
+        assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), many);
+        // A removed pad comes back with them.
+        pads.remove("alice01", &made.id).unwrap();
+        let gone = pads.removed("alice01");
+        pads.bring_back("alice01", &gone[0].id).unwrap();
+        assert!(pads.versions("alice01", &made.id).unwrap().len() >= many);
+        assert_eq!(pads.versions("riley01", &made.id), Err(No::Gone));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_agent_writing_again_and_again_leaves_the_persons_text_in_the_history() {
+        let root = scratch("flood");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let mine = "mine ".repeat(1000);
+        types(&pads, &made.id, &mine);
+        for i in 0..30u8 {
+            // (Each one takes out all that was there, so each is kept first.)
+            agent_writes(&pads, &made.id, &char::from(b'a' + i % 26).to_string().repeat(MOST_TEXT - 10));
+        }
+        let kept = kept_versions(&pad_dir("alice01", &made.id).unwrap());
+        assert!(kept.iter().map(|v| v.size).sum::<u64>() <= MOST_HISTORY);
+        assert!(texts(&pads, &made.id).iter().any(|(t, by)| *t == mine && by.is_empty()));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

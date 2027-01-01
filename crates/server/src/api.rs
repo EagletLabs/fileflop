@@ -2605,7 +2605,12 @@ pub fn handle(req: Request, app: &App, method: &Method, route: &str, by_key: Opt
         ("pad/versions", false) => {
             let r = pad_access(app, &user, &q(&req, "pad")).and_then(|a| {
                 a.owners_only().map_err(no)?;
-                app.pads.versions(&a.owner, &q(&req, "pad")).map_err(no)
+                let mut versions = app.pads.versions(&a.owner, &q(&req, "pad")).map_err(no)?;
+                let accounts = app.accounts.lock().unwrap();
+                for by in versions.iter_mut().filter_map(|v| v.by.as_mut()) {
+                    by.name = accounts.users.iter().find(|u| u.id == by.user).map(|u| u.shown_name().to_string()).unwrap_or_default();
+                }
+                Ok(versions)
             });
             reply(req, r)
         }

@@ -738,8 +738,11 @@ The browser may ask permission or show a Paste button first; when it refuses, Ct
 hands the text to your browser as a file, without keeping it in Fileflop; "Save a copy in your files" makes a file of
 it in the folder your files were showing last, or at the top of "My files" if you may only look there (without files of your own: of a place you may write in); the box names it. What you type is kept by itself and
 shows at once in every browser you have a pad open in; two browsers can type at the same time. A pad keeps its
-history (a version a few minutes after you stop typing; all of the last day, then one an hour for a month, then one
-a day) and any version can be looked at, brought back or copied to a new pad. A pad's text can be saved as a file in
+history: a version a few minutes after you stop typing, and also before much is taken out of it or someone else
+(a person or an agent) takes over; all of the last day, then one an hour for a month, then one a day, at most 20 MB
+and 500 versions a pad (beside the storage quota, not counted in it). Each version says who had changed it; any can be
+looked at, brought back or copied to a new pad. Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y (Cmd on a Mac), and the two arrows
+under the text, undo and redo what you did on this page; what others or agents wrote stays. A pad's text can be saved as a file in
 a folder, and a text file can be opened as a new pad. The editor has line numbers and find (Ctrl+F); an older version shows which
 of its lines are no longer in the pad. The eye button in a pad's top line chooses whether long lines wrap, how
 big the text is, and whether the text is shown as Markdown beside it (in a narrow window, instead of it). A line

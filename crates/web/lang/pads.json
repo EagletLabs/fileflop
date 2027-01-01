@@ -509,12 +509,6 @@
     "fr": "Historique",
     "es": "Historial"
   },
-  "A version is kept a few minutes after you stop typing. All of the last day stay, then one an hour for a month, then one a day.": {
-    "nl": "Een versie wordt een paar minuten nadat je stopt met typen bewaard. Van de laatste dag blijven ze allemaal, daarna een per uur voor een maand, dan een per dag.",
-    "de": "Eine Version wird einige Minuten nach dem letzten Tippen gespeichert. Vom letzten Tag bleiben alle, danach eine pro Stunde für einen Monat, dann eine pro Tag.",
-    "fr": "Une version est conservée quelques minutes après l'arrêt de la frappe. Toutes celles du dernier jour restent, puis une par heure pendant un mois, puis une par jour.",
-    "es": "Se guarda una versión unos minutos después de dejar de escribir. Se conservan todas las del último día, luego una por hora durante un mes y después una por día."
-  },
   "Reading…": {
     "nl": "Lezen…",
     "de": "Wird gelesen…",
@@ -1540,5 +1534,11 @@
     "de": "Diesen Ordner gibt es nicht mehr.",
     "fr": "Ce dossier n’existe plus.",
     "es": "Esa carpeta ya no existe."
-  }
+  },
+  "A version is kept a few minutes after you stop typing, and before much is taken out or someone else takes over. All of the last day stay, then one an hour for a month, then one a day.": {"nl": "Een versie wordt bewaard enkele minuten nadat je stopt met typen, en voordat er veel wordt weggehaald of iemand anders het overneemt. Alles van de laatste dag blijft, daarna één per uur gedurende een maand, daarna één per dag.", "de": "Eine Version wird einige Minuten nach dem Tippen behalten, und bevor viel entfernt wird oder jemand anderes übernimmt. Alle vom letzten Tag bleiben, dann eine pro Stunde für einen Monat, dann eine pro Tag.", "fr": "Une version est gardée quelques minutes après la dernière frappe, et avant qu’une grande partie soit retirée ou qu’une autre personne prenne la suite. Toutes celles du dernier jour restent, puis une par heure pendant un mois, puis une par jour.", "es": "Se guarda una versión unos minutos después de dejar de escribir, y antes de que se quite mucho texto o de que otra persona tome el relevo. Se conservan todas las del último día, luego una por hora durante un mes y después una por día."},
+  "Undo ({keys})": {"nl": "Ongedaan maken ({keys})", "de": "Rückgängig ({keys})", "fr": "Annuler ({keys})", "es": "Deshacer ({keys})"},
+  "Redo ({keys})": {"nl": "Opnieuw ({keys})", "de": "Wiederholen ({keys})", "fr": "Rétablir ({keys})", "es": "Rehacer ({keys})"},
+  "You": {"nl": "Jij", "de": "Du", "fr": "Vous", "es": "Tú"},
+  "Agent {agent}": {"nl": "Agent {agent}", "de": "Agent {agent}", "fr": "Agent {agent}", "es": "Agente {agent}"},
+  "{name}, agent {agent}": {"nl": "{name}, agent {agent}", "de": "{name}, Agent {agent}", "fr": "{name}, agent {agent}", "es": "{name}, agente {agent}"}
 }

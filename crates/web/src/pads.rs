@@ -11,6 +11,7 @@ use crate::widgets::*;
 use eframe::egui::{self, Align, Align2, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 use fileflop_shared::api::{OpResult, RootInfo, RootKind};
 use fileflop_shared::pad::*;
+use fileflop_shared::pad_undo::{Made, PadUndo};
 use std::path::{Path, PathBuf};
 use web_time::{Duration, Instant};
 
@@ -18,6 +19,8 @@ const LIST_WIDTH: f32 = 250.0;
 /// From this width the Markdown preview is beside the text; below it, instead of it.
 const BOTH_FROM: f32 = 620.0;
 const HISTORY_WIDTH: f32 = 250.0;
+/// The line under the text: undo and redo, and the count of words.
+const FOOT: f32 = 32.0;
 /// An edit the server didn't confirm within this time is asked after.
 const ASK_AFTER: Duration = Duration::from_secs(4);
 /// And asked again when no answer came within this time.
@@ -61,6 +64,8 @@ pub enum PasteTrouble {
 
 #[derive(Default)]
 pub struct PadsState {
+    /// For pads left open before on this page: their text's mark and what could be taken back.
+    steps: std::collections::HashMap<String, (u64, PadUndo)>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) hit: Option<PadHit>,
     /// What was last said about a paste, to take it away again.
@@ -270,6 +275,17 @@ fn keys_said(ctx: &egui::Context) -> (&'static str, &'static str) {
     }
 }
 
+/// Who had changed a version, in a few words. `me`: the person looking.
+fn who_changed(by: Option<&PadAuthor>, me: &str) -> String {
+    match by {
+        None => t("Not known").to_string(),
+        Some(b) if b.user == me && b.agent.is_empty() => t("You").to_string(),
+        Some(b) if b.agent.is_empty() => b.name.clone(),
+        Some(b) if b.user == me => tf("Agent {agent}", &[("agent", &b.agent)]),
+        Some(b) => tf("{name}, agent {agent}", &[("name", &b.name), ("agent", &b.agent)]),
+    }
+}
+
 fn mark_of(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -279,6 +295,11 @@ fn mark_of(text: &str) -> u64 {
 
 pub struct OpenPad {
     pub client: PadClient,
+    /// What was done here and can be taken back (pad_undo.rs).
+    steps: PadUndo,
+    /// The cursor is to be scrolled to (after a step was taken back or done again).
+    show_cursor: bool,
+    history_asked: Option<Instant>,
     /// Whose it is and who may do what (pad_share.rs), as the list says.
     pub info: PadInfo,
     /// What the editor holds.
@@ -318,6 +339,9 @@ impl OpenPad {
     fn new(open: &PadOpen, created: bool) -> OpenPad {
         OpenPad {
             client: PadClient::new(open, &net::page_name()),
+            steps: PadUndo::default(),
+            show_cursor: false,
+            history_asked: None,
             info: open.info.clone(),
             editor: open.text.clone(),
             title: open.info.title.clone(),
@@ -349,11 +373,33 @@ impl OpenPad {
         self.looking.is_some()
     }
 
+    /// The editor's text changed by something done on this page: it goes to the server, and can be
+    /// taken back.
+    fn edited(&mut self, made: Made, when: f64) {
+        self.steps.did(&self.client.text, &self.editor, made, when);
+        self.client.typed(&self.editor);
+    }
+
+    /// Takes the last step back (`undo`), or does it again. `focus`: the text keeps or takes the cursor.
+    fn take_step(&mut self, ctx: &egui::Context, undo: bool, focus: bool) {
+        let step = if undo { self.steps.undo(&self.editor, MOST_TEXT) } else { self.steps.redo(&self.editor, MOST_TEXT) };
+        let Some((text, at)) = step else { return };
+        self.editor = text;
+        self.client.typed(&self.editor);
+        let id = egui::Id::unique(("pad-editor", self.id()));
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        state.store(ctx, id);
+        self.focus |= focus;
+        self.show_cursor = true;
+    }
+
     /// An edit the server took.
     fn took(&mut self, edit: &PadEdit) -> Took {
         let took = self.client.server(edit);
         match &took {
             Took::Theirs(op) => {
+                self.steps.theirs(op);
                 self.editor = self.client.text.clone();
                 self.cursor_moves.push(op.clone());
             }
@@ -436,7 +482,17 @@ impl FileflopApp {
             app.pads.opening = None;
             match r {
                 Ok(open) => {
-                    app.pads.open = Some(OpenPad::new(&open, created));
+                    // What was done in a pad left meanwhile can still be taken back, while its text is as it was.
+                    if let Some(old) = app.pads.open.take() {
+                        app.pads.steps.insert(old.id().to_string(), (mark_of(&old.editor), old.steps));
+                    }
+                    let mut pad = OpenPad::new(&open, created);
+                    if let Some((mark, steps)) = app.pads.steps.remove(&open.info.id) {
+                        if mark == mark_of(&open.text) {
+                            pad.steps = steps;
+                        }
+                    }
+                    app.pads.open = Some(pad);
                     app.pads.show_list = false;
                 }
                 Err(e) => {
@@ -637,8 +693,14 @@ impl FileflopApp {
     /// News of an edit, from the connection the server keeps open.
     pub fn pad_news(&mut self, edit: PadEdit) {
         let Some(p) = self.pads.open.as_mut().filter(|p| p.id() == edit.pad) else { return };
-        if p.took(&edit) == Took::Gap {
+        let took = p.took(&edit);
+        // The history that is shown follows what others do.
+        let stale = matches!(took, Took::Theirs(_)) && p.history_open && p.history_asked.map_or(true, |t| t.elapsed() > Duration::from_secs(5));
+        if took == Took::Gap {
             self.pad_ask();
+        }
+        if stale {
+            self.pad_history();
         }
     }
 
@@ -665,7 +727,12 @@ impl FileflopApp {
                     // After a restart of the server what wasn't confirmed is typed again on top; a page
                     // that only fell far behind takes what the server has.
                     let restarted = open.epoch != p.client.epoch;
+                    let was = p.client.text.clone();
                     p.client.anew(&open, restarted);
+                    // (What came in between isn't known edit by edit: old steps can't be fitted to it.)
+                    if p.client.text != was {
+                        p.steps.clear();
+                    }
                     p.editor = p.client.text.clone();
                     p.sent_at = None;
                 }
@@ -789,7 +856,6 @@ impl FileflopApp {
 
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn pad_paste(&mut self, click: PadClick, text: Option<String>) {
-        use egui::text::{CCursor, CCursorRange};
         // (The read has ended: "allow the clipboard" has had its use.)
         self.paste_unsay();
         let Some(text) = text else {
@@ -817,19 +883,11 @@ impl FileflopApp {
         }
         let id = egui::Id::unique(("pad-editor", p.id()));
         let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
-        let mut undo = state.undoer();
-        let cursor = |at| CCursorRange::one(CCursor::new(at));
-        undo.add_undo(&(cursor(click.at), p.editor.clone()));
         let byte = p.editor.char_indices().nth(click.at).map_or(p.editor.len(), |(b, _)| b);
         p.editor.insert_str(byte, &text);
-        p.client.typed(&p.editor);
-        let end = cursor(click.at + text.chars().count());
-        let pasted = (end, p.editor.clone());
-        // Feed the change first to clear redo entries from the old text.
-        undo.feed_state(self.ctx.input(|i| i.time), &pasted);
-        undo.add_undo(&pasted);
-        state.set_undoer(undo);
-        state.cursor.set_char_range(Some(end));
+        p.edited(Made::Whole, self.ctx.input(|i| i.time));
+        let end = egui::text::CCursor::new(click.at + text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
         state.store(&self.ctx, id);
         p.focus = true;
     }
@@ -852,7 +910,7 @@ impl FileflopApp {
             return false;
         }
         p.editor = text;
-        p.client.typed(&p.editor);
+        p.edited(Made::Whole, ctx.input(|i| i.time));
         // The cursor goes to the end of the line put in.
         let end = egui::text::CCursor::new(at + before.len() + line.chars().count());
         let mut state = state.unwrap_or_default();
@@ -867,6 +925,9 @@ impl FileflopApp {
     fn pad_history(&mut self) {
         let Some(p) = &self.pads.open else { return };
         let id = p.id().to_string();
+        if let Some(p) = &mut self.pads.open {
+            p.history_asked = Some(Instant::now());
+        }
         self.get(net::url("/api/pad/versions", &[("pad", &id)]), move |app, r: Result<Vec<PadVersion>, String>| {
             let Some(p) = app.pads.open.as_mut().filter(|p| p.id() == id) else { return };
             match r {
@@ -1331,6 +1392,7 @@ impl FileflopApp {
     }
 
     fn pad_view(&mut self, ui: &mut Ui) {
+        let me = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         let may_upload = self.may().upload;
         let may_share = self.may().share;
         let pal = self.pal;
@@ -1563,8 +1625,8 @@ impl FileflopApp {
         let history_width = if !pad.history_open { 0.0 } else if narrow { body.width() } else { HISTORY_WIDTH };
         let text_rect = Rect::from_min_max(body.min, Pos2::new(body.max.x - if history_width > 0.0 { history_width + 12.0 } else { 0.0 }, body.max.y));
         // A quiet line under the text with its count of words (always there, so nothing moves when it changes).
-        let foot = (pad.looking.is_none() && text_rect.width() > 60.0).then(|| Rect::from_min_max(Pos2::new(text_rect.min.x, text_rect.max.y - 16.0), text_rect.max));
-        let text_rect = if foot.is_some() { Rect::from_min_max(text_rect.min, Pos2::new(text_rect.max.x, text_rect.max.y - 22.0)) } else { text_rect };
+        let foot = (pad.looking.is_none() && text_rect.width() > 60.0).then(|| Rect::from_min_max(Pos2::new(text_rect.min.x, text_rect.max.y - FOOT), text_rect.max));
+        let text_rect = if foot.is_some() { Rect::from_min_max(text_rect.min, Pos2::new(text_rect.max.x, text_rect.max.y - FOOT - 4.0)) } else { text_rect };
         // What is selected in the text: its words and characters.
         let mut selected: Option<(usize, usize)> = None;
         // The Markdown preview: on the right half, or in place of the text when there is no room for both.
@@ -1676,6 +1738,21 @@ impl FileflopApp {
                     }
                     pad.cursor_moves.clear();
                 }
+                // Undo and redo, before the text area sees the keys (its own would put back a whole old
+                // text, over what came from elsewhere).
+                if !read_only && ui.memory(|m| m.has_focus(id)) {
+                    let (redo, undo) = ui.input_mut(|i| {
+                        // (The one with Shift first: Cmd+Z would match it too.)
+                        let redo = i.count_and_consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) + i.count_and_consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                        (redo, i.count_and_consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+                    });
+                    for _ in 0..undo {
+                        pad.take_step(ui.ctx(), true, false);
+                    }
+                    for _ in 0..redo {
+                        pad.take_step(ui.ctx(), false, false);
+                    }
+                }
                 // Room on the left for the line numbers: as wide as the highest one.
                 let lines = pad.editor.bytes().filter(|b| *b == b'\n').count() + 1;
                 let digits = lines.to_string().len().max(2) as f32;
@@ -1732,13 +1809,20 @@ impl FileflopApp {
                         pad.focus = false;
                         r.request_focus();
                     }
+                    if std::mem::take(&mut pad.show_cursor) {
+                        if let Some(range) = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()) {
+                            let at = out.galley.pos_from_cursor(range.primary).translate(out.galley_pos.to_vec2());
+                            ui.scroll_to_rect(at.expand2(egui::vec2(20.0, 20.0)), None);
+                        }
+                    }
                     if r.changed() && !read_only {
                         if pad.editor.len() > MOST_TEXT {
                             // More than a pad holds: what was typed last isn't taken.
                             pad.editor = pad.client.text.clone();
                             pad.problem = Some(tf("a pad holds at most {kb} KB", &[("kb", &(MOST_TEXT / 1024))]));
                         } else {
-                            pad.client.typed(&pad.editor);
+                            let (now, whole) = ui.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::Cut))));
+                            pad.edited(if whole { Made::Whole } else { Made::Keys }, now);
                         }
                     }
                     // Beside the rows that can be seen: the number of each line (a line that goes on over
@@ -1820,7 +1904,7 @@ impl FileflopApp {
         // A box ticked or unticked: an edit like typing, so it reaches the server, the history and other browsers.
         if let Some(new) = tick.filter(|_| !read_only).and_then(|at| toggle_box(&pad.editor, at)) {
             pad.editor = new;
-            pad.client.typed(&pad.editor);
+            pad.edited(Made::Whole, ui.input(|i| i.time));
         }
         if let Some(foot) = foot {
             let mark = mark_of(&pad.editor);
@@ -1834,7 +1918,30 @@ impl FileflopApp {
                 (None, Some((_, (w, c)))) => counts_words(w, c),
                 (None, None) => String::new(),
             };
-            let g = elided(ui.painter(), &words, font(11.5), pal.faint, foot.width());
+            // Undo and redo, where a finger finds them too (a phone has no keys for them).
+            let mut left = foot.width();
+            if !read_only {
+                let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+                let (undo_keys, redo_keys) = if mac { ("Cmd+Z", "Cmd+Shift+Z") } else { ("Ctrl+Z", "Ctrl+Shift+Z") };
+                let id = egui::Id::unique(("pad-editor", pad.client.pad.as_str()));
+                // (The text keeps the cursor if it had it; on a phone the keyboard doesn't come up for this.)
+                let typing = ui.memory(|m| m.has_focus(id));
+                let (can_undo, can_redo) = (pad.steps.can_undo(), pad.steps.can_redo());
+                let (mut undo, mut redo) = (false, false);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        undo = icon_button(ui, Icon::Undo, &tf("Undo ({keys})", &[("keys", &undo_keys)]), &pal, false, can_undo).clicked();
+                        redo = icon_button(ui, Icon::Redo, &tf("Redo ({keys})", &[("keys", &redo_keys)]), &pal, false, can_redo).clicked();
+                    });
+                });
+                if undo || redo {
+                    pad.take_step(ui.ctx(), undo, typing);
+                    ui.ctx().request_repaint();
+                }
+                left -= 90.0;
+            }
+            let g = elided(ui.painter(), &words, font(11.5), pal.faint, left.max(10.0));
             ui.painter().galley(Pos2::new(foot.max.x - g.size().x, foot.center().y - g.size().y / 2.0), g, pal.faint);
         }
         if history_width > 0.0 {
@@ -1842,7 +1949,7 @@ impl FileflopApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 caption(ui, t("History"), &pal);
                 ui.add_space(4.0);
-                ui.label(RichText::new(t("A version is kept a few minutes after you stop typing. All of the last day stay, then one an hour for a month, then one a day.")).font(font(12.0)).color(pal.faint));
+                ui.label(RichText::new(t("A version is kept a few minutes after you stop typing, and before much is taken out or someone else takes over. All of the last day stay, then one an hour for a month, then one a day.")).font(font(12.0)).color(pal.faint));
                 ui.add_space(8.0);
                 match &pad.history {
                     None => {
@@ -1866,7 +1973,9 @@ impl FileflopApp {
                                 }
                                 p.text(rect.min + egui::vec2(10.0, 14.0), Align2::LEFT_CENTER, model::full_time(v.at), font(13.5), pal.text);
                                 let lines = tn(v.lines, "1 line", "{n} lines");
-                                p.text(rect.min + egui::vec2(10.0, 31.0), Align2::LEFT_CENTER, format!("{lines} · {}", model::human_size(v.size)), font(11.5), pal.faint);
+                                let about = format!("{} · {lines} · {}", who_changed(v.by.as_ref(), &me), model::human_size(v.size));
+                                let g = elided(p, &about, font(11.5), pal.faint, rect.width() - 20.0);
+                                p.galley(rect.min + egui::vec2(10.0, 31.0 - g.size().y / 2.0), g, pal.faint);
                                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     look = Some(v.clone());
                                 }
@@ -2153,9 +2262,11 @@ mod tests {
         assert_eq!(p.editor, "é🐟ä\nbz");
         assert_eq!(p.client.to_send().unwrap().op.apply(&open.text).unwrap(), p.editor);
         let state = egui::TextEdit::load_state(&ctx, egui::Id::unique(("pad-editor", "note"))).unwrap();
-        let range = state.cursor.char_range().unwrap();
-        assert_eq!(range.primary.index.0, 5);
-        assert_eq!(state.undoer().undo(&(range, p.editor.clone())).unwrap().1, open.text);
+        assert_eq!(state.cursor.char_range().unwrap().primary.index.0, 5);
+        p.take_step(&ctx, true, false);
+        assert_eq!(p.editor, open.text);
+        p.take_step(&ctx, false, false);
+        assert_eq!(p.editor, "é🐟ä\nbz");
         // A second answer to the old click must not overwrite an intervening edit.
         app.pad_paste(click(), Some("late".into()));
         assert_eq!(app.pads.open.unwrap().editor, "é🐟ä\nbz");

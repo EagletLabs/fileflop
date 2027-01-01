@@ -136,6 +136,22 @@ pub struct PadVersion {
     pub at: u64,
     pub size: u64,
     pub lines: u64,
+    /// Who had changed it last then. None: not known (kept before this was noted).
+    #[serde(default)]
+    pub by: Option<PadAuthor>,
+}
+
+/// Who changed a pad: a person, or a program using one of that person's keys.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PadAuthor {
+    /// The person's id.
+    pub user: String,
+    /// The key's name (a program, an agent); empty: the person themselves.
+    #[serde(default)]
+    pub agent: String,
+    /// The person's name as shown: filled in when the history is sent, never kept.
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
