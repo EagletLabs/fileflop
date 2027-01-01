@@ -236,6 +236,20 @@ pub(crate) fn scratch_dir() -> PathBuf {
     d
 }
 
+/// Removes the scratch folders in `temp` that a server left when it was stopped in the middle of its work: they
+/// can hold a readable copy of a file. Only folders named as `scratch_dir` names them, never what a link points
+/// to. For the start of a server, before it has made any of its own.
+pub(crate) fn clear_left_scratch(temp: &Path) {
+    let Ok(rd) = std::fs::read_dir(temp) else { return };
+    for item in rd.flatten() {
+        let ours = item.file_name().to_str().and_then(|n| n.strip_prefix("fileflop-work-")).is_some_and(|n| n.len() == 12 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        // (The type of the entry itself: a link is not a folder here.)
+        if ours && item.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(item.path());
+        }
+    }
+}
+
 fn first_png(dir: &Path) -> Option<image::DynamicImage> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e == "png" || e == "jpg").unwrap_or(false)).collect();
     found.sort();
@@ -703,6 +717,29 @@ pub fn photo_details(path: &Path) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod helper_tests {
+    #[test]
+    fn only_scratch_folders_left_behind_are_removed() {
+        let temp = std::env::temp_dir().join(format!("fileflop-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let folder = |name: &str| {
+            std::fs::create_dir_all(temp.join(name).join("profile")).unwrap();
+            std::fs::write(temp.join(name).join("profile/a"), "a").unwrap();
+        };
+        let kept = ["fileflop-work-0123456789a", "fileflop-work-0123456789abc", "fileflop-work-0123456789aZ", "fileflop-open-0123456789ab", "other"];
+        folder("fileflop-work-0123456789ab");
+        kept.iter().for_each(|n| folder(n));
+        std::fs::write(temp.join("fileflop-work-ffffffffffff"), "a file").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(temp.join("other"), temp.join("fileflop-work-eeeeeeeeeeee")).unwrap();
+        super::clear_left_scratch(&temp);
+        assert!(!temp.join("fileflop-work-0123456789ab").exists());
+        assert!(kept.iter().all(|n| temp.join(n).join("profile/a").is_file()));
+        assert!(temp.join("fileflop-work-ffffffffffff").is_file());
+        #[cfg(unix)]
+        assert!(temp.join("fileflop-work-eeeeeeeeeeee/profile/a").is_file());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     use super::*;
 
     /// A zip file with the parts given, like an office file.
