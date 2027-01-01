@@ -29,7 +29,16 @@ fn scrolling_menu(ui: &mut Ui, id: &str, width: f32, rows: impl FnOnce(&mut Ui))
     // told otherwise.)
     ui.set_width(width);
     ui.set_max_height(room);
-    ScrollArea::vertical().id_salt(id).max_height(room).show(ui, rows);
+    // A bar that is there whenever there is more than fits, not only under the pointer.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 6.0, ..egui::style::ScrollStyle::solid() };
+    let mut area = ScrollArea::vertical().id_salt(id).max_height(room);
+    // A menu that has just opened starts at its top: one not drawn in the pass before this one.
+    let (now, seen) = (ui.ctx().cumulative_pass_nr(), ui.id().with((id, "drawn")));
+    if ui.data_mut(|d| d.get_temp::<u64>(seen)).is_none_or(|last| last + 1 < now) {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    ui.data_mut(|d| d.insert_temp(seen, now));
+    area.show(ui, rows);
 }
 pub const TOP_HEIGHT: f32 = 58.0;
 pub const DETAILS_WIDTH: f32 = 300.0;
@@ -89,7 +98,8 @@ pub fn menu_check(ui: &mut Ui, checked: bool, label: &str, pal: &Pal) -> bool {
     if checked {
         icons::draw(ui.painter(), Rect::from_min_size(Pos2::new(rect.min.x + 8.0, rect.center().y - 7.0), egui::vec2(14.0, 14.0)), Icon::Check, pal.accent);
     }
-    ui.painter().text(Pos2::new(rect.min.x + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font(13.5), pal.text);
+    let cut = crate::widgets::row_words(ui.painter(), rect, 32.0, label, pal.text);
+    let resp = if cut { resp.on_hover_text(label) } else { resp };
     if resp.clicked() {
         ui.close();
         return true;
@@ -105,7 +115,8 @@ pub fn menu_toggle(ui: &mut Ui, on: bool, label: &str, pal: &Pal) -> bool {
     }
     let b = Rect::from_center_size(Pos2::new(rect.min.x + 15.0, rect.center().y), egui::vec2(16.0, 16.0));
     tick_box(ui.painter(), b, if on { Tick::All } else { Tick::None }, pal);
-    ui.painter().text(Pos2::new(rect.min.x + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font(13.5), pal.text);
+    let cut = crate::widgets::row_words(ui.painter(), rect, 32.0, label, pal.text);
+    let resp = if cut { resp.on_hover_text(label) } else { resp };
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -1487,8 +1498,7 @@ impl FileflopApp {
         }
     }
 
-    /// The right-click menu of a file or folder (or of the whole selection).
-    /// The menu of a file or folder in a list: on a right-click, wherever it is shown.
+    /// The right-click menu of a file or folder (or of the whole selection), wherever it is shown.
     pub(crate) fn item_menu(&mut self, ui: &mut Ui, e: &Entry) {
         scrolling_menu(ui, "item-menu", ITEM_MENU_WIDTH, |ui| self.item_menu_rows(ui, e));
     }

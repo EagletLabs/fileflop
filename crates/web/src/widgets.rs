@@ -316,7 +316,8 @@ pub fn menu_row(ui: &mut Ui, icon: Icon, label: &str, pal: &Pal, danger: bool) -
     }
     let ink = if danger { pal.danger } else { pal.text };
     icons::draw(p, Rect::from_min_size(Pos2::new(rect.min.x + 8.0, rect.center().y - 8.0), egui::vec2(16.0, 16.0)), icon, if danger { pal.danger } else { pal.subtle });
-    p.text(Pos2::new(rect.min.x + 34.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font(13.5), ink);
+    let cut = row_words(p, rect, 34.0, label, ink);
+    let resp = if cut { resp.on_hover_text(label) } else { resp };
     if resp.clicked() {
         ui.close();
         return true;
@@ -324,13 +325,22 @@ pub fn menu_row(ui: &mut Ui, icon: Icon, label: &str, pal: &Pal, danger: bool) -
     false
 }
 
+/// The words of a menu's row, after its icon or tick. A name too long for the row ends in "…"; true then, so
+/// that the whole of it can be put under the pointer.
+pub fn row_words(p: &egui::Painter, rect: Rect, indent: f32, label: &str, ink: Color32) -> bool {
+    let words = elided(p, label, font(13.5), ink, rect.width() - indent - 8.0);
+    let cut = words.elided;
+    p.galley(Pos2::new(rect.min.x + indent, rect.center().y - words.size().y / 2.0), words, ink);
+    cut
+}
+
 /// A row of a menu that can't be chosen here, faint, with the reason under the pointer.
 pub fn menu_row_off(ui: &mut Ui, icon: Icon, label: &str, tip: &str, pal: &Pal) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(210.0), 30.0), Sense::hover());
     let p = ui.painter();
     icons::draw(p, Rect::from_min_size(Pos2::new(rect.min.x + 8.0, rect.center().y - 8.0), egui::vec2(16.0, 16.0)), icon, pal.faint);
-    p.text(Pos2::new(rect.min.x + 34.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font(13.5), pal.faint);
-    resp.on_hover_text(tip);
+    let cut = row_words(p, rect, 34.0, label, pal.faint);
+    resp.on_hover_text(if cut { format!("{label}\n{tip}") } else { tip.to_string() });
 }
 
 /// One of a few choices in a menu: a tick before the one that holds now.
@@ -1277,7 +1287,9 @@ pub fn tick_row(ui: &mut Ui, label: &str, right: &str, on: bool, pal: &Pal) -> b
     }
     let rw = if right.is_empty() { 0.0 } else { text_width(ui.painter(), right, font(12.0)) + 8.0 };
     let g = elided(ui.painter(), label, font(13.5), pal.text, row.width() - 40.0 - rw);
+    let cut = g.elided;
     ui.painter().galley(Pos2::new(row.min.x + 32.0, row.center().y - g.size().y / 2.0), g, pal.text);
+    let resp = if cut { resp.on_hover_text(label) } else { resp };
     if !right.is_empty() {
         ui.painter().text(Pos2::new(row.max.x - 8.0, row.center().y), Align2::RIGHT_CENTER, right, font(12.0), pal.subtle);
     }
@@ -1466,5 +1478,23 @@ mod table_tests {
         assert_eq!(tags_that_fit(200.0, 80.0, &[70.0, 70.0]), 1);
         assert_eq!(tags_that_fit(100.0, 80.0, &[70.0]), 0);
         assert_eq!(tags_that_fit(50.0, 80.0, &[]), 0);
+    }
+}
+
+#[cfg(test)]
+mod menu_row_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_is_cut_to_its_row() {
+        let ctx = egui::Context::default();
+        let mut cuts = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let row = Rect::from_min_size(Pos2::ZERO, egui::vec2(260.0, 30.0));
+            let long = format!("Copy to \"{}\"", "Finance and administration, shared 2027");
+            cuts = vec![row_words(ui.painter(), row, 34.0, &long, Color32::WHITE), row_words(ui.painter(), row, 34.0, "Rename…", Color32::WHITE)];
+        });
+        out.textures_delta.clear();
+        assert_eq!(cuts, [true, false]);
     }
 }
