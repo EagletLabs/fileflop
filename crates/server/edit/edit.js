@@ -755,7 +755,8 @@
   /** Puts Fileflop's part into the free piece of the title row, as much of it as fits; else in its own row. */
   function place() {
     const bar = $('bar');
-    const levels = ['', 'no-brand', 'no-brand no-words', 'no-brand no-words no-name'];
+    // (A new file's words, "Not saved yet", stay longer than its name: the editor's own title calls it "Saved".)
+    const levels = draft ? ['', 'no-brand', 'no-brand no-name', 'no-brand no-words no-name'] : ['', 'no-brand', 'no-brand no-words', 'no-brand no-words no-name'];
     if (opened && !$('frame').hidden) {
       const box = $('frame').getBoundingClientRect();
       // (The fullest that fits anywhere: logo and name of the file matter more than which side it is on.)
@@ -862,7 +863,9 @@
   async function dressEditor() {
     const app = frame().contentWindow && frame().contentWindow[info.prefix];
     if (!app || typeof app.execute !== 'function') return;
-    const dark = getComputedStyle(document.documentElement).colorScheme === 'dark' || (getComputedStyle(document.documentElement).colorScheme === 'normal' && matchMedia('(prefers-color-scheme: dark)').matches);
+    // ("light dark" or "normal": the browser's choice.)
+    const scheme = getComputedStyle(document.documentElement).colorScheme;
+    const dark = scheme === 'dark' || (scheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
     const calls = {
       wordcraft: [['view.interfaceTheme', { value: dark ? 'dark' : 'light' }]],
       deckcraft: [['view.dark', { on: dark }]],
@@ -871,10 +874,11 @@
     for (const [what, args] of calls) {
       try { await app.execute(what, args); } catch (_) { /* (an editor that doesn't know it) */ }
     }
-    if (info.prefix === 'gridcraft' && app.uiInspect) {
+    if (info.prefix === 'gridcraft') {
       try {
-        const seen = await app.uiInspect({});
-        if (seen.ui.dark !== dark) await app.execute('view.darkMode', {});
+        // (It only switches, and says what it switched to; what it shows before that isn't said truly.)
+        const now = await app.execute('view.darkMode', {});
+        if (now && now.on !== dark) await app.execute('view.darkMode', {});
       } catch (_) { /* (as above) */ }
     }
   }
