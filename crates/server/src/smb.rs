@@ -229,12 +229,23 @@ pub fn download(t: &Target, path: &str, to: &Path) -> Result<u64, String> {
 }
 
 /// Sends a local file, replacing a file of that name. A send that breaks off leaves no half file.
-pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
+pub fn upload(t: &Target, from: &Path, path: &str, other: Option<&str>) -> Result<bool, String> {
     let item = item_path(t, path)?;
+    let other = other.map(|o| item_path(t, o)).transpose()?;
     let mut local = fs::File::open(from).ok().filter(|f| f.metadata().map(|m| m.is_file()).unwrap_or(false)).ok_or_else(|| CANT_READ.to_string())?;
     let c = Conn::open(t)?;
     let no = "The SMB server did not take the file. You may not be allowed to put files there.";
-    let file = c.client.create_file(&c.at(&item), &FileCreateArgs::make_overwrite(FileAttributes::new(), CreateOptions::new().with_non_directory_file(true))).map_err(|e| said(e, no))?;
+    if let Some(other) = other {
+        if c.there(&other)? {
+            return Ok(false);
+        }
+    }
+    // Only made new: the server refuses a name that is there, in one step with making it.
+    let file = match c.client.create_file(&c.at(&item), &FileCreateArgs::make_create_new(FileAttributes::new(), CreateOptions::new().with_non_directory_file(true))) {
+        Ok(file) => file,
+        Err(e) if status_of(&e) == Some(NAME_COLLISION) => return Ok(false),
+        Err(e) => return Err(said(e, no)),
+    };
     let Resource::File(file) = file else {
         let _ = handle(&file).close();
         return Err(no.into());
@@ -259,7 +270,7 @@ pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
             }
             bytes += count as u64;
         }
-        Ok(bytes)
+        Ok(true)
     })();
     if sent.is_err() {
         let _ = file.set_info(FileDispositionInformation::default());
@@ -377,11 +388,29 @@ impl Conn {
     }
 }
 
+impl Conn {
+    /// Whether there is a file or folder of that path.
+    fn there(&self, item: &str) -> Result<bool, String> {
+        match self.client.create_file(&self.at(item), &FileCreateArgs::make_open_existing(FileAccessMask::new().with_file_read_attributes(true))) {
+            Ok(r) => {
+                let _ = handle(&r).close();
+                Ok(true)
+            }
+            Err(e) if matches!(status_of(&e), Some(NAME_NOT_FOUND | PATH_NOT_FOUND)) => Ok(false),
+            Err(e) => Err(said(e, "The SMB server could not say whether that name is there already.")),
+        }
+    }
+}
+
 impl Drop for Conn {
     fn drop(&mut self) {
         let _ = self.client.close();
     }
 }
+
+const NAME_COLLISION: u32 = 0xC000_0035;
+const NAME_NOT_FOUND: u32 = 0xC000_0034;
+const PATH_NOT_FOUND: u32 = 0xC000_003A;
 
 fn status_of(e: &smb::Error) -> Option<u32> {
     match e {

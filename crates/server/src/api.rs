@@ -9,7 +9,7 @@ use crate::{nfs, ops, remote, sealed, store, thumbs};
 use fileflop_shared::api::*;
 use fileflop_shared::pad::{PadFile, PadNew, PadPin, PadRef, PadRename, PadSend};
 use fileflop_shared::meta::{Link, Meta, Prefs, ServerSettings};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tiny_http::{Method, Request, Response};
 
@@ -81,9 +81,57 @@ pub(crate) fn room_left(app: &App, p: &Place) -> Result<Option<(u64, u64)>, Answ
 /// The same, with a figure younger than `fresh` used as it is.
 fn room_within(app: &App, p: &Place, fresh: std::time::Duration) -> Option<(u64, u64)> {
     let limit = quota_of(app, p)?;
-    match crate::room::used(&p.base, fresh) {
-        crate::room::Used::Known(used) => Some((limit.saturating_sub(used), limit)),
+    let left = free_of(&p.base, limit, fresh)?;
+    // (Files on their way have theirs already.)
+    Some((left.saturating_sub(crate::room::claimed(&p.base)), limit))
+}
+
+/// What is left of `limit` by what is in the place now.
+fn free_of(base: &Path, limit: u64, fresh: std::time::Duration) -> Option<u64> {
+    match crate::room::used(base, fresh) {
+        crate::room::Used::Known(used) => Some(limit.saturating_sub(used)),
         crate::room::Used::NotYet => None,
+    }
+}
+
+/// The room a file on its way takes in a place with a quota, until it is in place or given up (room.rs).
+pub(crate) struct Taken<'a> {
+    p: &'a Place,
+    limit: u64,
+    /// What the person holds there beside this file (unfinished uploads in pieces).
+    others: u64,
+    hold: crate::room::Hold,
+}
+
+/// Takes `bytes` of the place for the upload `key`, before anything of them is read; None: no quota there.
+pub(crate) fn take_room<'a>(app: &App, p: &'a Place, key: &str, bytes: u64, others: u64) -> Result<Option<Taken<'a>>, Answer> {
+    let Some(limit) = quota_of(app, p) else { return Ok(None) };
+    // (Counted first, outside the claims' lock.)
+    room_for_upload(app, p, Some(bytes))?;
+    let free = || free_of(&p.base, limit, COUNTED).map(|f| f.saturating_sub(others));
+    match crate::room::hold(&p.base, key, bytes, free) {
+        Ok(hold) => Ok(Some(Taken { p, limit, others, hold })),
+        Err(left) => Err(no_room(p, left, limit)),
+    }
+}
+
+impl Taken<'_> {
+    /// So many bytes of the file have come: refused when they don't fit.
+    pub(crate) fn cover(&self, bytes: u64) -> Result<(), Answer> {
+        let free = || free_of(&self.p.base, self.limit, COUNTED).map(|f| f.saturating_sub(self.others));
+        self.hold.cover(bytes, free).map_err(|left| no_room(self.p, left, self.limit))
+    }
+
+    pub(crate) fn firm(&self) {
+        self.hold.firm();
+    }
+}
+
+/// The file of `n` bytes is in place.
+pub(crate) fn came_into(p: &Place, taken: Option<Taken>, n: u64) {
+    match taken {
+        Some(t) => t.hold.commit(n),
+        None => crate::room::came_in(&p.base, n),
     }
 }
 
@@ -1371,6 +1419,11 @@ pub(crate) fn uploaded(app: &App, user: &User, page: &str, p: &Place, dir: &Path
 
 fn upload(mut req: Request, app: &App, user: &User) {
     let r = (|| {
+        // Sent again after its answer was lost: the same answer, never the file twice (upload_pieces.rs).
+        let once = match crate::upload_pieces::sent(user, &q(&req, "once"))? {
+            crate::upload_pieces::Sent::Before(r) => return Ok(r),
+            crate::upload_pieces::Sent::Now(once) => once,
+        };
         let name = q(&req, "name");
         let (p, top) = upload_target(app, user, &q(&req, "root"), &q(&req, "dir"), &name)?;
         // A file of an uploaded folder: the folders it is in ("Trip/Day 1"), made one by one (switch: control.rs).
@@ -1386,16 +1439,22 @@ fn upload(mut req: Request, app: &App, user: &User) {
         };
         let (dir, made_in) = folders_in(&p, user, &top, &sub)?;
         let said = req.body_length().map(|n| n as u64);
-        let (made, _) = put_upload(app, &p, &dir, &name, req.as_reader(), said)?;
-        Ok(uploaded(app, user, &http::page_of(&req), &p, &dir, &made, made_in, q(&req, "notes") != "no"))
+        let (made, _) = put_upload(app, &p, &dir, &name, req.as_reader(), said, once.as_ref())?;
+        let result = uploaded(app, user, &http::page_of(&req), &p, &dir, &made, made_in, q(&req, "notes") != "no");
+        if let Some(once) = once {
+            once.done(&result);
+        }
+        Ok(result)
     })();
     reply(req, r);
 }
 
 /// Puts what `body` holds into `dir` of the place as a new file named `name` (the next free name when it is
 /// taken meanwhile): where it is, and how many bytes came. `said`: how big the sender said it is; a body of
-/// another size is refused, so nothing half is kept. Used by `upload` and by agents (mcp.rs).
-pub(crate) fn put_upload(app: &App, p: &Place, dir: &Path, name: &str, body: &mut dyn Read, said: Option<u64>) -> Result<(PathBuf, u64), Answer> {
+/// another size is refused, so nothing half is kept. The room it needs in a place with a quota is taken before
+/// it is read, and given back when it isn't stored. Used by `upload` and by agents (mcp.rs).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_upload(app: &App, p: &Place, dir: &Path, name: &str, body: &mut dyn Read, said: Option<u64>, once: Option<&crate::upload_pieces::Once>) -> Result<(PathBuf, u64), Answer> {
     // Where files are encrypted, the upload is sealed as it arrives: it is never on the disk readable. (Asked
     // before anything is read: a name that can't be here, or no key to seal with.)
     let like = sealed::target(&dir.join(name.trim())).map_err(bad)?;
@@ -1404,25 +1463,46 @@ pub(crate) fn put_upload(app: &App, p: &Place, dir: &Path, name: &str, body: &mu
     let room = |e: String| problem(500, &format!("The server has no room to work: {e}"));
     let mut transfer = crate::performance::UPLOAD.start();
     let mut w = sealed::create(&tmp, &like).map_err(room)?;
-    let left = room_for_upload(app, p, said)?;
-    if let Some((left, limit)) = left {
-        // Said before reading when the sender says how big it is; and never read past what fits.
-        if said.is_some_and(|n| n > left) {
-            return Err(no_room(p, left, limit));
+    // Said before reading when the sender says how big it is; else taken as it comes.
+    let key = once.map(|o| o.key().to_string()).unwrap_or_else(|| format!("whole/{}", crate::share::new_token()));
+    let taken = take_room(app, p, &key, said.unwrap_or(0), 0)?;
+    let cut = || bad("The upload didn't arrive whole.");
+    let mut buffer = vec![0; 256 * 1024];
+    let mut n = 0u64;
+    loop {
+        let got = match body.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(got) => got,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(cut()),
+        };
+        n += got as u64;
+        // (Never past what was said and what fits.)
+        if said.is_some_and(|s| n > s) {
+            return Err(cut());
         }
+        if let Some(t) = &taken {
+            t.cover(n)?;
+        }
+        if once.is_some_and(|o| !o.mine()) {
+            return Err(cut());
+        }
+        w.write_all(&buffer[..got]).map_err(|e| room(e.to_string()))?;
     }
-    let most = left.map(|(l, _)| l).unwrap_or(u64::MAX);
-    let n = std::io::copy(&mut body.take(most.saturating_add(1)), &mut w).map_err(|_| bad("The upload didn't arrive whole."))?;
     w.finish().map_err(|e| room(e.to_string()))?;
-    if let Some((left, limit)) = left.filter(|(l, _)| n > *l) {
-        return Err(no_room(p, left, limit));
-    }
     // A body cut off on its way (the upload was cancelled, the connection broke) ends early without an error.
     if said.is_some_and(|s| s != n) {
-        return Err(bad("The upload didn't arrive whole."));
+        return Err(cut());
     }
-    crate::room::came_in(&p.base, n);
+    if let Some(t) = &taken {
+        t.cover(n)?;
+        t.firm();
+    }
+    if once.is_some_and(|o| !o.storing()) {
+        return Err(cut());
+    }
     let made = ops::place_written(&tmp, dir, name.trim()).map_err(|e| problem(500, &e))?;
+    came_into(p, taken, n);
     transfer.bytes = n;
     transfer.complete = true;
     Ok((made, n))
@@ -1750,6 +1830,10 @@ fn remote_op(mut req: Request, app: &App, user: &User) {
 
 fn remote_upload(mut req: Request, app: &App, user: &User) {
     let r = (|| {
+        let once = match crate::upload_pieces::sent(user, &q(&req, "once"))? {
+            crate::upload_pieces::Sent::Before(r) => return Ok(r),
+            crate::upload_pieces::Sent::Now(once) => once,
+        };
         let m = remote_mount(&req, app, user)?;
         if !m.writable {
             return Err(problem(403, LOOK_ONLY));
@@ -1768,9 +1852,18 @@ fn remote_upload(mut req: Request, app: &App, user: &User) {
             Some(key) => save_body_sealed(&mut req, &tmp, key)?,
             None => save_body(&mut req, &tmp)?,
         };
-        remote::upload(&m, &tmp, &join(&q(&req, "path"), &name)).map_err(|e| problem(502, &e))?;
+        if once.as_ref().is_some_and(|o| !o.storing()) {
+            return Err(bad("The upload didn't arrive whole."));
+        }
+        // A taken name is never replaced: the file gets the next free one ("name (2)"), as in every other place.
+        // (500, not 502: the page waits and sends again on 502, which a proxy says, not on the storage's no.)
+        let name = remote::upload(&m, &tmp, &q(&req, "path"), &name).map_err(|e| problem(500, &e))?;
         crate::log::file(user, crate::log::Kind::Upload, &m.name, &join(&q(&req, "path"), &name));
-        Ok(OpResult { text: format!("Sent \"{name}\" to {}", there(&m)), problems: Vec::new(), select: Vec::new(), meta: Meta::default() })
+        let result = OpResult { text: format!("Sent \"{name}\" to {}", there(&m)), problems: Vec::new(), select: Vec::new(), meta: Meta::default() };
+        if let Some(once) = once {
+            once.done(&result);
+        }
+        Ok(result)
     })();
     reply(req, r);
 }

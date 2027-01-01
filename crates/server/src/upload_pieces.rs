@@ -35,8 +35,9 @@ pub const UNTOUCHED: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const STALLED: Duration = Duration::from_secs(20);
 #[cfg(test)]
 pub(crate) const STALLED: Duration = Duration::from_secs(2);
-/// What a finish answered is said again when it is asked again this long after (its answer was lost).
-const REMEMBERED: Duration = Duration::from_secs(60 * 60);
+/// What a finish or an upload sent whole answered is said again when it is asked again this long after (its
+/// answer was lost).
+const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
 /// A file being encrypted in the parts folder that hasn't grown for this long is what a stopped server left.
 const SEALING_LEFT: Duration = Duration::from_secs(10 * 60);
 
@@ -212,6 +213,16 @@ impl Turn {
         Ok(Turn { slot, turn })
     }
 
+    /// From now this turn isn't taken over; false: it was already.
+    fn finishing(&self) -> bool {
+        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if s.turn != self.turn {
+            return false;
+        }
+        s.finishing = true;
+        true
+    }
+
     /// Does `f` while this is still the turn (nobody took over); false: it isn't any more.
     fn while_mine(&self, f: impl FnOnce()) -> bool {
         let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -238,6 +249,99 @@ impl Drop for Turn {
 fn stop_working(key: &str) {
     if let Some(s) = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(key) {
         s.lock().unwrap_or_else(|e| e.into_inner()).turn += 1;
+    }
+}
+
+// ───────────────────────── a file sent whole, sent again ─────────────────────────
+
+/// A file sent whole that the page named (`once=`): when its answer is lost, the page sends it again under the
+/// same name, and it is stored once.
+pub(crate) struct Once {
+    key: String,
+    receipt: String,
+    turn: Turn,
+}
+
+/// What came of the tries before.
+pub(crate) enum Sent {
+    /// It is stored: this was the answer.
+    Before(OpResult),
+    /// Not stored: this try may store it (None: the sender gave it no name, as agents don't).
+    Now(Option<Once>),
+}
+
+pub(crate) fn sent(user: &User, once: &str) -> Result<Sent, Answer> {
+    if once.is_empty() {
+        return Ok(Sent::Now(None));
+    }
+    if !valid_id(once) {
+        return Err(bad("The request's once isn't one."));
+    }
+    let (key, receipt) = (format!("{}/once-{once}", user.id), format!("{}-once-{once}", user.id));
+    if let Some(r) = remembered(&key, &receipt)? {
+        return Ok(Sent::Before(r));
+    }
+    // (One try at a time; one that brought nothing for a while is taken over.)
+    let turn = Turn::take(&key, false)?;
+    // (The try before may have ended just now.)
+    if let Some(r) = remembered(&key, &receipt)? {
+        return Ok(Sent::Before(r));
+    }
+    Ok(Sent::Now(Some(Once { key, receipt, turn })))
+}
+
+impl Once {
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Still this try's (a later one didn't take over).
+    pub(crate) fn mine(&self) -> bool {
+        self.turn.while_mine(|| {})
+    }
+
+    /// All of the file is here and this try stores it: from now it isn't taken over. False: another did.
+    pub(crate) fn storing(&self) -> bool {
+        self.turn.finishing()
+    }
+
+    /// It is stored: what is answered, also when asked again.
+    pub(crate) fn done(self, result: &OpResult) {
+        remember(&self.key, &self.receipt, result);
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+    }
+}
+
+/// The answer kept for an upload that is stored, if any.
+fn remembered(key: &str, receipt: &str) -> Result<Option<OpResult>, Answer> {
+    {
+        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        while failed.front().is_some_and(|(_, at, _)| at.elapsed() >= REMEMBERED) {
+            failed.pop_front();
+        }
+        if let Some((_, _, r)) = failed.iter().find(|(k, _, _)| k == key) {
+            return Ok(Some(r.clone()));
+        }
+    }
+    let path = crate::store::parts_dir().join(".completed").join(receipt);
+    if path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REMEMBERED) {
+        return crate::store::own_json::<Option<OpResult>>(&path).map_err(|e| problem(500, &e));
+    }
+    Ok(None)
+}
+
+/// Keeps a small restart-safe acknowledgement, without a copy of the folder's metadata.
+fn remember(key: &str, receipt: &str, result: &OpResult) {
+    let ack = OpResult { text: result.text.clone(), problems: Vec::new(), select: result.select.clone(), meta: Default::default() };
+    let dir = crate::store::parts_dir().join(".completed");
+    let path = dir.join(receipt);
+    if std::fs::create_dir_all(&dir).is_err() || crate::store::write_own_json(&path, &ack).is_err() {
+        eprintln!("fileflop: could not persist an upload receipt");
+        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        if failed.len() >= MAX_FAILED_RECEIPTS {
+            failed.pop_front();
+        }
+        failed.push_back((key.to_string(), Instant::now(), ack));
     }
 }
 
@@ -470,20 +574,9 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     }
     let k = key(user, id);
     // Asked again after its answer was lost: the same answer, never the file twice.
-    {
-        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
-        while failed.front().is_some_and(|(_, at, _)| at.elapsed() >= REMEMBERED) {
-            failed.pop_front();
-        }
-        if let Some((_, _, r)) = failed.iter().find(|(key, _, _)| key == &k) {
-            return Ok(r.clone());
-        }
-    }
-    let receipt = crate::store::parts_dir().join(".completed").join(format!("{}-{id}", user.id));
-    if receipt.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REMEMBERED) {
-        if let Some(result) = crate::store::own_json::<Option<OpResult>>(&receipt).map_err(|e| problem(500, &e))? {
-            return Ok(result);
-        }
+    let receipt = format!("{}-{id}", user.id);
+    if let Some(r) = remembered(&k, &receipt)? {
+        return Ok(r);
     }
     let note = read_note(&dir, id).ok_or_else(gone)?;
     let turn = Turn::take(&k, true)?;
@@ -494,11 +587,10 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     }
     crate::control::gate(app, "upload", &note.sub)?;
     let (p, top) = api::upload_target(app, user, &note.root, &note.dir, &note.name)?;
-    let others = held_for(&dir, &note.root, id);
-    if let Some((left, limit)) = api::room_for_upload(app, &p, Some(note.size.saturating_add(others)))? {
-        if note.size.saturating_add(others) > left {
-            return Err(api::no_room(&p, left.saturating_sub(others), limit));
-        }
+    // Taken for as long as the file is put together: nothing else gets this room meanwhile.
+    let taken = api::take_room(app, &p, &dir.join(id).to_string_lossy(), note.size, held_for(&dir, &note.root, id))?;
+    if let Some(t) = &taken {
+        t.firm();
     }
     let (into, made_in) = api::folders_in(&p, user, &top, &note.sub)?;
     let name = note.name.trim();
@@ -522,18 +614,9 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     }
     let source = if note.sealed { &sealing } else { &part };
     let made = crate::ops::place_written(source, &into, name).map_err(|e| problem(500, &e))?;
-    crate::room::came_in(&p.base, note.size);
+    api::came_into(&p, taken, note.size);
     let result = api::uploaded(app, user, page, &p, &into, &made, made_in, !note.no_notes);
-    // Keep a small restart-safe acknowledgement, without a copy of the folder's metadata.
-    let ack = OpResult { text: result.text.clone(), problems: Vec::new(), select: result.select.clone(), meta: Default::default() };
-    if crate::store::write_own_json(&receipt, &ack).is_err() {
-        eprintln!("fileflop: could not persist an upload receipt");
-        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
-        if failed.len() >= MAX_FAILED_RECEIPTS {
-            failed.pop_front();
-        }
-        failed.push_back((k.clone(), Instant::now(), ack));
-    }
+    remember(&k, &receipt, &result);
     remove(&dir, id);
     drop(turn);
     SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);

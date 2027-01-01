@@ -18,6 +18,17 @@ pub fn taken(path: &Path) -> bool {
     there(path) || (model::sealing_of(path).is_some() && model::sealed_twin(path).is_some_and(|t| there(&t)))
 }
 
+/// `name` with the number `n` before its ending ("plan (2).txt"); the name itself for 1.
+pub fn numbered(name: &str, n: u32) -> String {
+    if n < 2 {
+        return name.to_string();
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| name.to_string());
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    format!("{stem} ({n}){ext}")
+}
+
 /// A name that isn't taken in `dir`: "Report.pdf", then "Report (2).pdf", "Report (3).pdf"...
 /// A sealed file's name keeps its ending: "Report.pdf.ffenc", then "Report (2).pdf.ffenc".
 pub fn free_path(dir: &Path, name: &str) -> PathBuf {
@@ -29,11 +40,8 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
         let free = free_path(dir, &model::shown_name(&first));
         return free.with_file_name(format!("{}{}", free.file_name().unwrap_or_default().to_string_lossy(), model::SEALED_ENDING));
     }
-    let p = Path::new(name);
-    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| name.to_string());
-    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     for n in 2.. {
-        let candidate = dir.join(format!("{stem} ({n}){ext}"));
+        let candidate = dir.join(numbered(name, n));
         if !taken(&candidate) {
             return candidate;
         }

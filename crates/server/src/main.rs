@@ -102,6 +102,8 @@ mod room_tests;
 #[cfg(test)]
 mod upload_pieces_tests;
 #[cfg(test)]
+mod upload_faults_tests;
+#[cfg(test)]
 mod words_tests;
 
 pub use fileflop_shared::{logo, model, stl};

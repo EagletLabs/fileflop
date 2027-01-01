@@ -886,7 +886,7 @@ fn call(r: &Reach, tool: &Tool, a: &Args) -> Said<Vec<String>> {
                 return Err(format!("\"size\" says {} bytes, but base64 holds {}.", size.unwrap_or_default(), bytes.len()));
             }
             let (p, real, name) = upload_spot(r, a.may("place"), dir, name, Some(bytes.len() as u64))?;
-            let (made, n) = api::put_upload(r.app, &p, &real, &name, &mut bytes.as_slice(), Some(bytes.len() as u64)).map_err(words_of)?;
+            let (made, n) = api::put_upload(r.app, &p, &real, &name, &mut bytes.as_slice(), Some(bytes.len() as u64), None).map_err(words_of)?;
             api::uploaded(r.app, r.user, "", &p, &real, &made, None, false);
             one(json!({ "made": p.virt(&model::shown_path(&made)).to_string_lossy(), "place": p.root.name, "size": n }))
         }
@@ -1030,7 +1030,7 @@ pub fn upload(mut req: Request, app: &App) {
     }
     // (Never more than the ticket says: one byte more is read only to refuse it.)
     let mut body = req.as_reader().take(t.size.saturating_add(1));
-    let put = api::put_upload(app, &p, &real, &name, &mut body, Some(t.size));
+    let put = api::put_upload(app, &p, &real, &name, &mut body, Some(t.size), None);
     let a = match put {
         Ok((made, n)) => {
             api::uploaded(app, &user, "", &p, &real, &made, None, false);

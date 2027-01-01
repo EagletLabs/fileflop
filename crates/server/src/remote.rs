@@ -161,33 +161,61 @@ fn download_stored(m: &Mount, path: &str, to: &Path) -> Result<u64, String> {
     }
 }
 
-/// Sends a local file, replacing a file of that name. Where `m.encrypt` is on, `from` must hold sealed bytes
-/// already: it is stored under the name with `.ffenc`. A file of the same shown name of the other kind (plain
-/// where this one is sealed, or the other way round) is removed once the new one is there.
-pub fn upload(m: &Mount, from: &Path, path: &str) -> Result<u64, String> {
-    if !m.sealed {
-        return upload_stored(m, from, path);
+/// Names being sent to right now (mount, folder, name in small letters): files go several at a time, and
+/// two of one name must not get the same free one.
+static SENDING: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+struct Name((String, String, String));
+
+impl Name {
+    fn take(m: &Mount, dir: &str, name: &str) -> Option<Name> {
+        let key = (m.id.clone(), dir.trim_matches('/').to_string(), name.to_lowercase());
+        let mut all = SENDING.lock().unwrap_or_else(|e| e.into_inner());
+        (!all.contains(&key)).then(|| {
+            all.push(key.clone());
+            Name(key)
+        })
     }
-    let (dir, name) = split(path);
-    if sealed::shown_name(name).is_some() {
-        return Err(sealed::OWN_ENDING.into());
-    }
-    let there = list_stored(m, dir)?;
-    let with = format!("{name}{}", sealed::ENDING);
-    let (target, other) = if m.encrypt { (&with, name) } else { (&name.to_string(), with.as_str()) };
-    let n = upload_stored(m, from, &join(dir, target))?;
-    if there.iter().any(|e| !e.is_dir && e.name == other) {
-        // (Not fatal: the new file is there; the old one would only show beside it.)
-        let _ = remove_stored(m, &join(dir, other), false);
-    }
-    Ok(n)
 }
 
-fn upload_stored(m: &Mount, from: &Path, path: &str) -> Result<u64, String> {
+impl Drop for Name {
+    fn drop(&mut self) {
+        SENDING.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| k != &self.0);
+    }
+}
+
+/// Sends a local file into the folder `dir` under `name`, or when that is taken under the next free one
+/// ("name (2)"): nothing that is there is ever replaced. Gives the name it has now. Only the names tried are
+/// asked for, never the whole folder (but an FTP server too old to be asked about one name). Where
+/// `m.encrypt` is on, `from` must hold sealed bytes already: it is stored under the name with `.ffenc`. Where
+/// the mount opens sealed files, a name is taken by either spelling.
+pub fn upload(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<String, String> {
+    if m.sealed && sealed::shown_name(name).is_some() {
+        return Err(sealed::OWN_ENDING.into());
+    }
+    for n in 1..1000 {
+        let shown = crate::ops::numbered(name, n);
+        let Some(_mine) = Name::take(m, dir, &shown) else { continue };
+        let plain = join(dir, &shown);
+        let with = format!("{plain}{}", sealed::ENDING);
+        let (target, other) = match (m.sealed, m.encrypt) {
+            (true, true) => (with, Some(plain)),
+            (true, false) => (plain, Some(with)),
+            _ => (plain, None),
+        };
+        if upload_new(m, from, &target, other.as_deref())? {
+            return Ok(shown);
+        }
+    }
+    Err("No free name was found for it.".into())
+}
+
+/// Sends the file to `path`; false: `path` or `other` is taken, and nothing was changed.
+fn upload_new(m: &Mount, from: &Path, path: &str, other: Option<&str>) -> Result<bool, String> {
     match m.kind {
-        MountKind::Ftp => ftp::upload(&m.ftp, from, path),
-        MountKind::S3 => s3::upload(&m.s3, from, path),
-        MountKind::Smb => smb::upload(&m.smb, from, path),
+        MountKind::Ftp => ftp::upload(&m.ftp, from, path, other),
+        MountKind::S3 => s3::upload(&m.s3, from, path, other),
+        MountKind::Smb => smb::upload(&m.smb, from, path, other),
         _ => Err(NOT_REMOTE.into()),
     }
 }

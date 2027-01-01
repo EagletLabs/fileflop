@@ -4,6 +4,7 @@
 //! Outside the browser (the picture program, `picture.rs`) the same requests go to a server on this
 //! computer, one after the other, and the browser-only things do nothing.
 
+#[derive(Clone)]
 pub enum Body {
     Empty,
     Json(String),

@@ -189,20 +189,27 @@ pub fn download(target: &Target, path: &str, to: &Path) -> Result<u64, String> {
     })
 }
 
-/// Sends a local file to the server, replacing a file of that name. Returns the number of bytes.
-pub fn upload(target: &Target, from: &Path, path: &str) -> Result<u64, String> {
+/// Sends a local file to the server as a new file. False: `path` (or `other`, another spelling of the same
+/// file) is there already, and nothing was changed. FTP has no "only if new": something put there from outside
+/// between the question and the sending would still be replaced.
+pub fn upload(target: &Target, from: &Path, path: &str, other: Option<&str>) -> Result<bool, String> {
     let item = item_path(target, path)?;
+    let other = other.map(|o| item_path(target, o)).transpose()?;
     let mut file = fs::File::open(from)
         .ok()
         .filter(|file| file.metadata().map(|about| about.is_file()).unwrap_or(false))
         .ok_or_else(|| CANT_READ.to_string())?;
-    session(target, |ftp| {
+    let mut started = false;
+    let sent = session(target, |ftp| {
+        if taken(ftp, &item)? || other.as_deref().map(|o| taken(ftp, o)).transpose()? == Some(true) {
+            return Ok(false);
+        }
         let no = said_no(
             "The FTP server did not take the file. You may not be allowed to put files there.",
         );
         let mut data = ftp.put_with_stream(item.as_str()).map_err(&no)?;
+        started = true;
         let mut buffer = vec![0u8; 64 * 1024];
-        let mut bytes = 0u64;
         loop {
             let count = match file.read(&mut buffer) {
                 Ok(0) => break,
@@ -212,11 +219,47 @@ pub fn upload(target: &Target, from: &Path, path: &str) -> Result<u64, String> {
             };
             data.write_all(&buffer[..count])
                 .map_err(|error| no(FtpError::ConnectionError(error)))?;
-            bytes += count as u64;
         }
         ftp.finalize_put_stream(data).map_err(&no)?;
-        Ok(bytes)
-    })
+        Ok(true)
+    });
+    if sent.is_err() && started {
+        // What arrived of it is ours, and half: it goes, so that sending it again doesn't find the name taken.
+        let _ = session(target, |ftp| ftp.rm(item.as_str()).map_err(said_no("")));
+    }
+    sent
+}
+
+/// Whether there is a file or folder of that path. The server is asked about the one name (MLST, else SIZE and
+/// CWD); only a server that knows neither is asked for the folder's list.
+fn taken(ftp: &mut FtpStream, item: &str) -> Result<bool, Fail> {
+    let no = said_no("The FTP server could not say whether that name is there already.");
+    let unknown = |status: Status| matches!(status, Status::BadCommand | Status::NotImplemented | Status::CommandNotImplemented | Status::NotImplementedParameter);
+    match ftp.mlst(Some(item)) {
+        Ok(_) => return Ok(true),
+        Err(FtpError::UnexpectedResponse(answer)) if unknown(answer.status) => {}
+        Err(FtpError::UnexpectedResponse(answer)) if answer.status == Status::FileUnavailable => return Ok(false),
+        Err(error) => return Err(no(error)),
+    }
+    match ftp.size(item) {
+        Ok(_) => return Ok(true),
+        Err(FtpError::UnexpectedResponse(answer)) if answer.status == Status::FileUnavailable => {
+            // (Not a file; a folder of that name can be gone into.)
+            let home = ftp.pwd().map_err(&no)?;
+            return match ftp.cwd(item) {
+                Ok(()) => ftp.cwd(home.as_str()).map(|()| true).map_err(&no),
+                Err(FtpError::UnexpectedResponse(_)) => Ok(false),
+                Err(error) => Err(no(error)),
+            };
+        }
+        Err(FtpError::UnexpectedResponse(answer)) if unknown(answer.status) => {}
+        Err(error) => return Err(no(error)),
+    }
+    let (folder, name) = item.rsplit_once('/').map(|(f, n)| (if f.is_empty() { "/" } else { f }, n)).unwrap_or((".", item));
+    let home = ftp.pwd().map_err(&no)?;
+    let there = read_folder(ftp, folder)?.iter().any(|l| l.name == name);
+    ftp.cwd(home.as_str()).map_err(&no)?;
+    Ok(there)
 }
 
 pub fn make_dir(target: &Target, path: &str) -> Result<(), String> {
@@ -262,12 +305,16 @@ pub fn remove(target: &Target, path: &str, is_dir: bool) -> Result<(), String> {
     })
 }
 
-/// Renames or moves a file or folder inside the mount. What the server does when `to` is there
-/// already is up to the server (most replace a file without asking).
+/// Renames or moves a file or folder inside the mount. Refused when `to` is there already (most servers
+/// would replace a file without asking).
 pub fn rename(target: &Target, from: &str, to: &str) -> Result<(), String> {
     let old = item_path(target, from)?;
     let new = item_path(target, to)?;
     session(target, |ftp| {
+        // (Another spelling of the same name, other capitals, is no other file.)
+        if old.to_lowercase() != new.to_lowercase() && taken(ftp, &new)? {
+            return Err(Fail::Said("Something of that name is there already.".to_string()));
+        }
         ftp.rename(old.as_str(), new.as_str())
             .map_err(said_no("The FTP server could not rename that."))
     })
@@ -931,6 +978,13 @@ pub(crate) mod tests {
                     Err(_) => self.say("425 No data connection"),
                 },
                 "MLSD" if feat == Feat::Mlsd => self.send_listing(argument, true),
+                "MLST" if feat == Feat::Mlsd => match self.find(argument) {
+                    Some((_, real)) if real.exists() => {
+                        let kind = if real.is_dir() { "dir" } else { "file" };
+                        self.say(&format!("250-Listing\r\n type={kind}; {argument}\r\n250 End"))
+                    }
+                    _ => self.say("550 No such file or folder"),
+                },
                 "LIST" => self.send_listing(argument, false),
                 "RETR" => self.retr(argument),
                 "STOR" => self.stor(argument),
@@ -1270,7 +1324,7 @@ pub(crate) mod tests {
             assert_eq!(rename(&target, top, "a"), Err(NO_NAME.to_string()));
             assert_eq!(rename(&target, "a", top), Err(NO_NAME.to_string()));
             assert_eq!(download(&target, top, here), Err(NO_NAME.to_string()));
-            assert_eq!(upload(&target, here, top), Err(NO_NAME.to_string()));
+            assert_eq!(upload(&target, here, top, None), Err(NO_NAME.to_string()));
         }
         assert_eq!(list(&target, ""), Err(NO_HOST.to_string()));
     }
@@ -1424,6 +1478,39 @@ pub(crate) mod tests {
         assert!(server.saw("RETR") && server.saw("PASV") && !server.saw("EPSV"));
     }
 
+    /// A name that is taken is never replaced, whether the server can be asked about one name (MLST) or only
+    /// SIZE and CWD; and the folder is never listed for it.
+    #[test]
+    fn a_taken_name_gets_a_number_and_nothing_is_replaced() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        for feat in [Feat::Mlsd, Feat::NoMlsd] {
+            let server = Server::start(Setup::new(feat));
+            let local = TempDir::new("names");
+            let m = Mount { id: format!("names-{feat:?}"), name: "Server".into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp: server.target(), s3: Default::default(), smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+            let from = local.path().join("new");
+            fs::write(&from, b"second").unwrap();
+            fs::write(server.dir().join("a.txt"), b"first").unwrap();
+            fs::create_dir(server.dir().join("box")).unwrap();
+            assert_eq!(remote::upload(&m, &from, "", "a.txt").unwrap(), "a (2).txt", "{feat:?}");
+            assert_eq!(remote::upload(&m, &from, "", "a.txt").unwrap(), "a (3).txt", "{feat:?}");
+            assert_eq!(remote::upload(&m, &from, "", "box").unwrap(), "box (2)", "a folder of that name: {feat:?}");
+            assert_eq!(remote::upload(&m, &from, "box", "a.txt").unwrap(), "a.txt", "{feat:?}");
+            assert_eq!(fs::read(server.dir().join("a.txt")).unwrap(), b"first");
+            assert!(!server.saw("MLSD") && !server.saw("LIST"), "no folder is listed for a file: {feat:?}");
+            // Several of one name at the same time: each gets its own.
+            let mut names: Vec<String> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4).map(|_| s.spawn(|| remote::upload(&m, &from, "", "many.bin").unwrap())).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            names.sort();
+            assert_eq!(names, ["many (2).bin", "many (3).bin", "many (4).bin", "many.bin"], "{feat:?}");
+            // Nor is a rename over a name that is there.
+            assert!(remote::rename(&m, "a (2).txt", "a.txt").is_err(), "{feat:?}");
+            assert_eq!(fs::read(server.dir().join("a.txt")).unwrap(), b"first");
+        }
+    }
+
     /// Encrypted storage, the whole way (remote.rs and sealed.rs) against the stand-in server: what is on
     /// the server is looked at as its bytes, not only fetched back.
     #[test]
@@ -1460,7 +1547,7 @@ pub(crate) mod tests {
         fs::write(server.dir().join("plain.txt"), b"from another program").unwrap();
         fs::create_dir(server.dir().join("docs")).unwrap();
 
-        remote::upload(&on, &sealed_copy("up", &secret), "report.txt").unwrap();
+        remote::upload(&on, &sealed_copy("up", &secret), "", "report.txt").unwrap();
         let stored = fs::read(server.dir().join("report.txt.ffenc")).expect("stored with the ending");
         assert!(stored.starts_with(b"FFENC1") && !server.dir().join("report.txt").exists());
         assert!(!stored.windows(17).any(|w| w == b"The secret report"), "nothing readable on the server");
@@ -1470,7 +1557,7 @@ pub(crate) mod tests {
         assert_eq!(fetch(&on, "plain.txt"), (false, b"from another program".to_vec()));
 
         // In a folder; renamed and moved, it stays sealed; removed by its shown name.
-        remote::upload(&on, &sealed_copy("up2", b"inside"), "docs/note.txt").unwrap();
+        remote::upload(&on, &sealed_copy("up2", b"inside"), "docs", "note.txt").unwrap();
         assert!(server.dir().join("docs/note.txt.ffenc").exists());
         remote::rename(&on, "docs/note.txt", "final note.txt").unwrap();
         assert!(server.dir().join("final note.txt.ffenc").exists() && !server.dir().join("docs/note.txt.ffenc").exists());
@@ -1480,14 +1567,16 @@ pub(crate) mod tests {
         remote::rename(&on, "docs", "papers").unwrap();
         assert!(server.dir().join("papers").is_dir(), "a folder is renamed as before");
 
-        // Sent again over a plain file of that name: the plain one goes, so the name is there once.
-        remote::upload(&on, &sealed_copy("up3", b"now sealed"), "plain.txt").unwrap();
-        assert!(!server.dir().join("plain.txt").exists() && server.dir().join("plain.txt.ffenc").exists());
-        assert_eq!(names(&remote::list(&on, "").unwrap()).iter().filter(|n| *n == "plain.txt").count(), 1);
+        // A name is taken by either spelling: sent again, it gets a number and the plain file stays.
+        assert_eq!(remote::upload(&on, &sealed_copy("up3", b"now sealed"), "", "plain.txt").unwrap(), "plain (2).txt");
+        assert_eq!(fs::read(server.dir().join("plain.txt")).unwrap(), b"from another program");
+        assert!(server.dir().join("plain (2).txt.ffenc").exists() && !server.dir().join("plain.txt.ffenc").exists());
+        assert_eq!(remote::upload(&on, &sealed_copy("up3b", b"again"), "", "report.txt").unwrap(), "report (2).txt");
+        assert_eq!(fs::read(server.dir().join("report.txt.ffenc")).unwrap(), stored, "the first one as it was");
 
         // Both kinds of one name: the sealed one is shown with its ending, and renamed it stays a sealed file.
         fs::write(server.dir().join("twice.txt"), b"readable").unwrap();
-        fs::write(server.dir().join("twice.txt.ffenc"), fs::read(server.dir().join("plain.txt.ffenc")).unwrap()).unwrap();
+        fs::write(server.dir().join("twice.txt.ffenc"), fs::read(server.dir().join("plain (2).txt.ffenc")).unwrap()).unwrap();
         assert!(names(&remote::list(&on, "").unwrap()).contains(&"twice.txt.ffenc".to_string()));
         remote::rename(&on, "twice.txt.ffenc", "once.txt").unwrap();
         assert!(server.dir().join("once.txt.ffenc").exists() && !server.dir().join("once.txt").exists());
@@ -1495,7 +1584,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read(server.dir().join("twice.txt")).unwrap(), b"readable");
 
         // The ending is Fileflop's own here.
-        assert_eq!(remote::upload(&on, &sealed_copy("up4", b"x"), "mine.ffenc"), Err(sealed::OWN_ENDING.to_string()));
+        assert_eq!(remote::upload(&on, &sealed_copy("up4", b"x"), "", "mine.ffenc"), Err(sealed::OWN_ENDING.to_string()));
         assert_eq!(remote::rename(&on, "report.txt", "other.ffenc"), Err(sealed::OWN_ENDING.to_string()));
 
         // Storage where encryption was never switched on (a member's own): the stored names and bytes, as they
@@ -1510,9 +1599,9 @@ pub(crate) mod tests {
         assert!(fetch(&read_only, "report.txt").0);
         let plain = local.path().join("plain copy");
         fs::write(&plain, b"readable again").unwrap();
-        remote::upload(&read_only, &plain, "report.txt").unwrap();
-        assert_eq!(fs::read(server.dir().join("report.txt")).unwrap(), b"readable again");
-        assert!(!server.dir().join("report.txt.ffenc").exists(), "the sealed one of that name is gone");
+        assert_eq!(remote::upload(&read_only, &plain, "", "report.txt").unwrap(), "report (3).txt");
+        assert_eq!(fs::read(server.dir().join("report (3).txt")).unwrap(), b"readable again");
+        assert_eq!(fs::read(server.dir().join("report.txt.ffenc")).unwrap(), stored, "the sealed one of that name stays");
     }
 
     #[test]
@@ -1523,27 +1612,28 @@ pub(crate) mod tests {
         let from = local.path().join("from here.bin");
         fs::write(&from, some_bytes(150_000)).unwrap();
 
-        assert_eq!(upload(&server.target(), &from, "sent.bin"), Ok(150_000));
+        assert_eq!(upload(&server.target(), &from, "sent.bin", None), Ok(true));
         assert_eq!(fs::read(server.dir().join("sent.bin")).unwrap(), some_bytes(150_000));
-        assert_eq!(upload(&server.target(), &from, "docs/also sent.bin"), Ok(150_000));
+        assert_eq!(upload(&server.target(), &from, "docs/also sent.bin", None), Ok(true));
         assert_eq!(
             fs::read(server.dir().join("docs").join("also sent.bin")).unwrap(),
             some_bytes(150_000)
         );
 
-        // Over a file that is there, and a file without bytes.
+        // Never over a file that is there (nor when the other spelling is), and a file without bytes.
         fs::write(&from, b"short now").unwrap();
-        assert_eq!(upload(&server.target(), &from, "sent.bin"), Ok(9));
-        assert_eq!(fs::read(server.dir().join("sent.bin")).unwrap(), b"short now");
+        assert_eq!(upload(&server.target(), &from, "sent.bin", None), Ok(false));
+        assert_eq!(upload(&server.target(), &from, "free.bin", Some("sent.bin")), Ok(false));
+        assert_eq!(fs::read(server.dir().join("sent.bin")).unwrap(), some_bytes(150_000));
         fs::write(&from, b"").unwrap();
-        assert_eq!(upload(&server.target(), &from, "blank"), Ok(0));
+        assert_eq!(upload(&server.target(), &from, "blank", None), Ok(true));
         assert_eq!(fs::read(server.dir().join("blank")).unwrap(), b"");
 
         // Refused by the server, and nothing to read here.
-        assert!(upload(&server.target(), &from, "no such folder/x.bin").is_err());
+        assert!(upload(&server.target(), &from, "no such folder/x.bin", None).is_err());
         let no_file = local.path().join("not here");
-        assert_eq!(upload(&server.target(), &no_file, "x.bin"), Err(CANT_READ.to_string()));
-        assert_eq!(upload(&server.target(), local.path(), "x.bin"), Err(CANT_READ.to_string()));
+        assert_eq!(upload(&server.target(), &no_file, "x.bin", None), Err(CANT_READ.to_string()));
+        assert_eq!(upload(&server.target(), local.path(), "x.bin", None), Err(CANT_READ.to_string()));
         assert!(!server.dir().join("x.bin").exists());
         assert!(server.saw("STOR"));
     }
@@ -1629,7 +1719,7 @@ pub(crate) mod tests {
             assert!(!to.exists());
 
             assert_eq!(download(&target, "deeper/low.txt", &to), Ok(3));
-            assert_eq!(upload(&target, &to, "up.txt"), Ok(3));
+            assert_eq!(upload(&target, &to, "up.txt", None), Ok(true));
             assert_eq!(fs::read(server.dir().join("docs").join("up.txt")).unwrap(), b"low");
             assert_eq!(make_dir(&target, "made"), Ok(()));
             assert_eq!(rename(&target, "up.txt", "made/up.txt"), Ok(()));
