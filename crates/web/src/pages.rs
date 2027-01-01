@@ -1057,14 +1057,19 @@ impl FileflopApp {
         let fresh = !self.dialog_shown;
         self.dialog_shown = true;
         let mut keep = true;
-        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        // (The steps of the collection dialogs are boxes of their own.)
+        let step = match &d {
+            Dialog::Collection(ask) => Some(std::mem::discriminant(ask)),
+            _ => None,
+        };
+        let kind = egui::Id::unique((std::mem::discriminant(&d), step));
+        let first = fresh || ctx.memory(|m| m.data.get_temp::<egui::Id>(egui::Id::unique("dialog-kind"))) != Some(kind);
+        ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("dialog-kind"), kind));
+        let enter = enter_for_dialog(ctx, first);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let frame = Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(22));
         // egui keeps the size a dialog had and lays the next one out within it. A dialog that is new (or
         // takes another's place) is measured afresh, so it is never as tall as one shown before it.
-        let kind = egui::Id::unique(std::mem::discriminant(&d));
-        let first = fresh || ctx.memory(|m| m.data.get_temp::<egui::Id>(egui::Id::unique("dialog-kind"))) != Some(kind);
-        ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("dialog-kind"), kind));
         let id = egui::Id::unique("dialog");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).sizing_pass(first)).frame(frame).backdrop_color(Color32::from_black_alpha(if pal.dark { 150 } else { 90 })).show(ctx, |ui| {
             // (In a narrow window the dialog narrows too: 22 of margin on each side, and some room around.)
@@ -2021,6 +2026,22 @@ pub fn theme_chooser(ui: &mut egui::Ui, current: &str, auto_label: &str, pal: &t
     pick
 }
 
+/// Whether Enter answers the box that is shown. Not the Enter that opened it (the box is `first` drawn in the
+/// frame of that key), nor a held key repeating: those are taken away, so no field or button of the box gets
+/// them either. And not while a button of the box has the focus: Enter then presses that button only, so on
+/// Cancel it cancels.
+fn enter_for_dialog(ctx: &egui::Context, first: bool) -> bool {
+    // (What had the focus on the page behind loses it: it must not count, or take the keys.)
+    if first {
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+    }
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, .. } if first || *repeat)));
+    let on_button = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_none());
+    !on_button && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2047,6 +2068,87 @@ mod tests {
 
     fn press(key: egui::Key) -> egui::Event {
         egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// `dialog` drawn with these events, one frame each. Gives back the app; its `dialog` is None once
+    /// answered or cancelled.
+    fn answered(dialog: Dialog, frames: Vec<Vec<egui::Event>>) -> FileflopApp {
+        let ctx = egui::Context::default();
+        let mut app = FileflopApp::new(&ctx);
+        app.dialog = Some(dialog);
+        for events in frames {
+            let input = egui::RawInput { events, ..Default::default() };
+            ctx.run_ui(input, |_| app.dialogs(&ctx)).textures_delta.clear();
+        }
+        app
+    }
+
+    fn tap(key: egui::Key) -> Vec<egui::Event> {
+        vec![press(key), egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }]
+    }
+
+    /// A box with a name, filled in: answering it asks the server (`busy`).
+    fn collection(name: &str) -> Dialog {
+        Dialog::Collection(crate::collections::Ask::New { name: name.into(), error: None })
+    }
+
+    fn trash() -> Dialog {
+        Dialog::Delete { paths: vec!["a".into()] }
+    }
+
+    /// Whether the box did its work: a request went out, or (here, where nobody is signed in) it was refused.
+    fn acted(app: &FileflopApp) -> bool {
+        app.busy > 0 || !app.toasts.is_empty()
+    }
+
+    #[test]
+    fn the_enter_that_opened_a_box_does_not_answer_it_held_or_not() {
+        use egui::Key::Enter;
+        for dialog in [|| collection("x"), trash] {
+            let app = answered(dialog(), vec![tap(Enter)]);
+            assert!(app.dialog.is_some() && !acted(&app));
+            // (Held: it repeats, with no release between.)
+            let app = answered(dialog(), vec![vec![press(Enter)], vec![press(Enter)], vec![press(Enter)]]);
+            assert!(app.dialog.is_some() && !acted(&app));
+        }
+        // (Nor does an empty box complain at once.)
+        let app = answered(collection(""), vec![tap(Enter)]);
+        assert!(matches!(app.dialog, Some(Dialog::Collection(crate::collections::Ask::New { error: None, .. }))));
+    }
+
+    #[test]
+    fn one_enter_still_answers_a_box_that_is_up() {
+        for dialog in [collection("x"), trash()] {
+            let app = answered(dialog, vec![vec![], vec![], tap(egui::Key::Enter)]);
+            assert!(app.dialog.is_none() && acted(&app));
+        }
+    }
+
+    #[test]
+    fn enter_on_cancel_only_cancels() {
+        use egui::Key::{Enter, Tab};
+        // (Name box, main button, Cancel; and in a box without a field: main button, Cancel.)
+        for (dialog, tabs) in [(collection("x"), 2), (trash(), 2)] {
+            let mut frames = vec![vec![], vec![]];
+            frames.extend((0..tabs).map(|_| tap(Tab)));
+            frames.extend([vec![], tap(Enter)]);
+            let app = answered(dialog, frames);
+            assert!(app.dialog.is_none());
+            assert!(!acted(&app));
+        }
+    }
+
+    #[test]
+    fn what_had_the_focus_behind_a_box_does_not_hold_its_enter_back() {
+        let ctx = egui::Context::default();
+        let mut app = FileflopApp::new(&ctx);
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("a button of the page")));
+        app.dialog = Some(Dialog::Delete { paths: vec!["a".into()] });
+        for events in [vec![], vec![], tap(egui::Key::Enter)] {
+            let input = egui::RawInput { events, ..Default::default() };
+            ctx.run_ui(input, |_| app.dialogs(&ctx)).textures_delta.clear();
+        }
+        assert!(app.dialog.is_none());
     }
 
     #[test]

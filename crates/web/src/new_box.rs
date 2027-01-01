@@ -81,6 +81,12 @@ impl FileflopApp {
         self.dialog = Some(Dialog::NewFolder { name: t("New folder").into() });
     }
 
+    /// Opens a box with a name to type, asked for by a button: Enter on the button doesn't answer it too.
+    pub fn ask(&mut self, dialog: Dialog) {
+        key_spent(&self.ctx);
+        self.dialog = Some(dialog);
+    }
+
     /// The box in the side list, and (`in_menu`) under the top bar's "+", where what is under its "⋯" is listed
     /// below the icons instead. `low`: a window of little height, where the icons are in one row, without words.
     pub fn new_box(&mut self, ui: &mut Ui, in_menu: bool, low: bool) {

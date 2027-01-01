@@ -19,6 +19,37 @@ pub const SIDE_WIDTH: f32 = 236.0;
 const SIDE_SHORT: f32 = 620.0;
 const SIDE_LOWEST: f32 = 400.0;
 const FOLDER_MENU_WIDTH: f32 = 240.0;
+/// A file's menu is wider: some of its rows are long in other languages.
+const ITEM_MENU_WIDTH: f32 = 282.0;
+/// A collection's rows, in the menu of its name in the top bar, are longer still.
+const COLLECTION_MENU_WIDTH: f32 = 300.0;
+/// The width of the scroll bar of a menu too tall for the window.
+const MENU_BAR: f32 = 6.0;
+
+/// The rows of a menu that scrolls in a low window, so that its last ones are never off the bottom.
+fn scrolling_menu(ui: &mut Ui, pal: Pal, id: &str, width: f32, rows: impl FnOnce(&mut Ui)) {
+    let room = (ui.ctx().content_rect().height() - 32.0).max(120.0);
+    // (A popup is as wide as it is told to be: without this the rows stretch it. And it is 400 high unless
+    // told otherwise.)
+    ui.set_width(width);
+    ui.set_max_height(room);
+    // A bar that is there whenever there is more than fits, not only under the pointer.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: MENU_BAR, ..egui::style::ScrollStyle::solid() };
+    // (A grey handle on a faint track, in light and dark.)
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = pal.hover;
+    for look in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        look.bg_fill = pal.faint;
+    }
+    let mut area = ScrollArea::vertical().id_salt(id).max_height(room);
+    // A menu that has just opened starts at its top: one not drawn in the pass before this one.
+    let (now, seen) = (ui.ctx().cumulative_pass_nr(), ui.scope_id().with((id, "drawn")));
+    if ui.data_mut(|d| d.get_temp::<u64>(seen)).is_none_or(|last| last + 1 < now) {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    ui.data_mut(|d| d.insert_temp(seen, now));
+    area.show(ui, rows);
+}
 pub const TOP_HEIGHT: f32 = 58.0;
 pub const DETAILS_WIDTH: f32 = 300.0;
 /// The room at the left of the details panel where its edge is pulled.
@@ -77,7 +108,8 @@ pub fn menu_check(ui: &mut Ui, checked: bool, label: &str, pal: &Pal) -> bool {
     if checked {
         icons::draw(ui.painter(), Rect::from_min_size(Pos2::new(rect.min.x + 8.0, rect.center().y - 7.0), egui::vec2(14.0, 14.0)), Icon::Check, pal.accent);
     }
-    ui.painter().text(Pos2::new(rect.min.x + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font(13.5), pal.text);
+    let cut = crate::widgets::row_words(ui.painter(), rect, 32.0, label, pal.text);
+    let resp = if cut { resp.on_hover_text(label) } else { resp };
     if resp.clicked() {
         ui.close();
         return true;
@@ -93,7 +125,8 @@ pub fn menu_toggle(ui: &mut Ui, on: bool, label: &str, pal: &Pal) -> bool {
     }
     let b = Rect::from_center_size(Pos2::new(rect.min.x + 15.0, rect.center().y), egui::vec2(16.0, 16.0));
     tick_box(ui.painter(), b, if on { Tick::All } else { Tick::None }, pal);
-    ui.painter().text(Pos2::new(rect.min.x + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font(13.5), pal.text);
+    let cut = crate::widgets::row_words(ui.painter(), rect, 32.0, label, pal.text);
+    let resp = if cut { resp.on_hover_text(label) } else { resp };
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -1012,8 +1045,7 @@ impl FileflopApp {
                     if list_shown {
                         let b = icon_button(ui, Icon::Sliders, t("Columns in the list"), &pal, false, true);
                         egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-                            ui.set_width(220.0);
-                            self.column_menu(ui)
+                            scrolling_menu(ui, self.pal, "column-menu", 220.0, |ui| self.column_menu(ui));
                         });
                     }
                 });
@@ -1134,13 +1166,8 @@ impl FileflopApp {
     /// The menu of the folder (or place) being shown: on its empty space with a right-click, and
     /// (`from_path`, with a little more) on the last part of the path in the top bar.
     fn folder_menu(&mut self, ui: &mut Ui, from_path: bool) {
-        // In a low window the menu scrolls, so its last rows are never off the bottom.
-        let room = (ui.ctx().content_rect().height() - 32.0).max(120.0);
-        // (A popup is as wide as it is told to be: without this the rows stretch it.)
-        ui.set_width(FOLDER_MENU_WIDTH);
-        // (A popup is 400 high unless told otherwise.)
-        ui.set_max_height(room);
-        ScrollArea::vertical().id_salt("folder-menu").max_height(room).show(ui, |ui| self.folder_menu_rows(ui, from_path));
+        let width = if from_path && self.shown_collection().is_some() { COLLECTION_MENU_WIDTH } else { FOLDER_MENU_WIDTH };
+        scrolling_menu(ui, self.pal, "folder-menu", width, |ui| self.folder_menu_rows(ui, from_path));
     }
 
     fn folder_menu_rows(&mut self, ui: &mut Ui, from_path: bool) {
@@ -1482,8 +1509,12 @@ impl FileflopApp {
         }
     }
 
-    /// The right-click menu of a file or folder (or of the whole selection).
+    /// The right-click menu of a file or folder (or of the whole selection), wherever it is shown.
     pub(crate) fn item_menu(&mut self, ui: &mut Ui, e: &Entry) {
+        scrolling_menu(ui, self.pal, "item-menu", ITEM_MENU_WIDTH, |ui| self.item_menu_rows(ui, e));
+    }
+
+    fn item_menu_rows(&mut self, ui: &mut Ui, e: &Entry) {
         let pal = self.pal;
         ui.spacing_mut().item_spacing.y = 1.0;
         let mut paths = self.selected().to_vec();
@@ -2142,5 +2173,54 @@ impl FileflopApp {
                 ui.add(egui::Label::new(RichText::new(tip).font(font(12.5)).color(pal.subtle)).wrap());
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_width_tests {
+    use super::*;
+
+    /// A file's menu and a folder's menu show every row of their own whole, in every language, also with the
+    /// scroll bar there. (Rows with a person's own names are cut with "…".)
+    #[test]
+    fn no_fixed_row_is_cut() {
+        const ITEM: &[&str] = &[
+            "Open", "Look at it", "Open in a new tab", "Edit", "Open a copy in Scratchpad", "Go to its folder", "Star",
+            "Remove the star", "Add to collection…", "Take out of this collection", "Copy a sharing link", "Sharing link…",
+            "Share with people…", "Download", "Download as ZIP", "Download encrypted…", "Compare the two", "Copy the name",
+            "Copy the names", "Copy address", "Rename…", "Make a copy", "New folder with this…", "New folder with these…",
+            "Move to…", "Copy to…", "Zip…", "Unzip here", "Unpack here", "Move to the trash",
+        ];
+        const FOLDER: &[&str] = &[
+            "New folder", "New text file", "New Markdown file", "New document", "New spreadsheet", "New presentation",
+            "New PDF", "New drawing", "New pad", "Upload files…", "Add a folder…", "Select everything", "Sharing link…",
+            "Details of this folder", "Read again",
+        ];
+        const COLLECTION: &[&str] = &[
+            "Rename this collection…", "Share with people…", "Remove this collection…", "Remove from my list",
+            "Select everything", "Read again",
+        ];
+        let table = crate::lang::table();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut cut = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let bar = egui::style::ScrollStyle { bar_width: MENU_BAR, ..egui::style::ScrollStyle::solid() };
+            for (menu, rows) in [(ITEM_MENU_WIDTH, ITEM), (FOLDER_MENU_WIDTH, FOLDER), (COLLECTION_MENU_WIDTH, COLLECTION)] {
+                // The row of a menu that scrolls, with its words after the icon.
+                let row = Rect::from_min_size(Pos2::ZERO, egui::vec2(menu - bar.allocated_width(), 30.0));
+                for en in rows {
+                    let translated = table.get(*en).unwrap_or_else(|| panic!("no translation: {en}"));
+                    for words in std::iter::once(*en).chain(translated.iter().map(String::as_str)) {
+                        if crate::widgets::row_words(ui.painter(), row, 34.0, words, Color32::WHITE) {
+                            let wide = crate::widgets::text_width(ui.painter(), words, crate::theme::font(13.5));
+                            cut.push(format!("{words} ({} needed, menu is {menu})", (wide + 42.0 + bar.allocated_width()).ceil()));
+                        }
+                    }
+                }
+            }
+        });
+        out.textures_delta.clear();
+        assert!(cut.is_empty(), "{cut:#?}");
     }
 }

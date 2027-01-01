@@ -258,7 +258,7 @@ impl FileflopApp {
                     }
                     if writable {
                         if icon_button(ui, Icon::Pencil, t("Rename…"), &pal, false, true).clicked() {
-                            self.dialog = Some(Dialog::RemoteRename { from: e.name.clone(), name: e.name.clone() });
+                            self.ask(Dialog::RemoteRename { from: e.name.clone(), name: e.name.clone() });
                         }
                         if icon_button(ui, Icon::Trash, pick(kind, t("Remove from the bucket…"), t("Remove from the share…"), t("Remove from the server…")), &pal, false, true).clicked() {
                             self.dialog = Some(Dialog::RemoteDelete { name: e.name.clone(), is_dir: e.is_dir });
@@ -272,7 +272,7 @@ impl FileflopApp {
                     self.remote_list();
                 }
                 if writable && soft_button(ui, t("New folder"), Some(Icon::FolderPlus), &pal, false).clicked() {
-                    self.dialog = Some(Dialog::RemoteNewFolder { name: t("New folder").into() });
+                    self.ask(Dialog::RemoteNewFolder { name: t("New folder").into() });
                 }
                 if !at_top && soft_button(ui, t("Up"), Some(Icon::Up), &pal, false).clicked() {
                     let path = self.remote.as_ref().map(|r| r.path.clone()).unwrap_or_default();
@@ -353,5 +353,34 @@ pub fn pick<T>(kind: MountKind, bucket: T, share: T, server: T) -> T {
         MountKind::S3 => bucket,
         MountKind::Smb => share,
         _ => server,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tab along a remote place's buttons to "New folder" and press Enter: the box with the name must still be
+    /// there after that frame, not answered by the same key.
+    #[test]
+    fn enter_on_new_folder_of_a_remote_place_asks_for_the_name() {
+        let ctx = egui::Context::default();
+        let mut app = FileflopApp::new(&ctx);
+        let mount = fileflop_shared::api::RemoteInfo { id: "m".into(), name: "Server".into(), writable: true, kind: MountKind::Ftp };
+        app.remote = Some(crate::app::Remote { mount, path: String::new(), entries: Vec::new(), loading: false, error: None, selected: None });
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let run = |app: &mut FileflopApp, key| {
+            let input = egui::RawInput { events: vec![press(key)], ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.remote_page(ui);
+                app.dialogs(&ctx);
+            });
+            out.textures_delta.clear();
+        };
+        // ("Ask again" comes first on the line, then "New folder".)
+        run(&mut app, egui::Key::Tab);
+        run(&mut app, egui::Key::Tab);
+        run(&mut app, egui::Key::Enter);
+        assert!(matches!(app.dialog, Some(Dialog::RemoteNewFolder { .. })));
     }
 }

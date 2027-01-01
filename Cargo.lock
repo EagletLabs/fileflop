@@ -1403,7 +1403,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "fileflop-draw"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "fileflop-server"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1461,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "fileflop-shared"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "chrono",
  "operational-transform",
@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "fileflop-web"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "chrono",
  "eframe",
