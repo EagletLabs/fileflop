@@ -25,6 +25,8 @@ const ITEM_MENU_WIDTH: f32 = 282.0;
 const COLLECTION_MENU_WIDTH: f32 = 300.0;
 /// The width of the scroll bar of a menu too tall for the window.
 const MENU_BAR: f32 = 6.0;
+/// The right-click menus of the side list (collections, places, folders shared with the person, headings).
+pub(crate) const SIDE_MENU_WIDTH: f32 = 265.0;
 
 /// The rows of a menu that scrolls in a low window, so that its last ones are never off the bottom.
 fn scrolling_menu(ui: &mut Ui, pal: Pal, id: &str, width: f32, rows: impl FnOnce(&mut Ui)) {
@@ -2180,7 +2182,7 @@ impl FileflopApp {
 mod menu_width_tests {
     use super::*;
 
-    /// A file's menu and a folder's menu show every row of their own whole, in every language, also with the
+    /// A file's menu, a folder's menu and those of the side list show every row of their own whole, in every language, also with the
     /// scroll bar there. (Rows with a person's own names are cut with "…".)
     #[test]
     fn no_fixed_row_is_cut() {
@@ -2200,13 +2202,17 @@ mod menu_width_tests {
             "Rename this collection…", "Share with people…", "Remove this collection…", "Remove from my list",
             "Select everything", "Read again",
         ];
+        const SIDE: &[&str] = &[
+            "Rename…", "Share with people…", "Remove…", "Remove from my list", "Move up", "Move down",
+            "Put back in the usual order", "Hide from the side list",
+        ];
         let table = crate::lang::table();
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         let mut cut = Vec::new();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let bar = egui::style::ScrollStyle { bar_width: MENU_BAR, ..egui::style::ScrollStyle::solid() };
-            for (menu, rows) in [(ITEM_MENU_WIDTH, ITEM), (FOLDER_MENU_WIDTH, FOLDER), (COLLECTION_MENU_WIDTH, COLLECTION)] {
+            for (menu, rows) in [(ITEM_MENU_WIDTH, ITEM), (FOLDER_MENU_WIDTH, FOLDER), (COLLECTION_MENU_WIDTH, COLLECTION), (SIDE_MENU_WIDTH, SIDE)] {
                 // The row of a menu that scrolls, with its words after the icon.
                 let row = Rect::from_min_size(Pos2::ZERO, egui::vec2(menu - bar.allocated_width(), 30.0));
                 for en in rows {

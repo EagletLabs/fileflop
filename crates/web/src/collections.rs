@@ -332,7 +332,7 @@ impl FileflopApp {
             }
             self.drop_spot(ui, row.rect, DropAt::Collection(c.id.clone()));
             row.context_menu(|ui| {
-                ui.set_width(230.0);
+                ui.set_width(crate::views::SIDE_MENU_WIDTH);
                 ui.spacing_mut().item_spacing.y = 1.0;
                 if c.lent() {
                     if menu_row(ui, Icon::Minus, t("Remove from my list"), &pal, false) {
