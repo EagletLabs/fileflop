@@ -50,6 +50,8 @@ const STEADY_AFTER: f64 = 3.0;
 const SHOWN_EVERY: f64 = 1.0;
 /// "Going on at 62 %" shows this many seconds after the connection is back.
 const GOING_ON_FOR: f64 = 4.0;
+/// After this long without getting anything through, the card says so.
+const KEEPS_FAILING: f64 = 180.0;
 
 /// What becomes of the page when a batch is over.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,8 +107,12 @@ pub struct Batch {
     ended: bool,
     /// A file lost its connection.
     pub gap: Option<Gap>,
-    /// The files sent whole that are being sent again.
+    /// The files that lost their connection and aren't moving again yet.
     waiting: Vec<usize>,
+    /// Since when no file that waited has arrived, nor a piece of one got through (seconds since the start).
+    failing_since: Option<f64>,
+    /// Files whose bytes had all gone when the connection broke: the server may have them.
+    maybe: Vec<usize>,
     line: Rc<RefCell<Line>>,
 }
 
@@ -612,7 +618,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
 impl Batch {
     pub fn new(id: u64, after: After, names: Vec<String>, sizes: Vec<u64>) -> Batch {
         let n = names.len();
-        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), line: Rc::default() }
+        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), line: Rc::default() }
     }
 
     pub fn total(&self) -> u64 {
@@ -666,6 +672,7 @@ impl Batch {
         }
         self.stopped = true;
         self.gap = None;
+        self.waiting.clear();
     }
 
     /// Everything has been sent; the server is still putting it in place.
@@ -746,6 +753,13 @@ impl Batch {
         let not: Vec<&str> = self.states.iter().zip(&self.names).filter(|(s, _)| **s != State::Arrived).map(|(_, n)| n.as_str()).collect();
         let arrived = self.arrived();
         let all = files(self.names.len());
+        // (One of which all bytes had gone isn't said to be lost: sent again, there could be two.)
+        if let Some(i) = self.maybe.iter().copied().find(|i| self.states[*i] != State::Arrived) {
+            return match self.names.len() {
+                1 => tf("\"{name}\" may have arrived. Look in the folder before sending it again.", &[("name", &self.names[i])]),
+                _ => tf("{arrived} of {files} arrived for certain; \"{name}\" may have too. Look in the folder before sending it again.", &[("arrived", &arrived), ("files", &all), ("name", &self.names[i])]),
+            };
+        }
         match not.len() {
             0 if arrived == 1 => t("The file had arrived.").into(),
             0 => tf("All {n} files had arrived.", &[("n", &count(arrived))]),
@@ -973,6 +987,12 @@ impl FileflopApp {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.sent[i] = sent;
+            // (One that waited is moving again.)
+            if sent > 0 && b.waiting.contains(&i) {
+                b.waiting.retain(|j| *j != i);
+                let now = b.started.elapsed().as_secs_f64();
+                b.gap = Some(Gap::GoingOn((b.fraction() * 100.0).floor() as u32, now));
+            }
             let now = b.started.elapsed().as_secs_f64();
             b.note(now);
         }
@@ -983,12 +1003,17 @@ impl FileflopApp {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.gap = Some(Gap::Waiting);
+            let now = b.started.elapsed().as_secs_f64();
+            b.failing_since.get_or_insert(now);
+            if !b.waiting.contains(&i) {
+                b.waiting.push(i);
+            }
             // (One sent whole starts over: not counted as there, and Cancel stops it.)
             if b.line.borrow().running.iter().any(|(j, _)| *j == i) {
-                b.sent[i] = 0;
-                if !b.waiting.contains(&i) {
-                    b.waiting.push(i);
+                if b.sent[i] >= b.sizes[i] && !b.maybe.contains(&i) {
+                    b.maybe.push(i);
                 }
+                b.sent[i] = 0;
             }
         }
     }
@@ -998,6 +1023,8 @@ impl FileflopApp {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.sent[i] = have;
+            b.waiting.retain(|j| *j != i);
+            b.failing_since = None;
             let now = b.started.elapsed().as_secs_f64();
             b.gap = Some(Gap::GoingOn(percent, now));
             b.note(now);
@@ -1028,6 +1055,7 @@ impl FileflopApp {
             Ok(bytes) => {
                 b.states[i] = State::Arrived;
                 b.sent[i] = b.sizes[i];
+                b.failing_since = None;
                 if waited && b.waiting.is_empty() && b.gap == Some(Gap::Waiting) {
                     let now = b.started.elapsed().as_secs_f64();
                     b.gap = Some(Gap::GoingOn((b.fraction() * 100.0).floor() as u32, now));
@@ -1039,7 +1067,14 @@ impl FileflopApp {
                     self.uploads.arrived += 1;
                 }
             }
-            Err(e) if b.states[i] == State::Sending => b.states[i] = State::Failed(e),
+            Err(e) if b.states[i] == State::Sending => {
+                b.states[i] = State::Failed(e);
+                // (Refused for good: nothing waits for it any more.)
+                if b.waiting.is_empty() && b.gap == Some(Gap::Waiting) {
+                    b.gap = None;
+                    b.failing_since = None;
+                }
+            }
             Err(_) => {}
         }
         let Some(b) = self.uploads.find(id) else { return };
@@ -1337,7 +1372,7 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
     // Everything sent, the answer not there yet: the server is putting the file in its place.
     let right_words = if b.finishing() {
         t("Finishing…").to_string()
-    } else if let Some(words) = gap_words(b.gap.as_ref(), now) {
+    } else if let Some(words) = gap_words(b.gap.as_ref(), b.failing_since, now) {
         words
     } else {
         match (b.rate(now), b.left(now)) {
@@ -1353,7 +1388,10 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
 }
 
 /// What the card says of a file in pieces that lost its connection, in place of the speed.
-pub fn gap_words(gap: Option<&Gap>, now: f64) -> Option<String> {
+pub fn gap_words(gap: Option<&Gap>, failing_since: Option<f64>, now: f64) -> Option<String> {
+    if failing_since.is_some_and(|since| now - since >= KEEPS_FAILING) {
+        return Some(t("This keeps failing. It is tried again until you press Cancel.").into());
+    }
     match gap? {
         Gap::Waiting => Some(t("Waiting for the connection…").into()),
         Gap::GoingOn(percent, since) if now - since < GOING_ON_FOR => Some(tf("Going on at {n} %", &[("n", percent)])),
@@ -1613,6 +1651,41 @@ mod tests {
         assert!(running.iter().all(|w| w.borrow().stopped), "nothing is sent again after Cancel");
     }
 
+    /// The words for a lost connection go when a file moves again or is refused for good, and after Cancel a
+    /// file whose bytes had all gone isn't said to be lost.
+    #[test]
+    fn a_wait_ends_when_the_file_moves_or_is_refused_and_a_lost_answer_is_not_called_lost() {
+        assert!(gap_words(Some(&Gap::Waiting), Some(0.0), KEEPS_FAILING).unwrap().starts_with("This keeps failing"));
+        let mut c = batch(&[10, 20]);
+        c.states = vec![State::Sending, State::Sending];
+        c.sent = vec![10, 5];
+        c.line.borrow_mut().running = vec![(0, whole()), (1, whole())];
+        let mut app = signed_in();
+        let id = c.id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0);
+        app.upload_waiting(id, 1);
+        app.upload_progress(id, 1, 7);
+        assert!(matches!(app.uploads.batches[0].gap, Some(Gap::GoingOn(..))), "sent again: no more waiting");
+        app.upload_waiting(id, 1);
+        app.upload_done(id, 1, Ok((403, b"That doesn't fit.".to_vec())));
+        assert_eq!(app.uploads.batches[0].gap, Some(Gap::Waiting), "the other one still waits");
+        app.upload_done(id, 0, Ok((403, b"That doesn't fit.".to_vec())));
+        assert_eq!(app.uploads.batches[0].gap, None);
+
+        let mut c = batch(&[10]);
+        c.states = vec![State::Sending];
+        c.sent = vec![10];
+        c.line.borrow_mut().running = vec![(0, whole())];
+        let id = c.id + 1;
+        c.id = id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0);
+        let b = app.uploads.batches.last_mut().unwrap();
+        b.stop_sending();
+        assert_eq!(b.stopped_text(), "\"f0.bin\" may have arrived. Look in the folder before sending it again.");
+    }
+
     fn file(text: &str) -> Body {
         Body::Json(text.into())
     }
@@ -1730,10 +1803,10 @@ mod tests {
 
     #[test]
     fn the_card_says_when_a_file_waits_and_goes_on() {
-        assert_eq!(gap_words(None, 10.0), None);
-        assert_eq!(gap_words(Some(&Gap::Waiting), 10.0).as_deref(), Some("Waiting for the connection…"));
-        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), 12.0).as_deref(), Some("Going on at 62 %"));
-        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), 10.0 + GOING_ON_FOR), None, "then the speed again");
+        assert_eq!(gap_words(None, None, 10.0), None);
+        assert_eq!(gap_words(Some(&Gap::Waiting), Some(1.0), 10.0).as_deref(), Some("Waiting for the connection…"));
+        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), None, 12.0).as_deref(), Some("Going on at 62 %"));
+        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), None, 10.0 + GOING_ON_FOR), None, "then the speed again");
     }
 
     #[test]
