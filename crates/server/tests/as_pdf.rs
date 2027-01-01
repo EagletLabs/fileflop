@@ -173,6 +173,9 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
     up(&riley, &home, "Talk.key", b"KEYNOTE");
     up(&riley, &home, "Talk.pptx", b"PK-PPTX");
     up(&riley, &home, "Old%20talk.odp", b"ODP");
+    for ext in ["ppt", "pot", "pps"] {
+        up(&riley, &home, &format!("Older%20talk.{ext}"), b"PPT");
+    }
     up(&admin, &admin_home, "Budget.numbers", b"ADMINS-NUMBERS");
     up(&admin, &board, "Minutes.pages", b"BOARD-PAGES");
     let hr = [("Cookie", riley.as_str())];
@@ -254,6 +257,24 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
     assert_eq!((pptm_info["handed"].as_str(), pptm_info["made"].as_bool()), (Some("Macro talk.pptx"), Some(false)));
     assert!(pptm_info["note"].as_str().unwrap().contains("Macros"));
 
+    // The old PowerPoint kinds: DeckCraft is handed a .pptx made of them, so that it saves one.
+    for ext in ["ppt", "pot", "pps"] {
+        let info: Value = serde_json::from_slice(&s.ask("GET", &format!("/api/edit?root={home}&path=/Older%20talk.{ext}"), &hr, b"").2).unwrap();
+        assert_eq!((info["handed"].as_str(), info["made"].as_bool()), (Some("Older talk.pptx"), Some(true)), "{ext}");
+        assert!(info["note"].as_str().unwrap().contains("writes a .pptx"), "{ext}: {info}");
+        let route = format!("/api/edit/made?root={home}&path=/Older%20talk.{ext}");
+        let mut got = (0, Vec::new());
+        for _ in 0..100 {
+            let (status, _, body) = s.ask("GET", &route, &hr, b"");
+            got = (status, body);
+            if status != 503 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!((got.0, got.1.as_slice()), (200, b"MADE:PPT".as_slice()), "{ext}");
+    }
+
     // LibreOffice switched off by the admin: not made, and said so; DeckCraft no longer takes .odp.
     let mut server = s.state(&admin)["server"].clone();
     server["helpers"]["soffice"] = json!(false);
@@ -266,6 +287,15 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
     // (What was made before is still shown: it is the same file.)
     assert_eq!(s.ask("GET", &route, &hr, b"").0, 200);
     assert_eq!(s.ask("GET", &format!("/api/edit?root={home}&path=/Old%20talk.odp"), &hr, b"").0, 404);
+    // The old PowerPoint kinds still open, as they are, and the note says what is saved then.
+    for ext in ["ppt", "pot", "pps"] {
+        let (status, _, b) = s.ask("GET", &format!("/api/edit?root={home}&path=/Older%20talk.{ext}"), &hr, b"");
+        assert_eq!(status, 200, "{ext}");
+        let info: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!((info["handed"].as_str(), info["made"].as_bool()), (Some(format!("Older talk.{ext}").as_str()), Some(false)));
+        assert!(info["note"].as_str().unwrap().contains(".deckcraft"), "{ext}: {info}");
+        assert_eq!(s.ask("GET", &format!("/api/edit/made?root={home}&path=/Older%20talk.{ext}"), &hr, b"").0, 400);
+    }
     // In the trash, what was made of it goes (it is kept by the file's path, which the trash changes).
     // (Minutes.pages's PDF and the .odp's .pptx stay.)
     let pdfs = || std::fs::read_dir(dir.join("data/cache/made")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".pdf")).count();

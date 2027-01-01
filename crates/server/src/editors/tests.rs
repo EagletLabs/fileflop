@@ -111,12 +111,16 @@ fn slides_of_other_kinds_are_handed_to_deckcraft_as_pptx() {
     crate::store::TEST_IMAGE_EDITORS.with(|r| *r.borrow_mut() = Some(image.clone()));
     std::fs::create_dir_all(image.join("deckcraft")).unwrap();
     std::fs::write(image.join("deckcraft/index.html"), b"DECK").unwrap();
-    assert_eq!(handed_name("Talk.pptm"), "Talk.pptx");
-    assert_eq!(handed_name("Old talk.ODP"), "Old talk.pptx");
-    assert_eq!(handed_name("Talk.pptx"), "Talk.pptx");
-    assert_eq!(handed_name("a.b.pptm"), "a.b.pptx");
-    assert!(handed_note("Talk.pptm").contains("Macros") && handed_note("Talk.pptx").is_empty());
-    assert!(handed_note("Talk.odp").contains(".pptx beside"));
+    assert_eq!(handed_name("Talk.pptm", true), "Talk.pptx");
+    assert_eq!(handed_name("Old talk.ODP", true), "Old talk.pptx");
+    assert_eq!(handed_name("Talk.pptx", true), "Talk.pptx");
+    assert_eq!(handed_name("a.b.pptm", true), "a.b.pptx");
+    assert!(handed_note("Talk.pptm", true).contains("Macros") && handed_note("Talk.pptx", true).is_empty());
+    assert!(handed_note("Talk.odp", true).contains(".pptx beside"));
+    // An old .ppt is a made .pptx only with LibreOffice; without it, itself, and the note says what is saved.
+    assert!(is_made("Talk.ppt", true) && !is_made("Talk.ppt", false));
+    assert_eq!((handed_name("Talk.ppt", true), handed_name("Talk.ppt", false)), ("Talk.pptx".to_string(), "Talk.ppt".to_string()));
+    assert!(handed_note("Talk.ppt", true).contains(".pptx beside") && handed_note("Talk.ppt", false).contains(".deckcraft"));
     for lo in [true, false] {
         assert_eq!(for_name("Talk.pptm", lo).map(|e| e.folder), Some("deckcraft"), "{lo}");
         assert_eq!(for_name("Talk.pptx", lo).map(|e| e.folder), Some("deckcraft"), "{lo}");

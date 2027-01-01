@@ -81,7 +81,10 @@ impl FileflopApp {
         let mut copies: Vec<(&str, &str, Vec<&str>)> = Vec::new();
         for ext in &ways.editor {
             let x = endings::of_ext(ext);
-            let (Some(folder), Handed::Named(to) | Handed::Made(to)) = (x.editor, x.handed) else { continue };
+            let (Some(folder), Handed::Named(to) | Handed::Made(to) | Handed::Remade(to)) = (x.editor, x.handed) else { continue };
+            if matches!(x.handed, Handed::Remade(_)) && !libreoffice {
+                continue;
+            }
             if !editors.iter().any(|e| e.folder == folder && e.found) {
                 continue;
             }

@@ -74,6 +74,9 @@ pub enum Handed {
     Named(&'static str),
     /// Made into this kind by LibreOffice first (`.odp` into `.pptx`); without LibreOffice no editor opens it.
     Made(&'static str),
+    /// Made as `Made` when LibreOffice is there, so that the editor saves the newer kind (the old `.ppt`,
+    /// `.pot` and `.pps`, which DeckCraft reads but saves only as its own kind); without it, as it is.
+    Remade(&'static str),
 }
 
 /// What an ending Fileflop doesn't know is: words read when the file looks like text, nothing else.
@@ -93,6 +96,11 @@ impl Ending {
     /// Its editor is handed it made into this kind by LibreOffice.
     const fn made(self, ext: &'static str) -> Ending {
         Ending { handed: Handed::Made(ext), ..self }
+    }
+
+    /// Its editor is handed it made into this kind where LibreOffice is there.
+    const fn remade(self, ext: &'static str) -> Ending {
+        Ending { handed: Handed::Remade(ext), ..self }
     }
 
     /// All its pages are shown as a PDF LibreOffice makes.
@@ -215,11 +223,11 @@ pub const ENDINGS: &[Ending] = &[
     e("php", K::Code, P::None, W::Plain, None, None),
     e("pkg", K::Program, P::None, W::None, None, None),
     e("png", K::Image, P::Own, W::None, None, Some("image/png")),
-    e("pot", K::Slides, P::Office, W::Old, DECK, None),
+    e("pot", K::Slides, P::Office, W::Old, DECK, None).remade("pptx"),
     e("potx", K::Slides, P::Office, W::Zipped, DECK, None),
-    e("pps", K::Slides, P::Office, W::Old, DECK, None),
+    e("pps", K::Slides, P::Office, W::Old, DECK, None).remade("pptx"),
     e("ppsx", K::Slides, P::Office, W::Zipped, DECK, None),
-    e("ppt", K::Slides, P::Office, W::Old, DECK, None),
+    e("ppt", K::Slides, P::Office, W::Old, DECK, None).remade("pptx"),
     // (A .pptx with macros: DeckCraft reads it under a .pptx name. The macros don't run and aren't kept.)
     e("pptm", K::Slides, P::Office, W::Zipped, DECK, None).named("pptx"),
     e("pptx", K::Slides, P::Office, W::Zipped, DECK, None),
@@ -416,6 +424,11 @@ mod tests {
         assert_eq!(of("Talk.pptm").handed, Handed::Named("pptx"));
         assert!(!of("Talk.pptm").needs_libreoffice());
         assert_eq!(of("Talk.odp").editor, Some("deckcraft"));
+        // The old PowerPoint kinds are made into .pptx where that can be, and open without LibreOffice too.
+        for name in ["Talk.ppt", "Form.POT", "Show.pps"] {
+            assert_eq!((of(name).editor, of(name).handed), (Some("deckcraft"), Handed::Remade("pptx")), "{name}");
+            assert!(!of(name).needs_libreoffice(), "{name}");
+        }
         assert_eq!(of("Talk.odp").handed, Handed::Made("pptx"));
         assert!(of("Talk.odp").needs_libreoffice());
         for name in ["Talk.key", "Budget.numbers", "Letter.pages"] {
@@ -427,7 +440,7 @@ mod tests {
         assert_eq!(pdfs, ["key", "numbers", "pages"]);
         // A name handed to an editor is one that editor opens itself, as it is.
         for x in ENDINGS {
-            if let Handed::Named(to) | Handed::Made(to) = x.handed {
+            if let Handed::Named(to) | Handed::Made(to) | Handed::Remade(to) = x.handed {
                 assert!(x.editor.is_some() && of_ext(to).editor == x.editor && of_ext(to).handed == Handed::AsIs, ".{}", x.ext);
             }
         }
@@ -438,7 +451,7 @@ mod tests {
         let without = office_ways(false);
         assert!(without.as_pdf.is_empty());
         assert_eq!(without.picture, ["key", "numbers", "odp", "pages"]);
-        assert!(without.editor.contains(&"pptm") && !without.editor.contains(&"odp"));
+        assert!(without.editor.contains(&"pptm") && without.editor.contains(&"ppt") && !without.editor.contains(&"odp"));
         // Each office ending is in exactly one of the three.
         for w in [with, without] {
             let n = ENDINGS.iter().filter(|x| matches!(x.kind, Kind::Doc | Kind::Sheet | Kind::Slides)).count();

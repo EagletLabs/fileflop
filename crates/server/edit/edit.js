@@ -243,7 +243,7 @@
     return r.json();
   }
 
-  /** The file's bytes; `made`: the copy LibreOffice makes for the editor (an .odp as a .pptx), asked for
+  /** The file's bytes; `made`: the copy LibreOffice makes for the editor (an .odp or old .ppt as a .pptx), asked for
    *  again while the server says it is being made. */
   async function getBytes(made) {
     const q = new URLSearchParams({ root: current.root, path: current.path });

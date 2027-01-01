@@ -1,7 +1,8 @@
 //! Files LibreOffice makes of another (plan 054): a PDF of all the pages of an Apple Pages, Numbers or Keynote
-//! file, to look at (`GET /api/as-pdf`), and a `.pptx` of an OpenDocument slide file for DeckCraft, which
-//! doesn't read that kind (`GET /api/edit/made`). Which endings: the table of endings (`as_pdf`,
-//! `Handed::Made`); nothing else is ever converted here.
+//! file, to look at (`GET /api/as-pdf`), and a `.pptx` of an OpenDocument or old
+//! PowerPoint slide file for DeckCraft, which doesn't read the one and doesn't save the other as `.pptx`
+//! (`GET /api/edit/made`). Which endings: the table of endings (`as_pdf`, `Handed::Made`, `Handed::Remade`);
+//! nothing else is ever converted here.
 //!
 //! - Made in the background, never while a worker waits long: a request waits a moment (`ASK_WAIT`), then
 //!   is told "being made, ask again" (503 with `Retry-After`). At most `AT_ONCE` run at a time; a source
