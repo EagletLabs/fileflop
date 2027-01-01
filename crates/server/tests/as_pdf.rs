@@ -30,8 +30,11 @@ impl Server {
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let output = dir.join(format!("output-{port}.txt"));
             let out = std::fs::File::create(&output).unwrap();
+            // A temporary folder of its own: a server clears the scratch folders left in its one as it starts.
+            std::fs::create_dir_all(dir.join("tmp")).unwrap();
             let child = Command::new(env!("CARGO_BIN_EXE_fileflop"))
                 .env("FILEFLOP_DATA", dir.join("data"))
+                .env("TMPDIR", dir.join("tmp"))
                 .env("FILEFLOP_ADDR", format!("127.0.0.1:{port}"))
                 .env("FILEFLOP_PUBLIC_URL", format!("http://127.0.0.1:{port}"))
                 .env("FILEFLOP_WEB", dir.join("web"))
