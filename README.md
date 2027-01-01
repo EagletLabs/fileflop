@@ -695,7 +695,9 @@ You can also copy files on your computer and paste them into the open folder wit
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
 time left, and Cancel (a file cut off is not kept, except on an FTP account as above; where all or nearly all of it had gone, the card says it
-may have arrived); leaving the page while one runs asks first. Files bigger than
+may have arrived); leaving the page while one runs asks first. For more than one file, "Show files" on the card lists
+each with its size, how far it is and why it was refused, with Cancel for one, Try again for one that failed and Show
+for one that arrived; finished files are counted until you ask for them. Files bigger than
 32 MB use resumable uploads. A smaller file, and any file sent to FTP, S3 or SMB storage that is at most 32 MB, is
 sent again whole when the connection drops, and is not stored twice if only the answer was lost. The browser first reads the file in small slices to calculate SHA-256,
 which the server checks before publishing. Pieces vary from 1 to 16 MB, with fewer simultaneous files on
