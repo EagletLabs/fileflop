@@ -61,7 +61,8 @@ trap 'rm -rf "$WORK"' EXIT
 : > "$WORK/rules"     # <word> TAB <harmless text, or empty>
 : > "$WORK/words"     # single words, found as they are
 : > "$WORK/phrases"   # <word> for entries with spaces, found however their words are joined
-: > "$WORK/parts"     # per phrase, its parts: a text without all of them can't hold it
+: > "$WORK/parts"     # per phrase, its parts, the longest first: a text without all of them can't hold it
+: > "$WORK/pre"       # the words, and the longest part of each phrase: one search that most texts fail
 : > "$WORK/hits"      # <number of the word> TAB <where> TAB <excerpt>
 
 # ---- The list ------------------------------------------------------------------------------------------------
@@ -133,7 +134,12 @@ if [ -e "$LIST" ]; then
     fi
     grep -v ' ' "$WORK/all" > "$WORK/words" || [ $? = 1 ] || bad "the list can't be sorted"
     grep ' ' "$WORK/all" > "$WORK/phrases" || [ $? = 1 ] || bad "the list can't be sorted"
-    awk '{ gsub(/%20/, " "); gsub(/[_-]+/, " "); print }' "$WORK/phrases" > "$WORK/parts"
+    awk '{ gsub(/%20/, " "); gsub(/[_-]+/, " ")
+           n = split($0, part, " ")
+           for (i = 2; i <= n; i++) for (j = i; j > 1 && length(part[j]) > length(part[j - 1]); j--) { t = part[j]; part[j] = part[j - 1]; part[j - 1] = t }
+           line = part[1]; for (i = 2; i <= n; i++) line = line " " part[i]
+           print line }' "$WORK/phrases" > "$WORK/parts"
+    { cat "$WORK/words"; cut -d' ' -f1 "$WORK/parts"; } > "$WORK/pre"
 fi
 
 HAVE_LIST=1
@@ -165,6 +171,7 @@ in_text() { # in_text <grep options...>
 }
 could_hold() { # could_hold <plain file>
     local parts part all
+    in_text -F -f "$WORK/pre" < "$1" || return 1
     if [ -s "$WORK/words" ] && in_text -F -f "$WORK/words" < "$1"; then return 0; fi
     while read -r -a parts <&3; do
         all=1

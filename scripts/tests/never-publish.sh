@@ -121,7 +121,7 @@ REAL_GREP="$(command -v grep)" REAL_GIT="$(command -v git)"
 export REAL_GREP REAL_GIT
 mkdir -p "$T/broken-grep" "$T/broken-files" "$T/broken-messages"
 # (Only the searches for the words themselves: they read standard input.)
-printf '#!/bin/sh\ncase " $* " in *"/words "*|*" -e "*) ;; *) exec "$REAL_GREP" "$@" ;; esac\nt="$(mktemp)"; cat > "$t"; n=$(wc -c < "$t")\nif [ "$n" -gt 500 ]; then rm "$t"; echo "grep: memory exhausted" >&2; exit 2; fi\n"$REAL_GREP" "$@" < "$t"; r=$?; rm "$t"; exit $r\n' > "$T/broken-grep/grep"
+printf '#!/bin/sh\ncase " $* " in *"/pre "*) ;; *) exec "$REAL_GREP" "$@" ;; esac\nt="$(mktemp)"; cat > "$t"; n=$(wc -c < "$t")\nif [ "$n" -gt 500 ]; then rm "$t"; echo "grep: memory exhausted" >&2; exit 2; fi\n"$REAL_GREP" "$@" < "$t"; r=$?; rm "$t"; exit $r\n' > "$T/broken-grep/grep"
 printf '#!/bin/sh\nfor a in "$@"; do [ "$a" != --batch ] || exit 1; done\nexec "$REAL_GIT" "$@"\n' > "$T/broken-files/git"
 printf '#!/bin/sh\ncase " $* " in *" log "*"--format=%%an"*) exit 1 ;; esac\nexec "$REAL_GIT" "$@"\n' > "$T/broken-messages/git"
 chmod +x "$T"/broken-*/*
