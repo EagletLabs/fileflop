@@ -74,12 +74,17 @@ macro_rules! heading {
 }
 
 const DOCX: &[(&str, &str)] = &[
-    ("[Content_Types].xml", types!("/word/document.xml" "wordprocessingml.document.main", "/word/styles.xml" "wordprocessingml.styles")),
+    ("[Content_Types].xml", types!("/word/document.xml" "wordprocessingml.document.main", "/word/styles.xml" "wordprocessingml.styles", "/word/settings.xml" "wordprocessingml.settings")),
     ("_rels/.rels", rels!("rId1" "officeDocument" "word/document.xml")),
-    ("word/_rels/document.xml.rels", rels!("rId1" "styles" "styles.xml")),
+    ("word/_rels/document.xml.rels", rels!("rId1" "styles" "styles.xml", "rId2" "settings" "settings.xml")),
     (
         "word/document.xml",
         "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p/><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+    ),
+    (
+        // (Without a mode Word opens the file in "Compatibility Mode", which holds newer features back.)
+        "word/settings.xml",
+        "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>",
     ),
     (
         "word/styles.xml",
@@ -112,9 +117,9 @@ const XLSX: &[(&str, &str)] = &[
 ];
 
 macro_rules! slide_part {
-    ($root:literal, $attrs:literal, $shapes:expr, $after:expr) => {
+    ($root:literal, $attrs:literal, $background:literal, $shapes:expr, $after:expr) => {
         concat!("<p:", $root, " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"", $attrs, ">",
-            "<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>", $shapes, "</p:spTree></p:cSld>", $after, "</p:", $root, ">")
+            "<p:cSld>", $background, "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>", $shapes, "</p:spTree></p:cSld>", $after, "</p:", $root, ">")
     };
 }
 
@@ -122,7 +127,7 @@ macro_rules! slide_part {
 /// layout's).
 macro_rules! holder {
     ($id:literal, $name:literal, $ph:literal, $place:expr, $list:expr) => {
-        concat!("<p:sp><p:nvSpPr><p:cNvPr id=\"", $id, "\" name=\"", $name, "\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph ", $ph, "/></p:nvPr></p:nvSpPr><p:spPr>", $place, "</p:spPr><p:txBody><a:bodyPr/><a:lstStyle>", $list, "</a:lstStyle><a:p><a:endParaRPr lang=\"en-US\"/></a:p></p:txBody></p:sp>")
+        concat!("<p:sp><p:nvSpPr><p:cNvPr id=\"", $id, "\" name=\"", $name, "\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph ", $ph, "/></p:nvPr></p:nvSpPr><p:spPr>", $place, "</p:spPr><p:txBody><a:bodyPr/><a:lstStyle>", $list, "</a:lstStyle><a:p><a:endParaRPr/></a:p></p:txBody></p:sp>")
     };
 }
 
@@ -167,6 +172,7 @@ const PPTX: &[(&str, &str)] = &[
         slide_part!(
             "sldMaster",
             "",
+            "<p:bg><p:bgPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>",
             concat!(holder!("2", "Title", "type=\"title\"", at!("838200", "365125", "10515600", "1325563"), ""), holder!("3", "Text", "type=\"body\" idx=\"1\"", at!("838200", "1825625", "10515600", "4351338"), "")),
             concat!(
                 "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>",
@@ -183,6 +189,7 @@ const PPTX: &[(&str, &str)] = &[
         slide_part!(
             "sldLayout",
             " type=\"title\"",
+            "",
             title_and_subtitle!(
                 at!("1524000", "1122363", "9144000", "2387600"),
                 at!("1524000", "3602038", "9144000", "1655762"),
@@ -193,7 +200,7 @@ const PPTX: &[(&str, &str)] = &[
         ),
     ),
     ("ppt/slides/_rels/slide1.xml.rels", rels!("rId1" "slideLayout" "../slideLayouts/slideLayout1.xml")),
-    ("ppt/slides/slide1.xml", slide_part!("sld", "", title_and_subtitle!("", "", "", ""), "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>")),
+    ("ppt/slides/slide1.xml", slide_part!("sld", "", "", title_and_subtitle!("", "", "", ""), "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>")),
     (
         "ppt/theme/theme1.xml",
         concat!(
