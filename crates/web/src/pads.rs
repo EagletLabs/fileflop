@@ -9,8 +9,9 @@ use crate::net;
 use crate::theme::{display, font, mono};
 use crate::widgets::*;
 use eframe::egui::{self, Align, Align2, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
-use fileflop_shared::api::OpResult;
+use fileflop_shared::api::{OpResult, RootInfo, RootKind};
 use fileflop_shared::pad::*;
+use std::path::{Path, PathBuf};
 use web_time::{Duration, Instant};
 
 const LIST_WIDTH: f32 = 250.0;
@@ -84,6 +85,8 @@ pub struct PadsState {
     asked: bool,
     /// Where the person was before the Scratchpad took the whole view: the split view goes back there.
     pub(crate) from: Option<Place>,
+    /// The folder the files view showed last: its place's id and the path there. A copy of a pad goes there.
+    shown: Option<(String, PathBuf)>,
 }
 
 /// The split view: the strip of pads at its right, and how narrow and wide the pad may be.
@@ -486,25 +489,82 @@ impl FileflopApp {
         });
     }
 
-    /// A copy of the open pad as a file in the folder that was shown last.
+    /// A copy of the open pad as a file in the folder that was shown last (`pad_copy_target`).
     pub fn do_pad_to_file(&mut self, name: &str) -> Result<(), String> {
         let name = crate::app::finished_name(name, ".md")?;
         let Some(pad) = self.pads.open.as_ref().map(|p| p.id().to_string()) else { return Ok(()) };
-        let body = PadFile { pad, root: self.root_id(), path: self.rel_dir(), name };
-        self.post("/api/pad/to-file", &body, |app, r: Result<OpResult, String>| match r {
-            Ok(done) => {
-                app.toast(done.text);
-                // The folder's list has a new file in it.
-                app.reload();
-            }
-            Err(e) => app.oops(e),
-        });
+        let Some((root, dir, _)) = self.pad_copy_target() else { return Err(t("You can look here, but not change anything.").into()) };
+        let body = PadFile { pad: pad.clone(), root: root.id.clone(), path: dir.to_string_lossy().to_string(), name: name.clone() };
+        self.post("/api/pad/to-file", &body, move |app, r: Result<OpResult, String>| app.pad_to_file_answered(&pad, &root.id, &dir, name, r));
         Ok(())
     }
 
-    /// The folder files are being looked at in, as the server knows it ("/", "/Projects").
-    fn rel_dir(&self) -> String {
-        self.current_dir().to_string_lossy().to_string()
+    fn pad_to_file_answered(&mut self, pad: &str, root: &str, dir: &Path, name: String, r: Result<OpResult, String>) {
+        match r {
+            Ok(done) => {
+                self.toast(done.text);
+                // The folder's list has a new file in it.
+                self.reload();
+            }
+            // The folder shown last was renamed or deleted meanwhile: forgotten, and asked again, with the name
+            // that was typed and the box naming where the copy goes now.
+            Err(e) if e == fileflop_shared::api::GONE && dir != self.home && self.pads.shown.as_ref().is_some_and(|(r, d)| r == root && d == dir) => {
+                self.pad_folder_forget();
+                let why = t("That folder isn't there any more.");
+                // (Only over the same pad with nothing else being asked; otherwise it is just said.)
+                if self.dialog.is_none() && self.pads.open.as_ref().is_some_and(|p| p.id() == pad) {
+                    self.dialog = Some(Dialog::PadToFile { name });
+                    self.ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("dialog-error"), why.to_string()));
+                } else {
+                    self.oops(why.to_string());
+                }
+            }
+            Err(e) => self.oops(e),
+        }
+    }
+
+    /// Where a copy of a pad goes, with the name the box shows for it: the folder the files view showed last
+    /// when the person may write there, otherwise the top of their own files. Someone without those gets the top
+    /// of the chosen place, or of the first one they may write in. None: they may write nowhere.
+    pub(crate) fn pad_copy_target(&self) -> Option<(RootInfo, PathBuf, String)> {
+        let last = self.pads.shown.as_ref().and_then(|(id, dir)| self.roots.iter().find(|r| &r.id == id && r.writable).map(|r| (r, dir.clone())));
+        let top = || {
+            let own = self.roots.iter().find(|r| r.kind == RootKind::Home && r.writable);
+            let chosen = self.roots.get(self.root).filter(|r| r.writable);
+            own.or(chosen).or_else(|| self.roots.iter().find(|r| r.writable)).map(|r| (r, self.home.clone()))
+        };
+        let (root, dir) = last.or_else(top)?;
+        let shown = match dir.file_name() {
+            Some(n) if dir != self.home => n.to_string_lossy().to_string(),
+            _ => crate::app::root_title(root),
+        };
+        Some((root.clone(), dir, shown))
+    }
+
+    /// The files view shows `dir` of the chosen place. Kept for this tab too, so a reload doesn't lose it.
+    pub(crate) fn pad_folder_shown(&mut self, dir: &Path) {
+        let (Some(user), Some(root)) = (&self.user, self.roots.get(self.root)) else { return };
+        let now = Some((root.id.clone(), dir.to_path_buf()));
+        if self.pads.shown != now {
+            tab::keep(&serde_json::to_string(&(&user.id, &root.id, dir)).unwrap_or_default());
+            self.pads.shown = now;
+        }
+    }
+
+    /// After signing in or a reload: what this tab kept, if it was kept for the same person.
+    pub(crate) fn pad_folder_recall(&mut self) {
+        let Some(user) = &self.user else { return };
+        let kept: Option<(String, String, PathBuf)> = serde_json::from_str(&tab::kept()).ok();
+        // (What someone else left in this tab is taken away.)
+        if kept.as_ref().is_some_and(|k| k.0 != user.id) {
+            tab::keep("");
+        }
+        self.pads.shown = kept.filter(|k| k.0 == user.id).map(|k| (k.1, k.2));
+    }
+
+    pub(crate) fn pad_folder_forget(&mut self) {
+        self.pads.shown = None;
+        tab::keep("");
     }
 
     pub fn pad_remove(&mut self, id: &str) {
@@ -1906,9 +1966,179 @@ impl FileflopApp {
     }
 }
 
+/// What one browser tab keeps over a reload (its `sessionStorage`).
+#[cfg(target_arch = "wasm32")]
+mod tab {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    const KEY: &str = "fileflop-shown-folder";
+
+    fn call(name: &str, args: &[&str]) -> Option<JsValue> {
+        let w = web_sys::window()?;
+        let s = js_sys::Reflect::get(&w, &JsValue::from_str("sessionStorage")).ok().filter(|s| !s.is_null() && !s.is_undefined())?;
+        let f = js_sys::Reflect::get(&s, &JsValue::from_str(name)).ok()?.dyn_into::<js_sys::Function>().ok()?;
+        match args {
+            [a] => f.call1(&s, &JsValue::from_str(a)).ok(),
+            [a, b] => f.call2(&s, &JsValue::from_str(a), &JsValue::from_str(b)).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn kept() -> String {
+        call("getItem", &[KEY]).and_then(|v| v.as_string()).unwrap_or_default()
+    }
+
+    pub fn keep(value: &str) {
+        if value.is_empty() {
+            call("removeItem", &[KEY]);
+        } else {
+            call("setItem", &[KEY, value]);
+        }
+    }
+}
+
+/// Outside the browser (tests): kept in memory, apart for each thread.
+#[cfg(not(target_arch = "wasm32"))]
+mod tab {
+    use std::cell::RefCell;
+
+    thread_local!(static KEPT: RefCell<String> = const { RefCell::new(String::new()) });
+
+    pub fn kept() -> String {
+        KEPT.with(|k| k.borrow().clone())
+    }
+
+    pub fn keep(value: &str) {
+        KEPT.with(|k| *k.borrow_mut() = value.to_string());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// alice with her own files, a section she may write in and a folder she may only look at, a pad open.
+    fn with_places() -> FileflopApp {
+        use fileflop_shared::api::Me;
+        let mut app = FileflopApp::new(&egui::Context::default());
+        app.user = Some(Me { maintainer: false, audit_log: false, id: "u1".into(), name: "alice".into(), display: "Alice".into(), admin: false, has_password: true, linked: false, directory: false });
+        let root = |id: &str, name: &str, kind, writable| RootInfo { id: id.into(), name: name.into(), kind, writable, owner: String::new(), away: String::new() };
+        app.roots = vec![root("home-u1", "My files", RootKind::Home, true), root("team", "Team", RootKind::Section, true), root("seen", "Papers", RootKind::Shared, false)];
+        app.root = 0;
+        tab::keep("");
+        app
+    }
+
+    fn target(app: &FileflopApp) -> (String, String, String) {
+        let (root, dir, shown) = app.pad_copy_target().unwrap();
+        (root.id, dir.to_string_lossy().to_string(), shown)
+    }
+
+    fn at(root: &str, dir: &str, shown: &str) -> (String, String, String) {
+        (root.into(), dir.into(), shown.into())
+    }
+
+    fn show(app: &mut FileflopApp, root: usize, dir: &str) {
+        app.root = root;
+        app.measure_take_list(PathBuf::from(dir), Vec::new());
+    }
+
+    #[test]
+    fn a_pad_copy_goes_into_the_folder_shown_last() {
+        let mut app = with_places();
+        assert_eq!(target(&app), at("home-u1", "/", "My files"), "nothing shown yet");
+        show(&mut app, 0, "/Projects/test");
+        app.place = Place::Pads;
+        assert_eq!(target(&app), at("home-u1", "/Projects/test", "test"));
+        show(&mut app, 0, "/");
+        assert_eq!(target(&app), at("home-u1", "/", "My files"));
+        show(&mut app, 1, "/");
+        assert_eq!(target(&app), at("team", "/", "Team"));
+        // Another place chosen since, with no folder of it shown.
+        app.root = 0;
+        app.place = Place::Trash;
+        assert_eq!(target(&app), at("team", "/", "Team"));
+    }
+
+    #[test]
+    fn a_pad_copy_goes_to_my_files_when_the_folder_shown_last_cannot_take_it() {
+        let mut app = with_places();
+        show(&mut app, 2, "/2026");
+        assert_eq!(target(&app), at("home-u1", "/", "My files"), "only looking");
+        show(&mut app, 1, "/plans");
+        assert_eq!(target(&app), at("team", "/plans", "plans"));
+        app.roots.remove(1);
+        app.root = 0;
+        assert_eq!(target(&app), at("home-u1", "/", "My files"), "taken away");
+        app.roots[0].writable = false;
+        assert!(app.pad_copy_target().is_none());
+    }
+
+    #[test]
+    fn without_own_files_a_pad_copy_goes_where_one_may_write() {
+        let mut app = with_places();
+        app.roots.remove(0);
+        // Nothing shown yet, as in a new tab opened on a pad.
+        assert_eq!(target(&app), at("team", "/", "Team"));
+        // A view-only folder chosen and shown last.
+        show(&mut app, 1, "/2026");
+        assert_eq!(target(&app), at("team", "/", "Team"));
+        // The chosen place before the first one.
+        app.roots.push(RootInfo { id: "other".into(), name: "Other".into(), kind: RootKind::Section, writable: true, owner: String::new(), away: String::new() });
+        app.root = 2;
+        assert_eq!(target(&app), at("other", "/", "Other"));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_forgotten_and_asked_again() {
+        let asked = |app: &mut FileflopApp, pad: &str, said: &str| {
+            let dir = PathBuf::from("/ren");
+            app.pad_to_file_answered(pad, "home-u1", &dir, "Plan.md".into(), Err(said.into()));
+        };
+        let ready = || {
+            let mut app = with_places();
+            let mut open = PadOpen { text: "x".into(), ..Default::default() };
+            open.info.id = "note".into();
+            app.pads.open = Some(OpenPad::new(&open, false));
+            show(&mut app, 0, "/ren");
+            app
+        };
+        let mut app = ready();
+        asked(&mut app, "note", fileflop_shared::api::GONE);
+        assert!(matches!(&app.dialog, Some(Dialog::PadToFile { name }) if name == "Plan.md"), "the typed name is kept");
+        assert_eq!(target(&app), at("home-u1", "/", "My files"));
+        assert_eq!(tab::kept(), "");
+        // Another pad opened since: only said.
+        let mut app = ready();
+        asked(&mut app, "other", fileflop_shared::api::GONE);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.toasts.last().unwrap().text, "That folder isn't there any more.");
+        // Any other trouble forgets nothing.
+        let mut app = ready();
+        asked(&mut app, "note", "There isn't enough room.");
+        assert!(app.dialog.is_none());
+        assert_eq!(target(&app), at("home-u1", "/ren", "ren"));
+    }
+
+    #[test]
+    fn the_folder_shown_last_outlives_a_reload_but_not_the_person() {
+        let mut app = with_places();
+        show(&mut app, 1, "/plans");
+        let reloaded = |id: &str| {
+            let kept = tab::kept();
+            let mut new = with_places();
+            tab::keep(&kept);
+            new.user.as_mut().unwrap().id = id.into();
+            new.pad_folder_recall();
+            new
+        };
+        assert_eq!(target(&reloaded("u1")), at("team", "/plans", "plans"));
+        assert_eq!(target(&reloaded("u2")), at("home-u1", "/", "My files"));
+        assert_eq!(tab::kept(), "", "another person's folder doesn't stay in the tab");
+        show(&mut app, 1, "/plans");
+        app.signed_out();
+        assert_eq!(tab::kept(), "");
+    }
 
     #[test]
     fn paste_at_click_is_one_undoable_pad_edit() {

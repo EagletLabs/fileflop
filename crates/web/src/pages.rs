@@ -1202,8 +1202,7 @@ impl FileflopApp {
                 }
                 Dialog::PadToFile { name } => {
                     title(ui, t("Save a copy in your files"));
-                    let dir = self.current_dir();
-                    let folder = if dir == self.home { self.root_name() } else { dir.file_name().unwrap_or_default().to_string_lossy().to_string() };
+                    let folder = self.pad_copy_target().map(|c| c.2).unwrap_or_else(|| t("My files").into());
                     body(ui, &tf("The pad's text goes into \"{folder}\" as a file. The pad stays as it is. A name that is taken isn't overwritten.", &[("folder", &folder)]));
                     let r = name_box(ui, name);
                     if first {
@@ -1212,7 +1211,7 @@ impl FileflopApp {
                     show_error(ui);
                     let (ok, cancel) = buttons(ui, t("Save a copy"), false);
                     if ok || enter {
-                        keep = problem(ui, self.check_writable().and_then(|_| self.do_pad_to_file(name)));
+                        keep = problem(ui, self.do_pad_to_file(name));
                     }
                     keep &= !cancel;
                 }

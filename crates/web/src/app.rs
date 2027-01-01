@@ -1196,6 +1196,7 @@ impl FileflopApp {
         }
         if entering {
             self.sign_in = SignIn::default();
+            self.pad_folder_recall();
             self.show_start();
             self.load_shares();
             if let Some((root, path)) = self.wanted.take() {
@@ -1404,6 +1405,7 @@ impl FileflopApp {
         let uploading = self.uploads.stop_all();
         self.busy = self.busy.saturating_sub(uploading);
         self.pads = Default::default();
+        self.pad_folder_forget();
         self.starred_forget();
         net::stop_listening();
         self.listening = false;
@@ -1654,8 +1656,7 @@ impl FileflopApp {
 
     /// The name of the folder being shown: "My files", a shared section, a mount.
     pub fn root_name(&self) -> String {
-        // (The server names a person's own place "My files", in English: shown in the page's language.)
-        self.roots.get(self.root).map(|r| if r.kind == fileflop_shared::api::RootKind::Home && r.name == "My files" { crate::lang::t("My files").to_string() } else { r.name.clone() }).unwrap_or_else(|| crate::lang::t("My files").into())
+        self.roots.get(self.root).map(root_title).unwrap_or_else(|| crate::lang::t("My files").into())
     }
 
     pub fn may_open_panel_page(&self, page: &str) -> bool {
@@ -2244,6 +2245,7 @@ impl FileflopApp {
         // (The tree at the side keeps every folder; the rating filter is for the list only.)
         self.keep_rated(&mut items);
         *self.items = items;
+        self.pad_folder_shown(&dir);
         self.items_dir = Some(dir);
         let present: BTreeSet<&PathBuf> = self.items.iter().map(|e| &e.path).collect();
         self.selection.retain(|p| present.contains(p));
@@ -3911,6 +3913,16 @@ impl FileflopApp {
         self.keep_index(&ctx);
         self.keep_room(&ctx);
         self.address_frame();
+    }
+}
+
+/// A folder's name as the page shows it. The server names a person's own place "My files", in English: shown in
+/// the page's language.
+pub(crate) fn root_title(r: &fileflop_shared::api::RootInfo) -> String {
+    if r.kind == fileflop_shared::api::RootKind::Home && r.name == "My files" {
+        crate::lang::t("My files").to_string()
+    } else {
+        r.name.clone()
     }
 }
 

@@ -11,6 +11,9 @@ use std::path::PathBuf;
 /// another site makes without asking the server first (which it refuses), so it stops forged requests.
 pub const CHANGE_HEADER: &str = "X-Fileflop";
 
+/// What the server answers when a file or folder isn't there (the page knows it): never translated, never `tl`.
+pub const GONE: &str = "That isn't there any more.";
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccountRole {
     #[default]

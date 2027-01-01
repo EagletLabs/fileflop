@@ -1534,5 +1534,11 @@
     "de": "Gelb",
     "fr": "Jaune",
     "es": "Amarillo"
+  },
+  "That folder isn't there any more.": {
+    "nl": "Die map is er niet meer.",
+    "de": "Diesen Ordner gibt es nicht mehr.",
+    "fr": "Ce dossier n’existe plus.",
+    "es": "Esa carpeta ya no existe."
   }
 }

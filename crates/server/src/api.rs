@@ -33,7 +33,7 @@ const NO_PAD: &str = "You may not use the Scratchpad. Ask an admin.";
 pub(crate) const NO_ADD_STORAGE: &str = "Only admins add external storage here. Ask an admin to connect it for you.";
 pub(crate) const NO_HOME: &str = "My files is switched off here: work in the shared places you were given. Ask an admin if you need your own files.";
 const NO_PURGE: &str = "You may not empty the trash or delete things for good. Ask an admin.";
-const GONE: &str = "That isn't there any more.";
+use fileflop_shared::api::GONE;
 
 pub(crate) fn bad(text: impl AsRef<str>) -> Answer {
     problem(400, text.as_ref())
