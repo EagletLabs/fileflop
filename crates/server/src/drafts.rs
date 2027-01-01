@@ -476,7 +476,7 @@ fn again(app: &App, user: &User, s: &Saved, root: &str, dir: &str, typed: &str, 
 /// The draft as a file called `typed` in `dir` of `root`, never over anything; the draft is gone afterwards.
 /// `body`: the content to save (what the editor has now) instead of what was last kept.
 #[allow(clippy::too_many_arguments)]
-fn save(app: &App, user: &User, id: &str, root: &str, dir: &str, typed: &str, body: Option<&mut dyn Read>, page: &str) -> Result<DraftSaved, Answer> {
+fn save(app: &App, user: &User, id: &str, stamp: &str, root: &str, dir: &str, typed: &str, body: Option<&mut dyn Read>, page: &str) -> Result<DraftSaved, Answer> {
     need(api::rights(app, user).upload, api::NO_UPLOAD)?;
     let d = find(app, user, id)?;
     if let Some(s) = &d.meta.saved {
@@ -538,11 +538,16 @@ fn save(app: &App, user: &User, id: &str, root: &str, dir: &str, typed: &str, bo
     let made = {
         let virt = p.virt(&model::shown_path(&fresh));
         let root = if p.root.kind == RootKind::Home { format!("home-{}", user.id) } else { p.root.id.clone() };
-        DraftSaved { root, path: virt.to_string_lossy().to_string(), name, stamp: stamp_of(&md) }
+        DraftSaved { root, path: virt.to_string_lossy().to_string(), name, stamp: stamp_of(&md), other: false }
     };
     // (The draft holds nothing now; what it became is remembered for a while.)
     {
         let _one = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+        // (The draft isn't what this tab saw any more: another tab kept newer work in it, which stays.)
+        if !stamp.is_empty() && read_meta(&d.dir).is_some_and(|m| m.stamp != stamp) {
+            drop(_one);
+            return Ok(DraftSaved { other: true, ..made });
+        }
         let saved = Saved { file: made.clone(), root: root.into(), dir: dir.into(), typed: typed.into(), mark };
         let meta = Meta { touched: model::now(), saved: Some(saved), peek: String::new(), ..d.meta.clone() };
         let _ = std::fs::remove_file(d.dir.join(CONTENT));
@@ -582,7 +587,7 @@ pub fn route(mut req: Request, app: &App, user: &User, route: &str, post: bool) 
         ("draft/drop", true) => drop_it(app, user, &id, untouched).map(|went| json(&went)),
         ("draft/save", true) => {
             let body: Option<&mut dyn Read> = if with_body { Some(req.as_reader()) } else { None };
-            save(app, user, &id, &root, &dir, &name, body, &page).map(|s| json(&s))
+            save(app, user, &id, &stamp, &root, &dir, &name, body, &page).map(|s| json(&s))
         }
         _ => Err(problem(404, "Not found.")),
     };
@@ -660,6 +665,12 @@ pub(crate) mod tests {
         assert!(next.stamp != stamp && next.peek.ends_with("one tab"), "{next:?}");
         assert_eq!(post(&mine, &format!("/api/draft/put?id={id}&stamp={stamp}"), b"other tab").0, 409);
         assert_eq!(get(&mine, &format!("/api/draft/file?id={id}")).1, b"FFENC1\n\0 one tab");
+        // A save from a tab that saw older content: the file is made, and the newer work stays a draft.
+        let (status, body) = post(&mine, &format!("/api/draft/save?id={id}&root={home}&dir=/&name=older-tab&body=1&stamp={stamp}"), b"older work");
+        assert_eq!(status, 200);
+        assert!(serde_json::from_slice::<fileflop_shared::api::DraftSaved>(&body).unwrap().other);
+        assert_eq!(get(&mine, &format!("/api/file?root={home}&path=/older-tab.txt&mode=raw")).1, b"older work");
+        assert_eq!(get(&mine, &format!("/api/draft/file?id={id}")).1, b"FFENC1\n\0 one tab", "the newer work is still there");
         // A tab that goes doesn't take with it what was ever kept.
         assert_eq!(post(&mine, &format!("/api/draft/drop?id={id}&untouched=1"), b""), (200, b"false".to_vec()));
         assert_eq!(listed(&mine).len(), 1);

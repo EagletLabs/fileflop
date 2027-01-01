@@ -44,13 +44,15 @@ pub struct InDraft {
     stamp: String,
     /// Refused keepings in a row: each waits longer.
     refused: u32,
+    /// The browser had no line when it was last looked at.
+    offline: bool,
     /// Another tab changed it: asked about, and nothing is kept until answered.
     other: bool,
 }
 
 impl InDraft {
     fn new(id: &str, ext: &str, ever: bool, stamp: &str) -> InDraft {
-        InDraft { id: id.into(), ext: ext.into(), ever, keeping: false, not_kept: None, touched: 0.0, stamp: stamp.into(), refused: 0, other: false }
+        InDraft { id: id.into(), ext: ext.into(), ever, keeping: false, not_kept: None, touched: 0.0, stamp: stamp.into(), refused: 0, offline: false, other: false }
     }
 
     /// The few words the editor's bar says about it.
@@ -79,6 +81,8 @@ pub struct SaveBox {
     /// The name field takes the keys again (a refused save: Enter had let go of it).
     refocus: bool,
     saving: bool,
+    /// Save was pressed while a keeping was on its way: sent when that has arrived.
+    waiting: bool,
     /// The editor closes once it is saved.
     then_close: bool,
     /// It was saved from another tab: the next Save makes a file of this tab's work too.
@@ -219,7 +223,15 @@ impl FileflopApp {
             self.load_drafts();
         }
         let (now, busy) = ctx.input(|i| (i.time, !i.events.is_empty() || i.pointer.any_down()));
+        let online = net::online();
         let Some((d, unkept)) = self.in_draft() else { return };
+        // (Back on the line: what was refused is tried at once.)
+        if online && d.offline {
+            d.refused = 0;
+            d.not_kept = None;
+            d.touched = now - PAUSE;
+        }
+        d.offline = !online;
         if busy {
             d.touched = now;
         }
@@ -230,7 +242,9 @@ impl FileflopApp {
         // (A refused keeping is tried again, but not at every pause, and later each time.)
         let pause = if d.not_kept.is_some() { 10.0 * f64::from(1u32 << d.refused.saturating_sub(1).min(5)) } else { PAUSE };
         if now - d.touched < pause {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(pause - (now - d.touched) + 0.05));
+            let wait = pause - (now - d.touched) + 0.05;
+            // (While something is refused the line is looked at every second.)
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(if d.not_kept.is_some() { wait.min(1.0) } else { wait }));
             return;
         }
         d.touched = now;
@@ -400,7 +414,7 @@ impl FileflopApp {
         let url = net::url("/api/draft/info", &[("id", &id)]);
         let name = untitled(&ext);
         let wanted = id.clone();
-        self.ask(Dialog::SaveDraft(Box::new(SaveBox { id, ext, name, info: None, root: String::new(), dir: "/".into(), asked: None, folders: None, error: None, refocus: false, saving: false, then_close, gone: false })));
+        self.ask(Dialog::SaveDraft(Box::new(SaveBox { id, ext, name, info: None, root: String::new(), dir: "/".into(), asked: None, folders: None, error: None, refocus: false, saving: false, waiting: false, then_close, gone: false })));
         self.get(url, move |app, r: Result<DraftWhere, String>| {
             let Some(Dialog::SaveDraft(b)) = app.dialog.as_mut() else { return };
             if b.id != wanted {
@@ -431,6 +445,11 @@ impl FileflopApp {
         }
         b.saving = true;
         b.error = None;
+        // (A keeping on its way changes the draft's stamp: waited for, or it would be taken for another tab's.)
+        if self.keeping(&b.id) {
+            b.waiting = true;
+            return;
+        }
         // (What the editor holds now, when it is this draft it shows; else what was kept.)
         let sent = self.text_editor.as_ref().filter(|ed| ed.draft.as_ref().is_some_and(|d| d.id == b.id)).map(|ed| (ed.to_save(), Some(ed.text.clone()))).or_else(|| {
             let ed = self.draw_editor.as_mut().filter(|ed| ed.draft.as_ref().is_some_and(|d| d.id == b.id))?;
@@ -440,7 +459,12 @@ impl FileflopApp {
             Some((text, shown)) => (Body::Json(text), shown, "1"),
             None => (Body::Empty, None, "0"),
         };
-        let url = net::url("/api/draft/save", &[("id", &b.id), ("root", &b.root), ("dir", &b.dir), ("name", &b.name), ("body", with_body)]);
+        // (What the editor saw of the draft: the server keeps it when another tab has put newer work in it.)
+        let stamp = match with_body {
+            "1" => self.in_draft().filter(|(d, _)| d.id == b.id).map(|(d, _)| d.stamp.clone()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let url = net::url("/api/draft/save", &[("id", &b.id), ("stamp", &stamp), ("root", &b.root), ("dir", &b.dir), ("name", &b.name), ("body", with_body)]);
         let (id, then_close) = (b.id.clone(), b.then_close);
         self.send_raw("POST", url, body, move |app, r| {
             let r = r.and_then(|bytes| serde_json::from_slice::<DraftSaved>(&bytes).map_err(|_| t("The server's answer couldn't be read.").to_string()));
@@ -467,6 +491,11 @@ impl FileflopApp {
                 }
             }
         });
+    }
+
+    /// The work of this draft is on its way to the server.
+    fn keeping(&mut self, id: &str) -> bool {
+        self.in_draft().is_some_and(|(d, _)| d.id == id && d.keeping)
     }
 
     /// The draft of the box is gone: another is made for the work on the screen, and that one saved.
@@ -520,7 +549,11 @@ impl FileflopApp {
         }
         self.drafts.list.retain(|d| d.id != id);
         self.drafts.stale();
-        self.toast(tf("Saved \"{name}\"", &[("name", &s.name)]));
+        let mut said = tf("Saved \"{name}\"", &[("name", &s.name)]);
+        if s.other {
+            said = format!("{said}. {}", t("Newer changes from another tab stay under Unsaved."));
+        }
+        self.toast(said);
         self.reload();
     }
 
@@ -542,6 +575,11 @@ impl FileflopApp {
             r.request_focus();
         }
         let mut go = enter;
+        if b.waiting && !self.keeping(&b.id) {
+            b.waiting = false;
+            b.saving = false;
+            go = true;
+        }
         if let Some(info) = &b.info {
             if info.moved && b.root == info.root && b.dir == info.dir {
                 ui.label(RichText::new(t("The folder you started in can't take it any more.")).font(font(12.5)).color(pal.subtle));

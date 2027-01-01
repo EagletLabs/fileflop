@@ -1948,5 +1948,11 @@
     "de": "Eine neue Datei kann nicht direkt in einem verbundenen Ordner gespeichert werden. Speichere sie hier und verschiebe sie dann.",
     "fr": "Un nouveau fichier ne peut pas être enregistré directement dans un dossier connecté. Enregistrez-le ici, puis déplacez-le.",
     "es": "Un archivo nuevo no se puede guardar directamente en una carpeta conectada. Guárdalo aquí y muévelo después."
+  },
+  "Newer changes from another tab stay under Unsaved.": {
+    "nl": "Nieuwere wijzigingen uit een ander tabblad blijven onder Niet opgeslagen staan.",
+    "de": "Neuere Änderungen aus einem anderen Tab bleiben unter Ungespeichert.",
+    "fr": "Les modifications plus récentes d’un autre onglet restent sous Non enregistrés.",
+    "es": "Los cambios más recientes de otra pestaña siguen en Sin guardar."
   }
 }

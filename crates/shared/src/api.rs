@@ -1987,4 +1987,7 @@ pub struct DraftSaved {
     pub path: String,
     pub name: String,
     pub stamp: String,
+    /// The draft holds newer work than what was saved (another tab's): it stays.
+    #[serde(default)]
+    pub other: bool,
 }

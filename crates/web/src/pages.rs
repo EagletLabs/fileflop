@@ -1802,6 +1802,10 @@ impl FileflopApp {
         // (Nor does a password shown once go away by a stray click or key: only by Done.)
         let welcome = matches!(d, Dialog::Welcome { .. } | Dialog::MadePassword { .. });
         if (escape || modal.should_close()) && !welcome {
+            // (No answer to "Changed in another tab" is "Keep both": else nothing would be kept from then on.)
+            if matches!(d, Dialog::DraftChanged) && keep {
+                self.keep_anew(false, false);
+            }
             keep = false;
         }
         if !keep {

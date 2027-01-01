@@ -564,6 +564,11 @@ mod browser {
         }
     }
 
+    /// The browser has a line, as far as it knows.
+    pub fn online() -> bool {
+        window().is_none_or(|w| w.navigator().on_line())
+    }
+
     /// Leaving or reloading the page asks first while a drawing has changes that aren't saved (start.js listens).
     pub fn unsaved_asks(on: bool) {
         if let Some(w) = window() {
@@ -796,6 +801,9 @@ mod local {
     pub fn tab_icon(_mark: &str, _png: bool) {}
     pub fn download_text(_name: &str, _text: &str) {}
     pub fn unsaved_asks(_on: bool) {}
+    pub fn online() -> bool {
+        true
+    }
     pub fn pick_picture(_chosen: impl FnOnce(String, Vec<u8>) + 'static) {}
     pub fn read_clipboard(_done: impl FnOnce(Option<String>) + 'static) {}
     pub fn download_bytes(_name: &str, _mime: &str, _bytes: &[u8]) {}

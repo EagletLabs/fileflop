@@ -54,6 +54,10 @@
   let storing = 0;
   /** When the editor last handed over a file. */
   let answered = 0;
+  /** How far `edits` was when the editor was last asked to save. */
+  let askedAt = 0;
+  /** The box that asks a new file's name is up: closing then always asks. */
+  let naming = false;
   let pressed = false;
   /** A save asked of the editor to keep the work, until it arrives (null: none). */
   let expected = null;
@@ -66,6 +70,9 @@
   /** Why the work couldn't be kept, or ''; the bytes that couldn't, and when they are sent again. */
   let notKept = '';
   let held = null;
+
+  /** Said when a file was saved and another tab's newer work is still there. */
+  const NEWER = 'Newer changes from another tab stay under Unsaved.';
 
   /** The words of a new file, in the person's language. */
   const WORDS = {
@@ -93,6 +100,8 @@
     'My files': ['Mijn bestanden', 'Meine Dateien', 'Mes fichiers', 'Mis archivos'],
     'Not kept yet': ['Nog niet bewaard', 'Noch nicht aufbewahrt', 'Pas encore conservé', 'Aún no conservado'],
     "A new file can't be saved straight into a connected folder. Save it here, then move it.": ["Een nieuw bestand kan niet rechtstreeks in een verbonden map worden opgeslagen. Sla het hier op en verplaats het daarna.", "Eine neue Datei kann nicht direkt in einem verbundenen Ordner gespeichert werden. Speichere sie hier und verschiebe sie dann.", "Un nouveau fichier ne peut pas être enregistré directement dans un dossier connecté. Enregistrez-le ici, puis déplacez-le.", "Un archivo nuevo no se puede guardar directamente en una carpeta conectada. Guárdalo aquí y muévelo después."],
+    'Not kept yet: finish the text box': ["Nog niet bewaard: maak het tekstvak af", "Noch nicht aufbewahrt: Textfeld abschließen", "Pas encore conservé : terminez la zone de texte", "Aún no conservado: termina el cuadro de texto"],
+    'Newer changes from another tab stay under Unsaved.': ["Nieuwere wijzigingen uit een ander tabblad blijven onder Niet opgeslagen staan.", "Neuere Änderungen aus einem anderen Tab bleiben unter Ungespeichert.", "Les modifications plus récentes d’un autre onglet restent sous Non enregistrés.", "Los cambios más recientes de otra pestaña siguen en Sin guardar."],
     'Changed in another tab': ['Gewijzigd in een ander tabblad', 'In einem anderen Tab geändert', 'Modifié dans un autre onglet', 'Cambiado en otra pestaña'],
     'This unsaved file was changed in another tab or window.': ['Dit niet-opgeslagen bestand is in een ander tabblad of venster gewijzigd.', 'Diese ungespeicherte Datei wurde in einem anderen Tab oder Fenster geändert.', 'Ce fichier non enregistré a été modifié dans un autre onglet ou une autre fenêtre.', 'Este archivo sin guardar se cambió en otra pestaña o ventana.'],
     'Keep both': ['Beide houden', 'Beide behalten', 'Garder les deux', 'Conservar los dos'],
@@ -161,12 +170,21 @@
     try {
       const app = w[info.prefix];
       if (info.prefix !== 'pdfcraft' && app && typeof app.execute === 'function') {
+        askedAt = edits;
         Promise.resolve(app.execute('file.save', {})).catch(() => {});
         return true;
       }
       // (PdfCraft has no call for it: the keys of Save, given to the program itself.)
       const canvas = w.document.querySelector('canvas');
       if (!canvas) return false;
+      askedAt = edits;
+      // (It hears keys only when its canvas has them: a click on the bar takes them. Not from a text box,
+      // which has them already. The bar's own control gets them back afterwards.)
+      if (!typing(w)) {
+        const had = document.activeElement;
+        canvas.focus();
+        if (had && had !== document.body && had !== frame()) setTimeout(() => { if (!asking) had.focus(); }, 300);
+      }
       for (const kind of ['keydown', 'keyup']) canvas.dispatchEvent(new w.KeyboardEvent(kind, { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true }));
       return true;
     } catch (_) {
@@ -174,33 +192,36 @@
     }
   }
 
-  /** PdfCraft says nothing when asked to save a file without changes: then what the draft holds is what
-   *  the editor has. */
+  /** PdfCraft says nothing when asked to save a file without changes. It says "changed" only a moment after
+   *  a change, so its flag alone proves nothing: clean is when, besides, the server has answered for all the
+   *  person did. Then what the draft holds is what the editor has. */
   function cleanPdf() {
-    return !!draft && info.prefix === 'pdfcraft' && !editorDirty && !storing && !notKept && !typing(frame().contentWindow);
+    return !!draft && info.prefix === 'pdfcraft' && edits === keptEdits && !editorDirty && !storing && !notKept && !typing(frame().contentWindow);
   }
 
   /** The person's Save (their keys, or the button). */
   function personSaves() {
-    // (Bytes that couldn't be stored are still what a PdfCraft without changes has.)
-    const unstored = held && info.prefix === 'pdfcraft' && !editorDirty && !typing(frame().contentWindow) ? held.bytes : null;
+    // (Bytes that couldn't be stored are still what a PdfCraft has that nothing was done in since.)
+    const unstored = held && info.prefix === 'pdfcraft' && held.at === edits && !editorDirty && !typing(frame().contentWindow) ? held : null;
     if (expected || storing) wanted = true;
-    else if (unstored || cleanPdf()) saveStored(unstored);
+    else if (unstored) saveStored(unstored.bytes, unstored.at);
+    else if (cleanPdf()) saveStored(null, keptEdits);
     else {
       const asked = Date.now();
+      const at = edits;
       askSave();
-      // (It may have been clean without the page knowing yet: silence is answered with what is stored.)
+      // (Nothing to save: after its silence, what is stored is what it has.)
       if (draft && info.prefix === 'pdfcraft') {
         setTimeout(() => {
-          if (draft && answered < asked && !editorDirty && !storing && !expected && !asking && saving === 0) saveStored(held && held.bytes);
+          if (draft && answered < asked && edits === at && !editorDirty && !storing && !expected && !asking && saving === 0) saveStored(held && held.bytes, at);
         }, 2500);
       }
     }
   }
 
-  /** Name and place for the draft's own bytes (or those that couldn't be stored). */
-  function saveStored(bytes) {
-    queue = queue.then(async () => saveDraft({}, bytes || new Uint8Array((await readFile()).bytes), current.name)).catch(() => {
+  /** Name and place for the draft's own bytes (or those that couldn't be stored), which are as of `at`. */
+  function saveStored(bytes, at) {
+    queue = queue.then(async () => saveDraft({}, bytes || new Uint8Array((await readFile()).bytes), current.name, at)).catch(() => {
       failed = true;
       setState();
     });
@@ -228,7 +249,12 @@
         if (edits !== before) return;
         // (Asking for the bytes ends what is being typed in a cell or a text box: not then.)
         if (info.prefix === 'gridcraft' && (seen.mode !== 'Ready' || seen.editor)) return;
-        if (info.prefix === 'deckcraft' && typing(w)) return;
+        // (DeckCraft's Save leaves the text being typed open, and what it hands over has that text.)
+        if (info.prefix === 'deckcraft' && typing(w)) {
+          expected = { at: edits, since: Date.now() };
+          if (!await askSave()) expected = null;
+          return;
+        }
         const at = edits;
         const r = await app.execute('file.saveBytes', info.prefix === 'deckcraft' ? { format: 'pptx' } : {});
         const text = r && (r.base64 || r.data);
@@ -237,11 +263,6 @@
       }
       // (PdfCraft's Save closes the text box being typed in.)
       if (info.prefix === 'pdfcraft' && typing(w)) return;
-      // (Clicks that changed nothing: there is nothing to keep, and it would not answer.)
-      if (cleanPdf()) {
-        keptEdits = edits;
-        return;
-      }
       expected = { at: edits, since: Date.now() };
       if (!await askSave()) expected = null;
     } catch (_) {
@@ -317,7 +338,10 @@
     const note = (e) => {
       if (!e.isTrusted) return;
       lastInput = Date.now();
-      if (e.type !== 'keyup' && e.type !== 'pointerdown') edits++;
+      const saveKeys = e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's';
+      const alone = e.type === 'keydown' && ['Control', 'Meta', 'Shift', 'Alt'].includes(e.key);
+      if (e.type !== 'keyup' && e.type !== 'pointerdown' && !saveKeys && !alone) edits++;
+      if (saveKeys) askedAt = edits;
       if (e.type === 'pointerdown') pressed = true;
       if (e.type === 'pointerup' || e.type === 'pointercancel') pressed = false;
       // (A cell ended and no key followed at once: kept now, so that it is kept while the next one is typed.)
@@ -327,7 +351,7 @@
         // (While a keeping is under way its answer would be taken for theirs: theirs is asked after it.
         // Before the editor's program had the keys, as right after it opened, it is asked of it here too, not
         // left to the browser's "Save page".)
-        if (expected || storing || cleanPdf() || !/^(CANVAS|INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) {
+        if (info.prefix === 'pdfcraft' || expected || storing || !/^(CANVAS|INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) {
           e.preventDefault();
           e.stopImmediatePropagation();
           if (!asking && !e.repeat) personSaves();
@@ -347,6 +371,13 @@
   }
 
   function keeper() {
+    // (PdfCraft says nothing when there is nothing to save, as after clicks that changed nothing. It was
+    // asked with its keys, and by now would have said that something changed.)
+    if (expected && info.prefix === 'pdfcraft' && !document.hidden && Date.now() - expected.since > 2500 && answered < expected.since
+      && edits === expected.at && !editorDirty && !notKept && !storing && !asking && !typing(frame().contentWindow)) {
+      keptEdits = expected.at;
+      arrived();
+    }
     // (One that never came: the editor didn't take the asking. A hidden tab answers when it is shown.)
     if (expected && !document.hidden && Date.now() - expected.since > 15000) arrived();
     if (held) {
@@ -422,6 +453,7 @@
       const done = (saved) => {
         box.hidden = true;
         box.onkeydown = null;
+        naming = false;
         asking = false;
         setState();
         frame().focus();
@@ -434,7 +466,11 @@
         setState();
         error.textContent = '';
         try {
-          const send = () => draftCall('save', { id: draft.id, root: place.value, dir, name: name.value, body: '1' }, new Blob([bytes]));
+          // (A keeping on its way changes the draft's stamp: waited for, or it would be taken for another tab's.)
+          const send = async () => {
+            while (keeping) await new Promise((on) => setTimeout(on, 100));
+            return draftCall('save', { id: draft.id, stamp: draft.stamp, root: place.value, dir, name: name.value, body: '1' }, new Blob([bytes]));
+          };
           let r;
           try {
             if (gone) await anew();
@@ -477,6 +513,7 @@
         }
       };
       asking = true;
+      naming = true;
       setState();
       box.hidden = false;
       name.focus();
@@ -486,7 +523,7 @@
   }
 
   /** The person's own Save of a draft: asks where, and from then on the page is that file's. */
-  async function saveDraft(m, bytes, given) {
+  async function saveDraft(m, bytes, given, asOf) {
     if (m.export === true) {
       // (No file yet to put it beside.)
       download(given.replace(/^Untitled/, say('Untitled')), bytes);
@@ -498,7 +535,7 @@
     const saved = await nameAndPlace(bytes);
     if (!saved) {
       changed = true;
-      await keep(bytes, edits);
+      await keep(bytes, asOf);
       return;
     }
     const was = draft;
@@ -518,7 +555,7 @@
       try { await app.execute('file.rename', { name: saved.name }); } catch (_) { /* (its title stays) */ }
     } else {
       leaving = true;
-      location.replace('/edit?' + new URLSearchParams({ root: saved.root, path: saved.path, saved: was.lang || 'en' }));
+      location.replace('/edit?' + new URLSearchParams({ root: saved.root, path: saved.path, saved: was.lang || 'en', ...(saved.other ? { other: '1' } : {}) }));
       return;
     }
     try {
@@ -534,7 +571,7 @@
     toEditor({ type: info.prefix + ':saved', name: saved.name });
     setState();
     const at = ['nl', 'de', 'fr', 'es'].indexOf(was.lang);
-    toast((at >= 0 ? WORDS.Saved[at] : 'Saved') + ' "' + saved.name + '"');
+    toast((at >= 0 ? WORDS.Saved[at] : 'Saved') + ' "' + saved.name + '"' + (saved.other ? '. ' + say(NEWER) : ''));
   }
 
   // ───────── showing ─────────
@@ -577,7 +614,9 @@
 
   function draftState() {
     let state = 'unsaved';
-    let text = say(!changed ? 'Not saved yet' : unkept() ? 'Not kept yet' : 'Kept as unsaved');
+    // (PdfCraft's text box is only kept once it is finished: said, so that it isn't waited for.)
+    const box = !!info && info.prefix === 'pdfcraft' && opened && !!frame().contentWindow && typing(frame().contentWindow);
+    let text = say(!changed ? 'Not saved yet' : !unkept() ? 'Kept as unsaved' : box ? 'Not kept yet: finish the text box' : 'Not kept yet');
     if (asking) {
       state = 'asking';
       text = say('Not saved yet');
@@ -898,7 +937,7 @@
     }
     const given = String(m.name || '').split(/[\\/]/).pop().trim() || current.name;
     if (draft) {
-      await saveDraft(m, bytes, given);
+      await saveDraft(m, bytes, given, askedAt);
       return;
     }
     // An old .doc, .xls or .ppt is never written over with a file of the newer kind under its old name (a
@@ -1151,12 +1190,15 @@
 
   // (A draft nothing was done in is thrown away when its tab goes.)
   // (The server decides: one that anything was ever kept in stays.)
+  // (Back on the line: what couldn't be stored goes at once.)
+  window.addEventListener('online', () => { if (held) held.when = 0; });
+
   window.addEventListener('pagehide', () => {
     if (draft && !changed && opened) draftCall('drop', { id: draft.id, untouched: '1' }, '', { keepalive: true }).catch(() => {});
   });
 
   window.addEventListener('beforeunload', (e) => {
-    if (!leaving && (draft ? unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed)) {
+    if (!leaving && (draft ? naming || unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed)) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -1174,7 +1216,8 @@
     const lang = params.get('saved');
     if (!lang || !current) return;
     const at = ['nl', 'de', 'fr', 'es'].indexOf(lang);
-    toast((at >= 0 ? WORDS.Saved[at] : 'Saved') + ' "' + current.name + '"');
+    const newer = params.get('other') && at >= 0 ? WORDS[NEWER][at] : params.get('other') ? NEWER : '';
+    toast((at >= 0 ? WORDS.Saved[at] : 'Saved') + ' "' + current.name + '"' + (newer ? '. ' + newer : ''));
     history.replaceState(null, '', '/edit?' + new URLSearchParams({ root: current.root, path: current.path }));
   });
 })();
