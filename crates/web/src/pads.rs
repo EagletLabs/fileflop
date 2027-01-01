@@ -21,6 +21,8 @@ const BOTH_FROM: f32 = 620.0;
 const HISTORY_WIDTH: f32 = 250.0;
 /// A history that is shown is asked for again this long after the last time, when others changed the pad.
 const HISTORY_AGAIN: Duration = Duration::from_secs(5);
+/// Below this width a narrow pad has two top lines.
+const STACK_UNDER: f32 = 520.0;
 /// The line under the text: undo and redo, and the count of words.
 const FOOT: f32 = 32.0;
 /// An edit the server didn't confirm within this time is asked after.
@@ -1411,6 +1413,9 @@ impl FileflopApp {
         let split = self.pads.split_now;
         let narrow = self.narrow || split;
         let can_split = !self.narrow && !split;
+        // Too little room for one top line (beside the files, or on a phone): what is done with the pad gets
+        // a line of its own above the title. (One line would push the text off the screen's left edge.)
+        let stacked = split || (narrow && ui.available_width() < STACK_UNDER);
         let (mut to_split, mut to_full, mut hide) = (false, false, false);
         let may_download = self.may().download;
         let mut download = false;
@@ -1442,16 +1447,17 @@ impl FileflopApp {
         if !split && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             pad.find.focus = true;
         }
-        // Beside the files the room is small: what is done with the pad has a line of its own above the title.
-        if split {
+        if stacked {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(RichText::new(t("Scratchpad")).font(font(12.5)).color(pal.faint));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    hide = icon_button(ui, Icon::Close, t("Close the Scratchpad here (the button in the side list opens it)"), &pal, false, true).clicked();
-                    to_full = icon_button(ui, Icon::Open, t("The whole view for the Scratchpad"), &pal, false, true).clicked();
-                    ui.add_space(6.0);
+                    if split {
+                        hide = icon_button(ui, Icon::Close, t("Close the Scratchpad here (the button in the side list opens it)"), &pal, false, true).clicked();
+                        to_full = icon_button(ui, Icon::Open, t("The whole view for the Scratchpad"), &pal, false, true).clicked();
+                        ui.add_space(6.0);
+                    }
                     if owner {
                         remove = icon_button(ui, Icon::Trash, t("Remove this pad"), &pal, false, true).clicked();
                         share = may_share && icon_button(ui, Icon::People, t("Share with people…"), &pal, !info.shared_with.is_empty(), true).clicked();
@@ -1472,7 +1478,7 @@ impl FileflopApp {
             if narrow && !split && icon_button(ui, Icon::Left, t("All pads"), &pal, false, true).clicked() {
                 back = true;
             }
-            let buttons = if split {
+            let buttons = if stacked {
                 // (The eye and the copy; the rest is in the line above.)
                 2.0 * 36.0 + 48.0
             } else {
@@ -1527,7 +1533,7 @@ impl FileflopApp {
                     ui.ctx().copy_text(pad.editor.clone());
                     copied = true;
                 }
-                if !split {
+                if !stacked {
                     if owner {
                         remove = icon_button(ui, Icon::Trash, t("Remove this pad"), &pal, false, true).clicked();
                         share = may_share && icon_button(ui, Icon::People, t("Share with people…"), &pal, !info.shared_with.is_empty(), true).clicked();
