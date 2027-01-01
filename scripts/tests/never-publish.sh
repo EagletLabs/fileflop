@@ -65,6 +65,13 @@ echo 'banana banana' > a.txt; save a; all; is "only inside the harmless text" 0
 list 'otter\nheron => the heron\notter => superotterly\n'; echo 'superotterly' > a.txt; save a
 all; is "two lines for one word" 0
 
+repo; echo superotterly > a.txt; save a; list 'otter\n'
+allowing() { printf "$@" > plans/never-publish-allow.txt; }
+allowing '# c\r\notter => superotterly\r\n'; all; is "allowed by the second file" 0 "(1 words)"
+allowing 'heron => the heron\n'; all; is "an allowance for a word not listed adds none" 1 '"otter"' 'heron'
+allowing 'superotterly\n'; all; is "only allowances in the second file" 2 'every line has to be'
+allowing 'otter => violet\n'; all; is "a wrong allowance names its file and line" 2 'never-publish-allow.txt, line 1'
+
 # ---- Where it looks ------------------------------------------------------------------------------------------
 repo; list 'bluefalcon\n'
 mkdir docs; echo x > docs/BlueFalcon.md; save "add"; all; is "a file name" 1 'names of the tracked files'

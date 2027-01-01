@@ -202,6 +202,9 @@ heron => sheronda
 - `word => harmless text` allows that word, and no other, where it lies wholly inside that text. The text has to
   hold the word and be longer than it, capitals don't count, and a word may have several such lines. Every other
   word still searches the text as it is, so an allowance can't hide it. To drop a word, comment out all its lines.
+- Such allowances may also stand in a second file, `plans/never-publish-allow.txt`, so that the list itself stays
+  only words. It takes `word => harmless text` lines and comments, nothing else; a line for a word the list doesn't
+  have does nothing.
 
 **Searched:** the files tracked at the commit and their names, the commit messages (with author and committer) since
 the last release tag, the release notes, both platforms' programs and page programs, and Fileflop's own text files in

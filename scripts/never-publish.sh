@@ -18,6 +18,7 @@ set -euo pipefail
 export LC_ALL=C
 
 LIST_NAME=plans/never-publish.txt
+ALLOW_NAME=plans/never-publish-allow.txt   # optional: `word => harmless text` lines for words of the list
 MIN=4       # shorter words turn up by chance in programs and compressed files
 SHOWN=3     # places shown for each word
 
@@ -47,13 +48,13 @@ trap 'rm -rf "$WORK"' EXIT
 # ---- The list ------------------------------------------------------------------------------------------------
 # One word per line; `#` starts a comment line; `word => harmless text` lets that word, and only it, stand inside
 # that text. Messages about a wrong line give its number, never what it says.
-if [ -e "$LIST" ]; then
-    [ -f "$LIST" ] && [ -r "$LIST" ] || bad "$LIST_NAME can't be read"
-    [ "$(tr -d '\000' < "$LIST" | wc -c)" -eq "$(wc -c < "$LIST")" ] || bad "$LIST_NAME isn't plain text (UTF-16?)"
+rules_of() { # rules_of <name of the file>: prints <word> TAB <harmless text, or empty> for each line
+    [ -f "$TOP/$1" ] && [ -r "$TOP/$1" ] || bad "$1 can't be read"
+    [ "$(tr -d '\000' < "$TOP/$1" | wc -c)" -eq "$(wc -c < "$TOP/$1")" ] || bad "$1 isn't plain text (UTF-16?)"
     # (A lone CR ends a line too; a CR before LF then only leaves an empty line, so it is taken away first.)
-    sed $'s/\r$//' "$LIST" | tr '\r' '\n' | tr 'A-Z' 'a-z' | awk -v min="$MIN" -v name="$LIST_NAME" '
+    sed $'s/\r$//' "$TOP/$1" | tr '\r' '\n' | tr 'A-Z' 'a-z' | awk -v min="$MIN" -v name="$1" '
         function trim(s) { sub(/^[ \t\f\v]+/, "", s); sub(/[ \t\f\v]+$/, "", s); return s }
-        function wrong(why) { printf "never-publish: %s, line %d: %s\n", name, NR, why > "/dev/stderr"; failed = 1; exit 2 }
+        function wrong(why) { printf "never-publish: %s, line %d: %s\n", name, NR, why > "/dev/stderr"; exit 2 }
         NR == 1 { sub(/^\357\273\277/, "") }
         {
             line = trim($0)
@@ -70,8 +71,17 @@ if [ -e "$LIST" ]; then
             if (length(word) < min) wrong("shorter than " min " characters: it would be found by chance")
             print word "\t" harmless
         }
-    ' > "$WORK/rules" || exit 2
+    ' || exit 2
+}
+if [ -e "$LIST" ]; then
+    rules_of "$LIST_NAME" > "$WORK/rules"
     cut -f1 "$WORK/rules" | awk '!seen[$0]++' > "$WORK/words"
+    if [ -e "$TOP/$ALLOW_NAME" ]; then
+        rules_of "$ALLOW_NAME" > "$WORK/allow"
+        # Only allowances: a line without `=>` is refused, and one for a word the list doesn't have does nothing.
+        awk -F '\t' '$2 == "" { exit 1 }' "$WORK/allow" || bad "$ALLOW_NAME: every line has to be word => harmless text"
+        awk -F '\t' 'FILENAME == ARGV[1] { listed[$1] = 1; next } $1 in listed' "$WORK/words" "$WORK/allow" >> "$WORK/rules"
+    fi
 fi
 
 HAVE_LIST=1
