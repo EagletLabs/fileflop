@@ -369,7 +369,7 @@ mod tests {
         let mount = fileflop_shared::api::RemoteInfo { id: "m".into(), name: "Server".into(), writable: true, kind: MountKind::Ftp };
         app.remote = Some(crate::app::Remote { mount, path: String::new(), entries: Vec::new(), loading: false, error: None, selected: None });
         let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        let mut run = |app: &mut FileflopApp, key| {
+        let run = |app: &mut FileflopApp, key| {
             let input = egui::RawInput { events: vec![press(key)], ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 app.remote_page(ui);
