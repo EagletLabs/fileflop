@@ -1769,7 +1769,7 @@ fn list_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal, now: f64) -> Option<Press> {
     // (Never so high that the card leaves the window.)
     let most = LIST.min(ui.ctx().content_rect().height() * 0.4).max(ROW);
     let rows = std::mem::take(&mut b.rows);
-    let shown = egui::ScrollArea::vertical().id_salt(("upload-list", b.id)).max_height(most).auto_shrink([false, true]).show_rows(ui, ROW, rows.len(), |ui, range| {
+    let shown = egui::ScrollArea::vertical().id_salt(("upload-list", b.id)).max_height(most).min_scrolled_height(most).auto_shrink([false, true]).show_rows(ui, ROW, rows.len(), |ui, range| {
         for &i in &rows[range] {
             let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::hover());
             if let Some(p) = file_row(ui, b, i, row, pal, now) {
@@ -1796,11 +1796,11 @@ fn file_row(ui: &mut Ui, b: &Batch, i: usize, row: egui::Rect, pal: &Pal, now: f
     if let Some((label, asks)) = what {
         let width = text_width(ui.painter(), label, font(13.5)) + 26.0;
         let at = egui::Rect::from_min_size(egui::pos2(row.right() - width, row.top() + 6.0), egui::vec2(width, 32.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(at).id_salt(("upload-file", b.id, i)), |ui| {
-            if soft_button(ui, label, None, pal, false).clicked() {
-                press = Some(asks);
-            }
-        });
+        // (A child that takes no room of its own: the row has its room already, and the next row comes after it.)
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("upload-file", b.id, i)));
+        if soft_button(&mut child, label, None, pal, false).clicked() {
+            press = Some(asks);
+        }
         right = at.left() - 8.0;
     }
     // The name, and the folder it is in (a folder dropped can hold the same name many times).
@@ -2065,6 +2065,25 @@ mod tests {
 
     fn whole() -> Rc<RefCell<Whole>> {
         Rc::new(RefCell::new(Whole { batch: 0, i: 0, url: String::new(), file: Body::Empty, again: true, failed: 0, now: None, reported: None, stopped: false, done: None, later: Rc::new(|_| {}) }))
+    }
+
+    #[test]
+    fn each_row_of_the_list_has_its_own_room() {
+        let ctx = egui::Context::default();
+        let pal = FileflopApp::new(&ctx).pal;
+        let mut b = batch(&[1, 2, 3]);
+        b.states = vec![State::Failed("No room.".into()); 3];
+        let mut high = 0.0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let top = ui.cursor().top();
+                list_ui(ui, &mut b, &pal, 0.0);
+                high = ui.min_rect().bottom() - top;
+            });
+            out.textures_delta.clear();
+        }
+        // (The buttons of the rows once pulled each next row up over the one before it.)
+        assert!(high >= 3.0 * ROW, "{high}");
     }
 
     #[test]
