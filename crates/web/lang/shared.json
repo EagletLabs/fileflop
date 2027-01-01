@@ -592,5 +592,53 @@
     "de": "{n} sind nicht mehr in den Gruppen des Verzeichnisses: {names}.",
     "fr": "{n} ne sont plus dans les groupes de l'annuaire : {names}.",
     "es": "{n} ya no están en los grupos del directorio: {names}."
+  },
+  "a folder": {
+    "nl": "een map",
+    "de": "ein Ordner",
+    "fr": "un dossier",
+    "es": "una carpeta"
+  },
+  "a file": {
+    "nl": "een bestand",
+    "de": "eine Datei",
+    "fr": "un fichier",
+    "es": "un archivo"
+  },
+  "a text file": {
+    "nl": "een tekstbestand",
+    "de": "eine Textdatei",
+    "fr": "un fichier texte",
+    "es": "un archivo de texto"
+  },
+  "a document": {
+    "nl": "een document",
+    "de": "ein Dokument",
+    "fr": "un document",
+    "es": "un documento"
+  },
+  "a spreadsheet": {
+    "nl": "een rekenblad",
+    "de": "eine Tabelle",
+    "fr": "un tableur",
+    "es": "una hoja de cálculo"
+  },
+  "a presentation": {
+    "nl": "een presentatie",
+    "de": "eine Präsentation",
+    "fr": "une présentation",
+    "es": "una presentación"
+  },
+  "a PDF": {
+    "nl": "een PDF",
+    "de": "eine PDF",
+    "fr": "un PDF",
+    "es": "un PDF"
+  },
+  "a drawing": {
+    "nl": "een tekening",
+    "de": "eine Zeichnung",
+    "fr": "un dessin",
+    "es": "un dibujo"
   }
 }

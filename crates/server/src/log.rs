@@ -326,6 +326,21 @@ pub fn described(user: &User, place: &str, path: &str, what: &str) {
     write(&e);
 }
 
+/// What "New" made, by the name's ending (a name without one gets ".txt"). The page translates these
+/// (`LogEvent::sentence`).
+fn kind_made(name: &str) -> &'static str {
+    match crate::model::ext_of(name).as_str() {
+        "docx" => "a document",
+        "xlsx" => "a spreadsheet",
+        "pptx" => "a presentation",
+        "pdf" => "a PDF",
+        "excalidraw" => "a drawing",
+        "" => "a text file",
+        _ if crate::editors::is_text(name) => "a text file",
+        _ => "a file",
+    }
+}
+
 /// What an operation on files will be noted as, made before it runs (a link's path is found by its token
 /// here, and never the token written). None: not noted (stars, tags and notes).
 pub fn of_op(app: &App, user: &User, root: &str, op: &Op) -> Option<LogEvent> {
@@ -346,7 +361,7 @@ pub fn of_op(app: &App, user: &User, root: &str, op: &Op) -> Option<LogEvent> {
         Op::Zip { paths, name } => with_paths(LogEvent { detail: "a zip file".into(), to: name.trim().to_string(), ..e }, all(paths)),
         Op::Unzip { path, .. } => with_paths(LogEvent { detail: "unzipped".into(), ..e }, [clean(&path.to_string_lossy())]),
         Op::NewFolder { dir, name } => with_paths(LogEvent { detail: "a folder".into(), ..e }, [clean(&format!("{}/{}", dir.to_string_lossy(), name.trim()))]),
-        Op::NewNote { dir, name } => with_paths(LogEvent { detail: "a text file".into(), ..e }, [clean(&format!("{}/{}", dir.to_string_lossy(), name.trim()))]),
+        Op::NewNote { dir, name } => with_paths(LogEvent { detail: kind_made(name.trim()).into(), ..e }, [clean(&format!("{}/{}", dir.to_string_lossy(), name.trim()))]),
         Op::Restore { id } => {
             let from = meta().trash.into_iter().find(|t| t.id == *id).map(|t| clean(&t.from)).unwrap_or_default();
             with_paths(LogEvent { kind: LogKind::Restore, ..e }, [from])

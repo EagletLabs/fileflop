@@ -16,6 +16,8 @@ fn shown_words_follow_the_language_and_kept_ones_do_not() {
         ("Folder", "Ordner"),
         ("Sign-ins", "Anmeldungen"),
         ("Renamed", "Umbenannt"),
+        ("Made", "Angelegt"),
+        ("a PDF", "eine PDF"),
         ("to \"{name}\"", "in „{name}“"),
         ("Test mail", "Testmail"),
         ("Mounted folder", "Eingebundener Ordner"),
@@ -37,6 +39,9 @@ fn shown_words_follow_the_language_and_kept_ones_do_not() {
     e.paths = vec!["/a.txt".into()];
     e.to = "b.txt".into();
     assert_eq!((e.sentence(), e.object()), ("Umbenannt".to_string(), "/a.txt in „b.txt“".to_string()));
+    let mut made = LogEvent::new(LogKind::Made);
+    made.detail = "a PDF, with the key \"x\"".into();
+    assert_eq!(made.sentence(), "Angelegt (eine PDF, with the key \"x\")");
     assert_eq!(words::look(fileflop_shared::pad::OWNERS_ONLY), "Nur der Besitzer dieser Notiz kann das tun.");
 
     // Kept, sent or compared: as written.
