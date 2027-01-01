@@ -242,16 +242,18 @@ pub fn upload_noting(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<(S
                     let left = temp.done(m, false);
                     Err(with(none(), left))
                 }
-                Ok(ftp::Sent::NoRename(why)) => {
+                Ok(ftp::Sent::NoRename { gone }) => {
                     let left = temp.done(m, false);
                     match ftp::upload_direct(&m.ftp, from, &mut candidates(m, dir, name)) {
                         Ok(Some(shown)) => {
                             // (Only now is it sure that renaming was the trouble, not the name.)
-                            remember_no_rename(m);
+                            if !gone {
+                                remember_no_rename(m, left.is_some());
+                            }
                             Ok((shown, left))
                         }
                         Ok(None) => Err(with(none(), left)),
-                        Err(_) => Err(with(why, left)),
+                        Err(why) => Err(with(why, left)),
                     }
                 }
                 Err(why) => {
@@ -307,9 +309,21 @@ fn candidates<'a>(m: &'a Mount, dir: &'a str, name: &'a str) -> impl FnMut() -> 
 // Accounts that may not rename
 // ---------------------------------------------------------------------------------------------
 
-/// The FTP places found not to let this account rename, as "id|host|port|user|folder": changed settings ask
-/// again. Kept beside the notes of temporary files, so a restart doesn't leave one more file on such a server.
-static NO_RENAME: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+/// The FTP places found not to let this account rename. Kept beside the notes of temporary files, so a restart
+/// doesn't leave one more file on such a server.
+static NO_RENAME: std::sync::Mutex<Option<Vec<Mark>>> = std::sync::Mutex::new(None);
+
+/// One such place, as "id|host|port|user|folder" (changed settings ask again), and until when it is believed
+/// (seconds since 1970): one refusal can be a passing one, and rights are put right.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Mark {
+    place: String,
+    until: u64,
+}
+
+/// A new try costs one file sent twice; where the temporary file can't be removed, it also leaves one.
+const ASK_AGAIN: u64 = 24 * 60 * 60;
+const ASK_AGAIN_LEAVING: u64 = 30 * 24 * 60 * 60;
 
 fn no_rename_key(m: &Mount) -> String {
     format!("{}|{}|{}|{}|{}", m.id, m.ftp.host, m.ftp.port, m.ftp.user, m.ftp.dir)
@@ -320,18 +334,28 @@ fn no_rename_path() -> PathBuf {
     left_dir().join("cannot.rename")
 }
 
-fn no_rename<R>(f: impl FnOnce(&mut Vec<String>) -> R) -> R {
+fn no_rename<R>(f: impl FnOnce(&mut Vec<Mark>) -> R) -> R {
     let mut kept = NO_RENAME.lock().unwrap_or_else(|e| e.into_inner());
-    f(kept.get_or_insert_with(|| crate::store::own_json::<Vec<String>>(&no_rename_path()).unwrap_or_default()))
+    f(kept.get_or_insert_with(|| crate::store::own_json::<Vec<Mark>>(&no_rename_path()).unwrap_or_default()))
+}
+
+fn since_1970() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn cannot_rename(m: &Mount) -> bool {
-    no_rename(|all| all.contains(&no_rename_key(m)))
+    let (place, now) = (no_rename_key(m), since_1970());
+    no_rename(|all| all.iter().any(|k| k.place == place && k.until > now))
 }
 
-fn remember_no_rename(m: &Mount) {
+/// `leaves`: a try to rename left a file on the server that can't be removed.
+fn remember_no_rename(m: &Mount, leaves: bool) {
+    let (place, now) = (no_rename_key(m), since_1970());
+    let (long, words) = if leaves { (ASK_AGAIN_LEAVING, "30 days") } else { (ASK_AGAIN, "a day") };
+    eprintln!("fileflop: storage \"{}\" refused to rename an uploaded file; for {words} uploads there go straight to their own name", m.name);
     no_rename(|all| {
-        all.push(no_rename_key(m));
+        all.retain(|k| k.place != place && k.until > now);
+        all.push(Mark { place, until: now + long });
         let _ = crate::store::write_own_json(&no_rename_path(), all);
     });
 }
@@ -340,11 +364,29 @@ fn remember_no_rename(m: &Mount) {
 pub fn may_rename_again(id: &str) {
     no_rename(|all| {
         let before = all.len();
-        all.retain(|k| !k.starts_with(&format!("{id}|")));
+        all.retain(|k| !k.place.starts_with(&format!("{id}|")));
         if all.len() != before {
             let _ = crate::store::write_own_json(&no_rename_path(), all);
         }
     });
+}
+
+/// (For tests: as if `by` had gone by since the marks of this place were made.)
+#[cfg(test)]
+pub fn test_age_marks(m: &Mount, by: std::time::Duration) {
+    let place = no_rename_key(m);
+    no_rename(|all| all.iter_mut().filter(|k| k.place == place).for_each(|k| k.until -= by.as_secs()));
+}
+
+/// (For tests: a mark for the place of this id, and whether one is there.)
+#[cfg(test)]
+pub fn test_mark(id: &str) {
+    no_rename(|all| all.push(Mark { place: format!("{id}|"), until: since_1970() + ASK_AGAIN }));
+}
+
+#[cfg(test)]
+pub fn test_marked(id: &str) -> bool {
+    no_rename(|all| all.iter().any(|k| k.place.starts_with(&format!("{id}|"))))
 }
 
 // ---------------------------------------------------------------------------------------------

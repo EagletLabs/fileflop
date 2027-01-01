@@ -197,8 +197,8 @@ pub enum Sent {
     /// No name of those tried was free; it is still under the temporary one.
     NoName,
     /// The server refused to give it its name: this account may not rename, or the name is one it won't take.
-    /// It is still under the temporary one.
-    NoRename(String),
+    /// `gone`: the temporary file isn't there any more, so the refusal says nothing of the account.
+    NoRename { gone: bool },
 }
 
 /// Sends a local file to the server under the temporary name `temp`, then renames it to the first name of
@@ -210,7 +210,7 @@ pub fn upload(target: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -
     // (The name a rename is asking for: an answer that gets lost leaves it unknown whether it was done.)
     let mut renaming: Option<(String, String)> = None;
     let sent = session(target, |ftp| {
-        store(ftp, &temp, &mut file)?;
+        store(ftp, &temp, &mut file, &mut || {})?;
         while let Some(c) = next() {
             let item = item_path(target, &c.path).map_err(Fail::Said)?;
             let other = c.other.as_deref().map(|o| item_path(target, o)).transpose().map_err(Fail::Said)?;
@@ -227,8 +227,11 @@ pub fn upload(target: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -
                     if taken(ftp, &item)? {
                         continue;
                     }
-                    let why = Fail::Ftp(FtpError::UnexpectedResponse(answer), "The FTP server did not take the file: it could not be renamed there.");
-                    return Ok(Sent::NoRename(words(why)));
+                    return Ok(Sent::NoRename { gone: !taken(ftp, &temp)? });
+                }
+                Err(FtpError::UnexpectedResponse(answer)) => {
+                    renaming = None;
+                    return Err(Fail::Ftp(FtpError::UnexpectedResponse(answer), "The FTP server could not give the file its name just now. Try again."));
                 }
                 Err(error) => return Err(said_no("The connection to the FTP server was lost while the file got its name.")(error)),
             }
@@ -257,8 +260,8 @@ pub fn upload_direct(target: &Target, from: &Path, next: &mut dyn FnMut() -> Opt
             if taken(ftp, &item)? || other.map(|o| taken(ftp, &o)).transpose()? == Some(true) {
                 continue;
             }
-            started = Some((item.clone(), c.shown.clone()));
-            store(ftp, &item, &mut file)?;
+            // (Only what the server took is removed after: never a file something else put there.)
+            store(ftp, &item, &mut file, &mut || started = Some((item.clone(), c.shown.clone())))?;
             return Ok(Some(c.shown));
         }
         Ok(None)
@@ -277,10 +280,11 @@ fn to_send(from: &Path) -> Result<fs::File, String> {
         .ok_or_else(|| CANT_READ.to_string())
 }
 
-/// STOR: the whole of `file` to `item`.
-fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File) -> Result<(), Fail> {
+/// STOR: the whole of `file` to `item`. `took`: told when the server has agreed to take it.
+fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File, took: &mut dyn FnMut()) -> Result<(), Fail> {
     let no = said_no("The FTP server did not take the file. You may not be allowed to put files there.");
     let mut data = ftp.put_with_stream(item).map_err(&no)?;
+    took();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let count = match file.read(&mut buffer) {
@@ -830,7 +834,7 @@ pub(crate) mod tests {
             let _ = discard(t, &temp);
         }
         match sent? {
-            Sent::NoRename(why) => Err(why),
+            Sent::NoRename { .. } => Err("refused to rename".to_string()),
             s => Ok(matches!(s, Sent::As(_))),
         }
     }
@@ -898,11 +902,18 @@ pub(crate) mod tests {
         no_delete: bool,
         /// RNTO renames and then the connection is gone, without an answer.
         lose_rename: bool,
+        /// One RNFR is refused; with `vanish` the file is taken away just then.
+        refuse_once: Arc<AtomicBool>,
+        vanish: bool,
+        /// A STOR to a name that isn't a temporary one: refused just as something else puts a file there, or
+        /// broken off half way.
+        refuse_direct: bool,
+        break_direct: bool,
     }
 
     impl Setup {
         fn new(feat: Feat) -> Setup {
-            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false }
+            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false, refuse_once: Default::default(), vanish: false, refuse_direct: false, break_direct: false }
         }
     }
 
@@ -1126,6 +1137,12 @@ pub(crate) mod tests {
                     // A refusal that doesn't say why, as some servers give.
                     _ => self.say("550 Remove directory operation failed."),
                 },
+                "RNFR" if self.setup.refuse_once.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                    if let (true, Some((_, real))) = (self.setup.vanish, self.find(argument)) {
+                        let _ = fs::remove_file(real);
+                    }
+                    self.say("550 Being used by another process.")
+                }
                 "RNFR" | "RNTO" if self.setup.busy_rename => self.say("450 Not now."),
                 "RNFR" | "RNTO" if self.setup.no_rename => self.say("550 Permission denied."),
                 "DELE" if self.setup.no_delete => self.say("550 Permission denied."),
@@ -1329,20 +1346,26 @@ pub(crate) mod tests {
                 }
                 _ => return self.say("553 Can't put a file there"),
             };
+            let direct = !real.file_name().is_some_and(|n| crate::remote::is_temporary(&n.to_string_lossy()));
+            if direct && self.setup.refuse_direct {
+                let _ = fs::write(&real, b"theirs");
+                return self.say("550 Permission denied.");
+            }
+            let breaks = self.setup.break_stor || direct && self.setup.break_direct;
             if !self.say("150 Send the file") {
                 return false;
             }
             let Some(mut data) = self.data() else { return self.say("425 No data connection") };
             let mut bytes = Vec::new();
             let read = data.read_to_end(&mut bytes).is_ok();
-            if self.setup.break_stor {
+            if breaks {
                 bytes.truncate(bytes.len() / 2);
             }
             if !read || fs::write(&real, &bytes).is_err() {
                 return self.say("451 Could not store the file");
             }
             drop(data);
-            if self.setup.break_stor {
+            if breaks {
                 return self.say("426 Transfer aborted");
             }
             if let Some(time) = self.setup.stall_stor {
@@ -1737,6 +1760,90 @@ pub(crate) mod tests {
         }
     }
 
+    /// One refusal of a rename doesn't take the protection away for good, and a file that is gone when it is to
+    /// be renamed says nothing of the account.
+    #[test]
+    fn what_is_known_of_an_account_that_may_not_rename_runs_out() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        use std::sync::atomic::Ordering;
+        const HOUR: Duration = Duration::from_secs(60 * 60);
+        let local = TempDir::new("marks");
+        let from = local.path().join("new");
+        fs::write(&from, b"second").unwrap();
+        let mount = |id: &str, server: &Server| Mount { id: id.into(), name: "Server".into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp: server.target(), s3: Default::default(), smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+        let renames = |server: &Server| server.commands.lock().unwrap().iter().filter(|c| c.starts_with("RNFR")).count();
+        let sends = |m: &Mount, name: &str| remote::upload(m, &from, "", name).unwrap();
+
+        // A good account, refused once: a day later the temporary name is used again.
+        let once = Arc::new(AtomicBool::new(false));
+        let mut setup = Setup::new(Feat::Mlsd);
+        setup.refuse_once = once.clone();
+        let server = Server::start(setup);
+        let m = mount("marks-once", &server);
+        once.store(true, Ordering::SeqCst);
+        sends(&m, "a");
+        sends(&m, "b");
+        assert_eq!(renames(&server), 1, "straight to the name");
+        remote::test_age_marks(&m, 23 * HOUR);
+        sends(&m, "c");
+        assert_eq!(renames(&server), 1);
+        remote::test_age_marks(&m, 2 * HOUR);
+        sends(&m, "d");
+        sends(&m, "e");
+        assert_eq!(renames(&server), 3);
+
+        // The temporary file taken away just then: sent all the same, nothing remembered.
+        let once = Arc::new(AtomicBool::new(false));
+        let mut setup = Setup::new(Feat::Mlsd);
+        (setup.refuse_once, setup.vanish) = (once.clone(), true);
+        let server = Server::start(setup);
+        let m = mount("marks-gone", &server);
+        once.store(true, Ordering::SeqCst);
+        sends(&m, "a");
+        assert_eq!(fs::read(server.dir().join("a")).unwrap(), b"second");
+        sends(&m, "b");
+        assert_eq!(renames(&server), 2);
+
+        // Where a try leaves a file behind: 30 days.
+        let mut setup = Setup::new(Feat::Mlsd);
+        (setup.no_rename, setup.no_delete) = (true, true);
+        let server = Server::start(setup);
+        let m = mount("marks-leaving", &server);
+        sends(&m, "a");
+        remote::test_age_marks(&m, 29 * 24 * HOUR);
+        sends(&m, "b");
+        assert_eq!(renames(&server), 1);
+        remote::test_age_marks(&m, 2 * 24 * HOUR);
+        sends(&m, "c");
+        assert_eq!(renames(&server), 2);
+    }
+
+    /// A straight send: a file something else put there as it was refused stays, and one broken off that can't
+    /// be removed is spoken of, also the very first time.
+    #[test]
+    fn a_straight_send_removes_only_what_the_server_took_and_speaks_of_a_half_file() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        let local = TempDir::new("straight");
+        let from = local.path().join("new");
+        fs::write(&from, vec![7u8; 100_000]).unwrap();
+        let mount = |id: &str, server: &Server| Mount { id: id.into(), name: "Server".into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp: server.target(), s3: Default::default(), smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+
+        let mut setup = Setup::new(Feat::Mlsd);
+        (setup.no_rename, setup.refuse_direct) = (true, true);
+        let server = Server::start(setup);
+        assert!(remote::upload(&mount("straight-refused", &server), &from, "", "a.bin").is_err());
+        assert_eq!(fs::read(server.dir().join("a.bin")).unwrap(), b"theirs");
+
+        let mut setup = Setup::new(Feat::Mlsd);
+        (setup.no_rename, setup.no_delete, setup.break_direct) = (true, true, true);
+        let server = Server::start(setup);
+        let why = remote::upload(&mount("straight-half", &server), &from, "", "a.bin").unwrap_err();
+        assert!(why.contains("A half file \"a.bin\" may be left"), "{why}");
+        assert!(why.contains("fileflop-unfinished-"), "{why}");
+    }
+
     /// "Not now" to a rename is no "never": the next upload tries the temporary name again.
     #[test]
     fn a_rename_refused_for_the_moment_is_not_remembered() {
@@ -1750,7 +1857,8 @@ pub(crate) mod tests {
         fs::write(&from, b"second").unwrap();
         let m = Mount { id: "busy".into(), name: "Server".into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp: server.target(), s3: Default::default(), smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
         for _ in 0..2 {
-            assert!(remote::upload(&m, &from, "", "a.bin").is_err());
+            let why = remote::upload(&m, &from, "", "a.bin").unwrap_err();
+            assert!(why.starts_with("The FTP server could not give the file its name just now."), "{why}");
         }
         assert_eq!(fs::read_dir(server.dir()).unwrap().count(), 0);
     }

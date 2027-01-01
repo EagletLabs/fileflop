@@ -2106,6 +2106,7 @@ fn admin_post(mut req: Request, app: &App, user: &User) {
     let rebuild = matches!(body, AdminOp::RebuildSearch);
     let search_change = rebuild || matches!(body, AdminOp::SetSearch { .. });
     let new_password = if let AdminOp::SetPassword { id, .. } = &body { Some(id.clone()) } else { None };
+    let edited = if let AdminOp::EditMount { id, .. } = &body { Some(id.clone()) } else { None };
     let from = crate::log::address(&req);
     let r: Result<(), Answer> = (|| {
         if let Some(r) = crate::control::admin_op(app, user, &body) {
@@ -2284,10 +2285,7 @@ fn admin_post(mut req: Request, app: &App, user: &User) {
                 crate::mount_edit::connection(&a, &mut m, &n, admin)?;
                 a.mounts.push(m);
             }
-            AdminOp::EditMount { id, mount } => {
-                crate::remote::may_rename_again(&id);
-                crate::mount_edit::edit(&mut a, user, &id, mount)?
-            }
+            AdminOp::EditMount { id, mount } => crate::mount_edit::edit(&mut a, user, &id, mount)?,
             AdminOp::RemovePlace { id, section } => {
                 if section {
                     only_admin()?;
@@ -2509,6 +2507,10 @@ fn admin_post(mut req: Request, app: &App, user: &User) {
         }
         a.save().map_err(|e| problem(500, &format!("The accounts couldn't be saved: {e}")))
     })();
+    // (Only a change that went through asks again whether the account may rename: anyone signed in can try one.)
+    if let (Some(id), true) = (&edited, r.is_ok()) {
+        crate::remote::may_rename_again(id);
+    }
     match r {
         Ok(()) => {
             crate::log::done(noted);
