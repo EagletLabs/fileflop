@@ -63,6 +63,8 @@ pub enum Icon {
     Pin,
     /// A globe: the languages.
     Globe,
+    /// Three dots: more of what is here.
+    More,
 }
 
 pub fn draw(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -113,6 +115,11 @@ pub fn draw(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     };
 
     match icon {
+        Icon::More => {
+            for x in [5.5, 12.0, 18.5] {
+                dot(x, 12.0, 1.6);
+            }
+        }
         Icon::Home => {
             line(&[(3.5, 11.5), (12.0, 4.0), (20.5, 11.5)]);
             line(&[(5.8, 10.0), (5.8, 19.5), (18.2, 19.5), (18.2, 10.0)]);

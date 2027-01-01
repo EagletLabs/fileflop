@@ -17,6 +17,7 @@
 mod accounts;
 mod api;
 mod authors;
+mod blank;
 mod ca;
 mod collection_share;
 mod collections;

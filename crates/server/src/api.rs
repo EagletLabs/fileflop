@@ -1173,9 +1173,13 @@ pub(crate) fn do_op(app: &App, user: &User, body: OpRequest, follow: &mut crate:
             if ops::taken(&path) {
                 return Err(bad(format!("\"{name}\" already exists here.")));
             }
-            // (A drawing starts as one, so it opens elsewhere too.)
-            let content = if fileflop_shared::api::is_drawing(&name) { fileflop_shared::api::EMPTY_DRAWING } else { "" };
-            let path = sealed::write(&path, content.as_bytes()).map_err(bad)?;
+            // (A drawing or an office file starts as one, so it opens elsewhere too.)
+            // (Not empty any more, so it must fit and is counted, as a pad saved as a file is.)
+            let content = crate::blank::content(&name);
+            let size = content.len() as u64;
+            fits(app, &p, size)?;
+            let path = sealed::write(&path, &content).map_err(bad)?;
+            crate::room::came_in(&p.base, size);
             crate::authors::made(&p.base, user, &path);
             select.push(p.virt(&path));
             String::new()

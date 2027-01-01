@@ -317,11 +317,11 @@
     "fr": "Ce dossier est vide",
     "es": "Esta carpeta está vacía"
   },
-  "Drop files here, or press New to add some.": {
-    "nl": "Zet hier bestanden neer, of druk op Nieuw om iets toe te voegen.",
-    "de": "Legen Sie hier Dateien ab, oder fügen Sie mit Neu welche hinzu.",
-    "fr": "Déposez des fichiers ici, ou appuyez sur Nouveau pour en ajouter.",
-    "es": "Suelte archivos aquí, o pulse Nuevo para añadir algunos."
+  "Drop files here, or add some under New.": {
+    "nl": "Zet hier bestanden neer, of voeg iets toe bij Nieuw.",
+    "de": "Legen Sie hier Dateien ab, oder fügen Sie unter Neu welche hinzu.",
+    "fr": "Déposez des fichiers ici, ou ajoutez-en sous Nouveau.",
+    "es": "Suelte archivos aquí, o añada algunos en Nuevo."
   },
   "Looking for pictures…": {
     "nl": "Afbeeldingen zoeken…",

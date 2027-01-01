@@ -1185,7 +1185,14 @@ impl FileflopApp {
                 Dialog::NewFile { name, ending } => {
                     title(ui, t("New file"));
                     let made = new_file_name(name, ending);
-                    let about = if fileflop_shared::api::is_drawing(&made) { t("An empty drawing in this folder. Open it to draw in it.") } else { t("An empty text file in this folder. Open it to write in it.") };
+                    let about = match crate::model::ext_of(&made).as_str() {
+                        "docx" => t("An empty document in this folder. Open it to write in it."),
+                        "xlsx" => t("An empty spreadsheet in this folder. Open it to fill it in."),
+                        "pptx" => t("A presentation of one empty slide in this folder. Open it to work on it."),
+                        "pdf" => t("A PDF of one blank page in this folder. Use \"Edit in PdfCraft\" on it to put something on the page."),
+                        _ if fileflop_shared::api::is_drawing(&made) => t("An empty drawing in this folder. Open it to draw in it."),
+                        _ => t("An empty text file in this folder. Open it to write in it."),
+                    };
                     body(ui, about);
                     let r = name_box(ui, name);
                     // Typing replaces the name and leaves the ending, except of a text file: ".txt" is added anyway,

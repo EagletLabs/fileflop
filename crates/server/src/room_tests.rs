@@ -58,6 +58,15 @@ pub(crate) fn quotas_hold(port: u16, root: &Path, home: &str, session: &str, mem
     // Admins have none.
     assert_eq!(room(session, home).limit, None);
     works("an admin", upload(&admin, home, "admin-big.bin", 1_500_000));
+    // "New" takes room too: refused in a full account, and what it makes is added to the figure.
+    refused("a new document", op(&riley, &riley_home, r#"{"NewNote":{"dir":"/","name":"new.docx"}}"#), "doesn't fit");
+    assert_eq!(set(&riley_id, r#"{"space_mb":3}"#), 200);
+    let before = room(member, &riley_home).used.unwrap();
+    works("a new presentation", op(&riley, &riley_home, r#"{"NewNote":{"dir":"/","name":"new.pptx"}}"#));
+    let after = room(member, &riley_home).used.unwrap();
+    assert_eq!(after - before, crate::blank::content("new.pptx").len() as u64);
+    works("gone again", op(&riley, &riley_home, r#"{"Delete":{"paths":["/new.pptx"]}}"#));
+    assert_eq!(set(&riley_id, "{}"), 200);
     // A pasted picture goes into the person's own files: the quota holds there too.
     let (status, _, b) = ask(port, "POST", &format!("/api/upload?root={riley_home}&dir=/&name=pasted.png&into=scratchpad"), &riley, &vec![b'p'; 600_000]);
     assert!(status == 403 && text(&b).contains("doesn't fit"), "a pasted picture: {status} {}", text(&b));

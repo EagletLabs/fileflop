@@ -524,8 +524,8 @@ discard it, also when you open another page of the panel.
 **Features** (control panel, Features) switches the Scratchpad, comments, folder upload and the update check on
 or off for everyone, admins too, and whether agents work inside documents; sharing links and editing in the browser too, which are also switched on their own pages
 (Sharing links, Previews and editors). Off is refused by the server and hidden in the page; nothing is deleted: links
-stop answering, comments and pads are kept, and all of it is back when switched on again. ("Add a folder…" in the
-New menu uploads a folder with what is inside it.)
+stop answering, comments and pads are kept, and all of it is back when switched on again. ("Add a folder…" behind
+the New box's "⋯" uploads a folder with what is inside it.)
 
 **Branding** (control panel): this Fileflop's name (1 to 40 characters) and a logo of its own (PNG or
 JPEG, at most 512 KB; kept as a small PNG), shown on the sign-in page and at the top of the sidebar, and the theme
@@ -713,12 +713,14 @@ the arrows, or Alt+Down and Alt+Up, go from one difference to the next. Nothing 
 A text file that is looked at has "Wide" (the whole width of the window) and "Wrap" (long lines over several
 rows) in its top line, beside "Copy" and "Edit"; the choice is kept.
 
-**New** in the sidebar also makes an empty text or Markdown file in the folder shown. A right click on a selection
+The **New** box in the sidebar makes an empty document (`.docx`), spreadsheet (`.xlsx`), presentation (`.pptx`), PDF,
+text file or drawing in the folder shown; its "⋯" has Markdown files, pads and folder uploads. The office and PDF
+icons work where their editor is set up. A right click on a selection
 has "New folder with these…": a new folder here, with the selection moved into it.
 
 **Drawings** (`.excalidraw` files) open in a drawing editor inside the page: shapes, arrows that stay joined to
-shapes, freehand lines, text, pictures, frames and sticky notes, with the hand-drawn look and undo. "New drawing" is
-in the menus that make new files. "Save" (Ctrl+S) writes the same kind of file that
+shapes, freehand lines, text, pictures, frames and sticky notes, with the hand-drawn look and undo. "Drawing" in the New
+box makes one. "Save" (Ctrl+S) writes the same kind of file that
 [Excalidraw](https://excalidraw.com) opens; if someone changed it meanwhile, you're asked first. Where you may only
 read, a drawing can be looked at and not changed. Older Excalidraw programs (the published package 0.18.1, say)
 leave sticky notes out. The editor's menu also saves a PNG or SVG picture of it. A drawing

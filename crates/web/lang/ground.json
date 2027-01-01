@@ -1690,5 +1690,95 @@
     "de": "{weekday}, {day}. {month} {year}",
     "fr": "{weekday} {day} {month} {year}",
     "es": "{weekday}, {day} de {month} de {year}"
+  },
+  "Drawing": {
+    "nl": "Tekening",
+    "de": "Zeichnung",
+    "fr": "Dessin",
+    "es": "Dibujo"
+  },
+  "Document": {
+    "nl": "Document",
+    "de": "Dokument",
+    "fr": "Document",
+    "es": "Documento"
+  },
+  "Spreadsheet": {
+    "nl": "Rekenblad",
+    "de": "Tabelle",
+    "fr": "Tableur",
+    "es": "Hoja"
+  },
+  "Presentation": {
+    "nl": "Presentatie",
+    "de": "Präsentation",
+    "fr": "Présentation",
+    "es": "Presentación"
+  },
+  "More": {
+    "nl": "Meer",
+    "de": "Mehr",
+    "fr": "Plus",
+    "es": "Más"
+  },
+  "New document": {
+    "nl": "Nieuw document",
+    "de": "Neues Dokument",
+    "fr": "Nouveau document",
+    "es": "Documento nuevo"
+  },
+  "New spreadsheet": {
+    "nl": "Nieuw rekenblad",
+    "de": "Neue Tabelle",
+    "fr": "Nouveau tableur",
+    "es": "Hoja de cálculo nueva"
+  },
+  "New presentation": {
+    "nl": "Nieuwe presentatie",
+    "de": "Neue Präsentation",
+    "fr": "Nouvelle présentation",
+    "es": "Presentación nueva"
+  },
+  "New PDF": {
+    "nl": "Nieuwe PDF",
+    "de": "Neue PDF",
+    "fr": "Nouveau PDF",
+    "es": "PDF nuevo"
+  },
+  "You may not add files": {
+    "nl": "Je mag geen bestanden toevoegen",
+    "de": "Dateien hinzufügen ist nicht erlaubt",
+    "fr": "Vous ne pouvez pas ajouter de fichiers",
+    "es": "No puede añadir archivos"
+  },
+  "Editing this kind in the browser is off here": {
+    "nl": "Dit soort bewerken in de browser staat hier uit",
+    "de": "Diese Art im Browser zu bearbeiten ist hier aus",
+    "fr": "La modification de ce type dans le navigateur est désactivée ici",
+    "es": "Aquí no se puede editar este tipo en el navegador"
+  },
+  "An empty document in this folder. Open it to write in it.": {
+    "nl": "Een leeg document in deze map. Open het om erin te schrijven.",
+    "de": "Ein leeres Dokument in diesem Ordner. Öffnen Sie es, um darin zu schreiben.",
+    "fr": "Un document vide dans ce dossier. Ouvrez-le pour y écrire.",
+    "es": "Un documento vacío en esta carpeta. Ábralo para escribir en él."
+  },
+  "An empty spreadsheet in this folder. Open it to fill it in.": {
+    "nl": "Een leeg rekenblad in deze map. Open het om het in te vullen.",
+    "de": "Eine leere Tabelle in diesem Ordner. Öffnen Sie sie, um sie auszufüllen.",
+    "fr": "Un tableur vide dans ce dossier. Ouvrez-le pour le remplir.",
+    "es": "Una hoja de cálculo vacía en esta carpeta. Ábrala para rellenarla."
+  },
+  "A presentation of one empty slide in this folder. Open it to work on it.": {
+    "nl": "Een presentatie met één lege dia in deze map. Open haar om eraan te werken.",
+    "de": "Eine Präsentation mit einer leeren Folie in diesem Ordner. Öffnen Sie sie, um daran zu arbeiten.",
+    "fr": "Une présentation d’une seule diapo vide dans ce dossier. Ouvrez-la pour y travailler.",
+    "es": "Una presentación con una diapositiva vacía en esta carpeta. Ábrala para trabajar en ella."
+  },
+  "A PDF of one blank page in this folder. Use \"Edit in PdfCraft\" on it to put something on the page.": {
+    "nl": "Een PDF met één lege pagina in deze map. Gebruik er \"Bewerken in PdfCraft\" op om iets op de pagina te zetten.",
+    "de": "Eine PDF mit einer leeren Seite in diesem Ordner. Mit „In PdfCraft bearbeiten“ bringen Sie etwas auf die Seite.",
+    "fr": "Un PDF d’une page blanche dans ce dossier. Utilisez « Modifier dans PdfCraft » pour mettre quelque chose sur la page.",
+    "es": "Un PDF de una página en blanco en esta carpeta. Use «Editar en PdfCraft» para poner algo en la página."
   }
 }

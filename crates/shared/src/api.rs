@@ -1382,6 +1382,25 @@ pub struct LogEvent {
     pub to_name: String,
 }
 
+/// The detail of something made, in the language shown: the kind (kept in English), and what may follow it
+/// after a comma.
+fn made_shown(detail: &str) -> String {
+    use crate::words::t;
+    let (kind, rest) = detail.split_at(detail.find(", ").unwrap_or(detail.len()));
+    let kind = match kind {
+        "a folder" => t("a folder"),
+        "a file" => t("a file"),
+        "a text file" => t("a text file"),
+        "a document" => t("a document"),
+        "a spreadsheet" => t("a spreadsheet"),
+        "a presentation" => t("a presentation"),
+        "a PDF" => t("a PDF"),
+        "a drawing" => t("a drawing"),
+        other => other,
+    };
+    format!("{kind}{rest}")
+}
+
 impl LogEvent {
     pub fn new(kind: LogKind) -> LogEvent {
         LogEvent { at: crate::model::now(), who: String::new(), who_id: String::new(), kind, place: String::new(), paths: Vec::new(), more: 0, to: String::new(), detail: String::new(), from: String::new(), who_name: String::new(), to_name: String::new() }
@@ -1410,6 +1429,7 @@ impl LogEvent {
         match self.kind {
             LogKind::People | LogKind::Settings if !self.detail.is_empty() && !self.to.is_empty() => format!("{}: {}", self.detail, self.to_shown()),
             LogKind::People | LogKind::Settings if !self.detail.is_empty() => self.detail.clone(),
+            LogKind::Made if !self.detail.is_empty() => format!("{} ({})", self.kind.words(), made_shown(&self.detail)),
             _ if !self.detail.is_empty() => format!("{} ({})", self.kind.words(), self.detail),
             _ => self.kind.words().to_string(),
         }
