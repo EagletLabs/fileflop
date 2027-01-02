@@ -793,7 +793,14 @@
       return width >= 960 ? [{ from: 520, to: width - 320 }] : [];
     }
     if (!app || typeof app.screenshot !== 'function') return [];
-    const shot = await app.screenshot({});
+    let shot;
+    try {
+      shot = await app.screenshot({});
+    } catch (e) {
+      // (DeckCraft 0.21.0's call refuses itself; the request behind it answers.)
+      if (typeof app.request !== 'function') throw e;
+      shot = await app.request('ui.screenshot', {});
+    }
     const data = shot && (shot.base64 || shot.png || shot.data);
     if (typeof data !== 'string') return [];
     const raw = atob(data.replace(/^data:[^,]*,/, ''));
