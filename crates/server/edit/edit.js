@@ -90,6 +90,9 @@
    *  the one being kept). PdfCraft calls such a PDF clean, so only this remembers it. An entry goes when a later
    *  save that holds all of it is written: that is the same document, whatever its name is. */
   let unsent = [];
+  /** The copies made beside the file of a PDF that couldn't be taken for it: a later save that holds all of
+   *  one goes into that one. */
+  const copies = [];
   /** Why the work couldn't be kept, or ''; the bytes that couldn't, and when they are sent again. */
   let notKept = '';
   let held = null;
@@ -124,7 +127,7 @@
     'Not everything is saved': ['Niet alles is opgeslagen', 'Nicht alles ist gespeichert', 'Tout n’est pas enregistré', 'No todo está guardado'],
     'A PDF open here still has changes that aren\'t saved. Bring it to the front and save it.': ['Een hier geopende PDF heeft nog niet-opgeslagen wijzigingen. Haal die naar voren en sla hem op.', 'Ein hier geöffnetes PDF hat noch ungespeicherte Änderungen. Hol es nach vorn und speichere es.', 'Un PDF ouvert ici a encore des modifications non enregistrées. Affichez-le et enregistrez-le.', 'Un PDF abierto aquí aún tiene cambios sin guardar. Tráelo al frente y guárdalo.'],
     'Saved beside the file': ['Naast het bestand opgeslagen', 'Neben der Datei gespeichert', 'Enregistré à côté du fichier', 'Guardado junto al archivo'],
-    'This may not be the PDF that was opened here, so it was saved as "{name}". Nothing was written over.': ['Dit is misschien niet de PDF die hier is geopend. Daarom is die opgeslagen als "{name}". Er is niets overschreven.', 'Das ist vielleicht nicht das hier geöffnete PDF. Deshalb wurde es als "{name}" gespeichert. Nichts wurde überschrieben.', 'Ce n’est peut-être pas le PDF ouvert ici. Il a donc été enregistré sous « {name} ». Rien n’a été écrasé.', 'Puede que este no sea el PDF que se abrió aquí, así que se guardó como "{name}". No se ha sobrescrito nada.'],
+    'This may be another PDF than the one opened here, or one written anew (as after deleting pages), so it was saved as "{name}". Nothing was written over.': ['Dit is misschien een andere PDF dan die hier is geopend, of een opnieuw opgebouwde (zoals na het verwijderen van pagina’s). Daarom is die opgeslagen als "{name}". Er is niets overschreven.', 'Das ist vielleicht ein anderes PDF als das hier geöffnete oder ein neu aufgebautes (etwa nach dem Löschen von Seiten). Deshalb wurde es als "{name}" gespeichert. Nichts wurde überschrieben.', 'C’est peut-être un autre PDF que celui ouvert ici, ou un PDF réécrit (comme après la suppression de pages). Il a donc été enregistré sous « {name} ». Rien n’a été écrasé.', 'Puede que sea otro PDF distinto del abierto aquí, o uno reescrito (como al borrar páginas), así que se guardó como "{name}". No se ha sobrescrito nada.'],
     'This other PDF isn\'t kept by itself. Save it to keep it.': ['Deze andere PDF wordt niet vanzelf bewaard. Sla hem op om hem te houden.', 'Dieses andere PDF wird nicht von selbst aufbewahrt. Speichere es, um es zu behalten.', 'Cet autre PDF n’est pas conservé tout seul. Enregistrez-le pour le garder.', 'Este otro PDF no se conserva solo. Guárdalo para conservarlo.'],
     'Not kept yet': ['Nog niet bewaard', 'Noch nicht aufbewahrt', 'Pas encore conservé', 'Aún no conservado'],
     "A new file can't be saved straight into a connected folder. Save it here, then move it.": ["Een nieuw bestand kan niet rechtstreeks in een verbonden map worden opgeslagen. Sla het hier op en verplaats het daarna.", "Eine neue Datei kann nicht direkt in einem verbundenen Ordner gespeichert werden. Speichere sie hier und verschiebe sie dann.", "Un nouveau fichier ne peut pas être enregistré directement dans un dossier connecté. Enregistrez-le ici, puis déplacez-le.", "Un archivo nuevo no se puede guardar directamente en una carpeta conectada. Guárdalo aquí y muévelo después."],
@@ -324,7 +327,11 @@
   /** PdfCraft adds to the bytes a document had and never rewrites them when it saves, so all of `a` at the
    *  start of `b` means that `b` holds everything `a` held. A PDF that was picked, dropped or made inside the
    *  editor doesn't start like the opened one, whatever it is called. */
-  const holds = (b, a) => !!a && !!b && b.length >= a.length && a.every((x, i) => x === b[i]);
+  function holds(b, a) {
+    if (!a || !b || b.length < a.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
 
   /** `bytes` are in Fileflop now. */
   function arrivedAll(bytes) {
@@ -1229,8 +1236,8 @@
   }
 
   /** Sends a file to the server; the answer, or a conflict to ask about, or an error with plain words. */
-  async function put(how, root, dir, name, bytes) {
-    const q = new URLSearchParams({ root, dir, name, how, stamp: how === 'save' ? current.stamp : '', editor: info.editor });
+  async function put(how, root, dir, name, bytes, stamp) {
+    const q = new URLSearchParams({ root, dir, name, how, stamp: how === 'save' ? stamp || current.stamp : '', editor: info.editor });
     let r;
     try {
       r = await fetch('/api/edit/save?' + q, {
@@ -1375,8 +1382,6 @@
     // editor wrote anew. The file, or the new file's kept copy, is never written over then: what is saved goes
     // beside under a free name.)
     const unsure = pdf && own && (!holds(bytes, latest()) || (!draft && twin()));
-    // (Not in Fileflop until a write says so.)
-    if (pdf && m.export !== true) unsent.push(bytes);
     // (A new file's Save takes the new file only with the document it began: a PDF of another content doesn't
     // use up its kept copy, whatever it is called.)
     if (draft && (m.export === true || !pdf || holds(bytes, latest())) && !isOther(given)) {
@@ -1396,6 +1401,7 @@
     const becomesDoc = !unsure && (isDoc || (newer !== null && own) || m.saveAs === true || m.export === false);
     const target = isDoc || unsure ? current.name : name;
     let how;
+    let stamp;
     let root = current.root;
     // (Beside the new file's folder, for another file opened inside a new one's editor.)
     let dir = current.dir;
@@ -1421,16 +1427,33 @@
     } else {
       how = isDoc ? 'save' : unsure ? 'copy' : 'new';
     }
+    // (Not in Fileflop until a write says so.)
+    if (pdf && m.export !== true) unsent.push(bytes);
+    // (It already has a copy beside the file: into that one, which it holds all of.)
+    const had = unsure && how === 'copy' ? copies.filter((c) => holds(bytes, c.bytes)).sort((a, b) => b.bytes.length - a.bytes.length)[0] : null;
+    let into = target;
+    if (had) {
+      how = 'save';
+      root = had.root;
+      dir = dirOf(had.path);
+      into = had.name;
+      stamp = had.stamp;
+    }
     saving++;
     setState();
     try {
       for (;;) {
-        const answer = await put(how, root, dir, target, bytes);
+        const answer = await put(how, root, dir, into, bytes, stamp);
         if (answer.saved) {
           const s = answer.saved;
           failed = false;
           savedOnce = true;
           arrivedAll(bytes);
+          if (unsure && how !== 'keep') {
+            const copy = { root: s.root, path: s.path, name: s.name, stamp: s.stamp, bytes: bytes.slice() };
+            if (had) Object.assign(had, copy);
+            else copies.push(copy);
+          }
           if (becomesDoc) {
             kept = bytes.slice();
             // (Stored under another name than the editor gave it: its next saves of that name come here.)
@@ -1444,9 +1467,14 @@
           }
           // (A copy beside a twin keeps the editor's own name.)
           toEditor({ type: info.prefix + ':saved', name: unsure ? given : s.name });
+          if (had) {
+            goingTo = '';
+            toast(say('Saved') + ' "' + s.name + '"');
+            return;
+          }
           if (unsure) {
             goingTo = '';
-            await ask(say('Saved beside the file'), say('This may not be the PDF that was opened here, so it was saved as "{name}". Nothing was written over.').replace('{name}', s.name), [
+            await ask(say('Saved beside the file'), say('This may be another PDF than the one opened here, or one written anew (as after deleting pages), so it was saved as "{name}". Nothing was written over.').replace('{name}', s.name), [
               { key: 'cancel', text: say('Stay'), main: true },
             ]);
             return;
@@ -1523,12 +1551,16 @@
         const mine = draft && expected && m.export !== true && m.saveAs !== true && m.bytes ? expected : null;
         // (Asked for to keep the new file, and PdfCraft handed over another PDF: it isn't put over the kept copy.)
         if (mine && info.prefix === 'pdfcraft' && (isOther(m.name) || !holds(new Uint8Array(m.bytes), latest()))) {
-          unsent.push(new Uint8Array(m.bytes.slice(0)));
+          const other = new Uint8Array(m.bytes.slice(0));
+          const before = unsent.length;
+          unsent = unsent.filter((had) => !holds(other, had));
+          const first = unsent.length === before;
+          unsent.push(other);
           manyPdf = true;
           keptEdits = Math.max(keptEdits, mine.at);
           arrived();
           place();
-          toast(say('This other PDF isn\'t kept by itself. Save it to keep it.'));
+          if (first) toast(say('This other PDF isn\'t kept by itself. Save it to keep it.'));
           setState();
           if (wanted) {
             wanted = false;
