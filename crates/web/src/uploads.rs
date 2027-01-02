@@ -13,6 +13,11 @@
 //! on where the server is, the card saying "Waiting for the connection…" and then "Going on at 62 %". Chosen
 //! again after a reload, the same file goes on too. Such a file keeps its place among `AT_ONCE` from its start to
 //! its finish, so never two pieces of one file go at once.
+//!
+//! A file sent whole (`Whole`) whose connection breaks is waited for in the same way and sent again, also one of
+//! which every byte had gone and only the answer was lost: it carries a name of its own (`once=`), under which
+//! the server stores it once and answers the same again. Bigger files that go whole (to an FTP server, a bucket
+//! or a share) are not sent again.
 
 use crate::app::{FileflopApp, Place};
 use crate::lang::{t, tf};
@@ -26,6 +31,9 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use web_time::{Duration, Instant};
+
+/// What the server says of a temporary file it could not remove (`remote.rs`).
+const LEFT_THERE: &str = " could not be removed from the server";
 
 /// Files of one batch on their way at the same time,
 const AT_ONCE: usize = 3;
@@ -45,6 +53,8 @@ const STEADY_AFTER: f64 = 3.0;
 const SHOWN_EVERY: f64 = 1.0;
 /// "Going on at 62 %" shows this many seconds after the connection is back.
 const GOING_ON_FOR: f64 = 4.0;
+/// After this long without getting anything through, the card says so.
+const KEEPS_FAILING: f64 = 180.0;
 
 /// What becomes of the page when a batch is over.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,8 +108,17 @@ pub struct Batch {
     pub reading: bool,
     /// The batch was over and the page went on (`upload_over` once only).
     ended: bool,
-    /// A file in pieces lost its connection.
+    /// A file lost its connection.
     pub gap: Option<Gap>,
+    /// The files that lost their connection and aren't moving again yet.
+    waiting: Vec<usize>,
+    /// The files that have lost their connection and not arrived since.
+    troubled: Vec<usize>,
+    /// Since when no file that waited has arrived, nor a piece of one got through (seconds since the start).
+    failing_since: Option<f64>,
+    /// Files the server may have although no answer said so: a try broke off or was stopped, and it isn't certain
+    /// that not all of it had gone (`cut_short`).
+    maybe: Vec<usize>,
     line: Rc<RefCell<Line>>,
 }
 
@@ -110,8 +129,8 @@ pub struct Batch {
 struct Line {
     /// Not started yet: (index in the batch, address, what, size).
     queue: VecDeque<(usize, String, Body, u64)>,
-    /// Started, with what stops them; let go once the page has taken their answer.
-    running: Vec<(usize, net::Sending)>,
+    /// Files going up whole, started; let go once the page has taken their answer.
+    running: Vec<(usize, Rc<RefCell<Whole>>)>,
     /// Files going up in pieces, started; let go the same way.
     chains: Vec<(usize, Rc<RefCell<Chain>>)>,
     /// Started and not answered yet, and how many of those are bigger than `SMALL`.
@@ -172,23 +191,164 @@ fn pump(line: &Rc<RefCell<Line>>, id: u64, later: &Later) {
             prepare(chain);
             continue;
         }
-        let on_progress = later.clone();
-        let progress = move |sent: f64| {
-            on_progress(Box::new(move |app: &mut FileflopApp| app.upload_progress(id, i, sent.max(0.0) as u64)));
-        };
-        match net::send_with_progress(&url, body, progress, done) {
-            Ok(sending) => line.borrow_mut().running.push((i, sending)),
-            Err(e) => {
-                {
-                    let mut l = line.borrow_mut();
-                    l.on_way = l.on_way.saturating_sub(1);
-                    l.big_on_way = l.big_on_way.saturating_sub(big);
-                }
-                later(Box::new(move |app: &mut FileflopApp| app.upload_done(id, i, Err(e))));
-            }
-        }
+        let again = sent_again(size, &url);
+        let url = if again { format!("{url}&once={}", new_once()) } else { url };
+        let whole = Rc::new(RefCell::new(Whole { batch: id, i, url, file: body, again, failed: 0, now: None, reported: None, stopped: false, done: Some(Box::new(done)), later: later.clone() }));
+        line.borrow_mut().running.push((i, whole.clone()));
+        send_whole(whole);
     }
     line.borrow_mut().pumping = false;
+}
+
+/// A file going up in one request, sent again when the connection breaks.
+struct Whole {
+    batch: u64,
+    i: usize,
+    url: String,
+    file: Body,
+    /// It is sent again after a broken connection (`sent_again`).
+    again: bool,
+    /// Tries that failed, in a row.
+    failed: usize,
+    /// The request on its way, to stop it.
+    now: Option<net::Sending>,
+    /// What the browser last said of this try: the bytes gone, and how many seconds into the try.
+    reported: Option<(u64, f64)>,
+    stopped: bool,
+    /// Told once: the file is in place or failed for good.
+    done: Option<Box<dyn FnOnce(Result<(u16, Vec<u8>), String>)>>,
+    later: Later,
+}
+
+impl Whole {
+    fn stop(&mut self) {
+        self.stopped = true;
+        if let Some(s) = &self.now {
+            s.stop();
+        }
+    }
+}
+
+/// Whether a file sent whole is sent again after a broken connection: one into a place or a server (their
+/// addresses take `once`), and not so big that sending it over and over would be worse than saying so.
+fn sent_again(size: u64, url: &str) -> bool {
+    size <= pieces::FROM && (url.starts_with("/api/upload?") || url.starts_with("/api/remote/upload?"))
+}
+
+/// A name for one file on its way (`once=`): 22 letters and digits, as the server wants it.
+fn new_once() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    #[cfg(target_arch = "wasm32")]
+    let mut random = || js_sys::Math::random();
+    // (The tests and the picture program: only has to differ.)
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut random = {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        move || {
+            let r = (n % 62) as f64 / 62.0;
+            n /= 62;
+            r
+        }
+    };
+    (0..22).map(|_| ALPHABET[(random() * ALPHABET.len() as f64) as usize % ALPHABET.len()] as char).collect()
+}
+
+/// The connection broke, or the server or a proxy couldn't answer now: wait, then go on.
+fn cut(answer: &Result<(u16, Vec<u8>), String>) -> bool {
+    matches!(answer, Err(_) | Ok((0 | 408 | 429 | 502 | 503 | 504, _)))
+}
+
+/// Is it certain that not all of a file of `size` bytes went, by the last report of a try? The browser reports
+/// only now and then, so only when what was left is more than a second's worth at the speed of that try.
+/// With nothing reported it may all have gone.
+fn cut_short(reported: Option<(u64, f64)>, size: u64) -> bool {
+    reported.is_some_and(|(sent, secs)| sent > 0 && size.saturating_sub(sent) as f64 * secs > sent as f64)
+}
+
+fn send_whole(w: Rc<RefCell<Whole>>) {
+    let (url, body, batch, i, later) = {
+        let x = w.borrow();
+        if x.stopped {
+            return;
+        }
+        (x.url.clone(), x.file.clone(), x.batch, x.i, x.later.clone())
+    };
+    let on_progress = later.clone();
+    w.borrow_mut().reported = None;
+    let (began, report) = (Instant::now(), Rc::downgrade(&w));
+    let progress = move |sent: f64| {
+        // (Noted at once, not when the page next draws: the speed is measured from it.)
+        if let Some(Ok(mut x)) = report.upgrade().as_ref().map(|w| w.try_borrow_mut()) {
+            x.reported = Some((sent.max(0.0) as u64, began.elapsed().as_secs_f64()));
+        }
+        on_progress(Box::new(move |app: &mut FileflopApp| app.upload_progress(batch, i, sent.max(0.0) as u64)));
+    };
+    let weak = Rc::downgrade(&w);
+    let done = move |answer: Result<(u16, Vec<u8>), String>| {
+        if let Some(w) = weak.upgrade() {
+            whole_answered(&w, answer);
+        }
+    };
+    match net::send_with_progress(&url, body, progress, done) {
+        Ok(sending) => {
+            if let Ok(mut x) = w.try_borrow_mut() {
+                // (Never let go inside its own answer.)
+                if let Some(old) = x.now.replace(sending) {
+                    (x.later)(Box::new(move |_| drop(old)));
+                }
+            }
+        }
+        Err(e) => whole_answered(&w, Err(e)),
+    }
+}
+
+fn whole_answered(w: &Rc<RefCell<Whole>>, answer: Result<(u16, Vec<u8>), String>) {
+    let mut x = w.borrow_mut();
+    if x.stopped {
+        return;
+    }
+    let (batch, i, later) = (x.batch, x.i, x.later.clone());
+    if x.again && cut(&answer) {
+        x.failed += 1;
+        let reported = x.reported;
+        let wait = pieces::WAITS[(x.failed - 1).min(pieces::WAITS.len() - 1)];
+        drop(x);
+        later(Box::new(move |app: &mut FileflopApp| app.upload_waiting(batch, i, reported)));
+        let w = w.clone();
+        net::spawn(async move {
+            net::pause((wait * 1000.0) as i32).await;
+            // A file that was changed or removed on the computer looks like a connection that broke: asked,
+            // so that it isn't waited for without end.
+            let file = w.borrow().file.clone();
+            if !readable(&file).await {
+                let done = w.borrow_mut().done.take();
+                if let Some(done) = done {
+                    done(Ok((409, t("That file can't be read.").as_bytes().to_vec())));
+                }
+                return;
+            }
+            send_whole(w);
+        });
+        return;
+    }
+    let done = x.done.take();
+    drop(x);
+    if let Some(done) = done {
+        done(answer);
+    }
+}
+
+/// Whether the browser can still read the file chosen.
+async fn readable(file: &Body) -> bool {
+    match file {
+        #[cfg(target_arch = "wasm32")]
+        Body::File(f) => match f.slice_with_f64_and_f64(0.0, f.size().min(1.0)) {
+            Ok(first) => wasm_bindgen_futures::JsFuture::from(first.array_buffer()).await.is_ok(),
+            Err(_) => false,
+        },
+        _ => true,
+    }
 }
 
 /// A file going up in pieces: one request after the other, each started from the answer of the one before
@@ -458,7 +618,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
     ch.plan.heard(what);
     let (batch, i, later, wait) = (ch.batch, ch.i, ch.later.clone(), ch.plan.wait());
     if wait > 0.0 {
-        later(Box::new(move |app: &mut FileflopApp| app.upload_waiting(batch, i)));
+        later(Box::new(move |app: &mut FileflopApp| app.upload_waiting(batch, i, None)));
         drop(ch);
         let c = c.clone();
         net::spawn(async move {
@@ -480,7 +640,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
 impl Batch {
     pub fn new(id: u64, after: After, names: Vec<String>, sizes: Vec<u64>) -> Batch {
         let n = names.len();
-        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, line: Rc::default() }
+        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), troubled: Vec::new(), line: Rc::default() }
     }
 
     pub fn total(&self) -> u64 {
@@ -510,8 +670,15 @@ impl Batch {
             line.stopped = true;
             line.queue.clear();
             let (keep, stop): (Vec<_>, Vec<_>) = std::mem::take(&mut line.running).into_iter().partition(|(i, _)| whole(*i));
-            for (_, s) in stop {
-                s.stop();
+            for (i, w) in stop {
+                w.borrow_mut().stop();
+                if !cut_short(w.borrow().reported, sizes[i]) && !self.maybe.contains(&i) {
+                    self.maybe.push(i);
+                }
+            }
+            // (One left to finish isn't sent again if its answer is lost.)
+            for (_, w) in &keep {
+                w.borrow_mut().again = false;
             }
             line.running = keep;
             // A file in pieces all at the server is left to be put in place; the others stop and are forgotten.
@@ -530,6 +697,7 @@ impl Batch {
         }
         self.stopped = true;
         self.gap = None;
+        self.waiting.clear();
     }
 
     /// Everything has been sent; the server is still putting it in place.
@@ -610,6 +778,16 @@ impl Batch {
         let not: Vec<&str> = self.states.iter().zip(&self.names).filter(|(s, _)| **s != State::Arrived).map(|(_, n)| n.as_str()).collect();
         let arrived = self.arrived();
         let all = files(self.names.len());
+        // (One the server may have isn't said to be lost: sent again, there could be two.)
+        let mut may: Vec<usize> = self.maybe.iter().copied().filter(|i| self.states[*i] != State::Arrived).collect();
+        may.sort_unstable();
+        if !may.is_empty() {
+            let named = may.iter().map(|i| format!("\"{}\"", self.names[*i])).collect::<Vec<_>>().join(", ");
+            return match self.names.len() {
+                1 => tf("\"{name}\" may have arrived. Look in the folder before sending it again.", &[("name", &self.names[may[0]])]),
+                _ => tf("{arrived} of {files} arrived for certain. These may have too: {names}. Look in the folder before sending them again.", &[("arrived", &arrived), ("files", &all), ("names", &named)]),
+            };
+        }
         match not.len() {
             0 if arrived == 1 => t("The file had arrived.").into(),
             0 => tf("All {n} files had arrived.", &[("n", &count(arrived))]),
@@ -729,8 +907,8 @@ impl Uploads {
             let mut line = b.line.borrow_mut();
             line.stopped = true;
             line.queue.clear();
-            for (_, s) in line.running.drain(..) {
-                s.stop();
+            for (_, w) in line.running.drain(..) {
+                w.borrow_mut().stop();
             }
             // (Signed out: what the server has of a file in pieces is kept, to go on with later.)
             for (_, c) in line.chains.drain(..) {
@@ -837,16 +1015,42 @@ impl FileflopApp {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.sent[i] = sent;
+            // (A file that never lost its connection is going: nothing keeps failing. One that did sends some
+            // bytes with every try, so its bytes say nothing.)
+            if sent > 0 && !b.troubled.contains(&i) {
+                b.failing_since = None;
+            }
+            // (One that waited is moving again.)
+            if sent > 0 && b.waiting.contains(&i) {
+                b.waiting.retain(|j| *j != i);
+                let now = b.started.elapsed().as_secs_f64();
+                b.gap = Some(Gap::GoingOn((b.fraction() * 100.0).floor() as u32, now));
+            }
             let now = b.started.elapsed().as_secs_f64();
             b.note(now);
         }
     }
 
-    /// A file in pieces lost its connection and waits to go on.
-    fn upload_waiting(&mut self, id: u64, i: usize) {
+    /// A file lost its connection and waits to go on.
+    fn upload_waiting(&mut self, id: u64, i: usize, reported: Option<(u64, f64)>) {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.gap = Some(Gap::Waiting);
+            let now = b.started.elapsed().as_secs_f64();
+            b.failing_since.get_or_insert(now);
+            if !b.troubled.contains(&i) {
+                b.troubled.push(i);
+            }
+            if !b.waiting.contains(&i) {
+                b.waiting.push(i);
+            }
+            // (One sent whole starts over: not counted as there, and Cancel stops it.)
+            if b.line.borrow().running.iter().any(|(j, _)| *j == i) {
+                if !cut_short(reported, b.sizes[i]) && !b.maybe.contains(&i) {
+                    b.maybe.push(i);
+                }
+                b.sent[i] = 0;
+            }
         }
     }
 
@@ -855,6 +1059,8 @@ impl FileflopApp {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.sent[i] = have;
+            b.waiting.retain(|j| *j != i);
+            b.failing_since = None;
             let now = b.started.elapsed().as_secs_f64();
             b.gap = Some(Gap::GoingOn(percent, now));
             b.note(now);
@@ -862,6 +1068,8 @@ impl FileflopApp {
     }
 
     fn upload_done(&mut self, id: u64, i: usize, answer: Result<(u16, Vec<u8>), String>) {
+        // (409 is also what the page says itself of a file it can't read any more.)
+        let refused = matches!(answer, Ok((400..=408 | 410..=428 | 430..=499 | 507, _)));
         let (signed_out, result) = crate::app::answer_of(answer);
         let Some(b) = self.uploads.find(id) else { return };
         {
@@ -869,6 +1077,8 @@ impl FileflopApp {
             line.running.retain(|(j, _)| *j != i);
             line.chains.retain(|(j, _)| *j != i);
         }
+        let waited = b.waiting.contains(&i);
+        b.waiting.retain(|j| *j != i);
         // (A file stopped by Cancel whose answer was already on its way: what the server said counts.)
         if !matches!(b.states[i], State::Sending | State::Stopped) {
             return;
@@ -883,14 +1093,41 @@ impl FileflopApp {
             Ok(bytes) => {
                 b.states[i] = State::Arrived;
                 b.sent[i] = b.sizes[i];
-                if b.names.len() == 1 {
-                    b.said = serde_json::from_slice::<fileflop_shared::api::OpResult>(&bytes).ok().map(|r| r.text);
+                b.troubled.retain(|j| *j != i);
+                b.failing_since = None;
+                if waited && b.waiting.is_empty() && b.gap == Some(Gap::Waiting) {
+                    let now = b.started.elapsed().as_secs_f64();
+                    b.gap = Some(Gap::GoingOn((b.fraction() * 100.0).floor() as u32, now));
                 }
-                if b.after != After::Remote {
+                let said = serde_json::from_slice::<fileflop_shared::api::OpResult>(&bytes).ok().map(|r| r.text);
+                let one = b.names.len() == 1;
+                let counts = b.after != After::Remote;
+                let mut left = None;
+                if one {
+                    b.said = said;
+                } else {
+                    left = said.filter(|text| text.contains(LEFT_THERE));
+                }
+                if counts {
                     self.uploads.arrived += 1;
                 }
+                // (The end of a batch only counts: what stays on the server is said as it comes.)
+                if let Some(left) = left {
+                    self.toast(left);
+                }
             }
-            Err(e) if b.states[i] == State::Sending => b.states[i] = State::Failed(e),
+            Err(e) if b.states[i] == State::Sending => {
+                // (The server said no: it doesn't have it.)
+                if refused {
+                    b.maybe.retain(|j| *j != i);
+                }
+                b.states[i] = State::Failed(e);
+                // (Refused for good: nothing waits for it any more.)
+                if b.waiting.is_empty() && b.gap == Some(Gap::Waiting) {
+                    b.gap = None;
+                    b.failing_since = None;
+                }
+            }
             Err(_) => {}
         }
         let Some(b) = self.uploads.find(id) else { return };
@@ -1188,7 +1425,7 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
     // Everything sent, the answer not there yet: the server is putting the file in its place.
     let right_words = if b.finishing() {
         t("Finishing…").to_string()
-    } else if let Some(words) = gap_words(b.gap.as_ref(), now) {
+    } else if let Some(words) = gap_words(b.gap.as_ref(), b.failing_since, now) {
         words
     } else {
         match (b.rate(now), b.left(now)) {
@@ -1204,7 +1441,11 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
 }
 
 /// What the card says of a file in pieces that lost its connection, in place of the speed.
-pub fn gap_words(gap: Option<&Gap>, now: f64) -> Option<String> {
+pub fn gap_words(gap: Option<&Gap>, failing_since: Option<f64>, now: f64) -> Option<String> {
+    // (Only while it waits: never over a file that is moving.)
+    if gap == Some(&Gap::Waiting) && failing_since.is_some_and(|since| now - since >= KEEPS_FAILING) {
+        return Some(t("This keeps failing. It is tried again until you press Cancel.").into());
+    }
     match gap? {
         Gap::Waiting => Some(t("Waiting for the connection…").into()),
         Gap::GoingOn(percent, since) if now - since < GOING_ON_FOR => Some(tf("Going on at {n} %", &[("n", percent)])),
@@ -1363,7 +1604,7 @@ mod tests {
         let mut c = batch(&[10, 20, 30]);
         c.states = vec![State::Sending, State::Sending, State::Waiting];
         c.sent = vec![10, 5, 0];
-        c.line.borrow_mut().running = vec![(0, net::Sending), (1, net::Sending)];
+        c.line.borrow_mut().running = vec![(0, whole()), (1, whole())];
         c.stop_sending();
         assert_eq!(c.states, [State::Sending, State::Stopped, State::Stopped]);
         assert_eq!(c.line.borrow().running.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0]);
@@ -1429,6 +1670,85 @@ mod tests {
         app
     }
 
+    fn whole() -> Rc<RefCell<Whole>> {
+        Rc::new(RefCell::new(Whole { batch: 0, i: 0, url: String::new(), file: Body::Empty, again: true, failed: 0, now: None, reported: None, stopped: false, done: None, later: Rc::new(|_| {}) }))
+    }
+
+    #[test]
+    fn a_small_file_cut_off_is_sent_again_and_stops_for_cancel() {
+        let small = "/api/upload?root=home-u1&dir=%2F&name=a.bin";
+        assert!(sent_again(pieces::FROM, small) && sent_again(0, "/api/remote/upload?mount=m&path=&name=a"));
+        assert!(!sent_again(pieces::FROM + 1, "/api/remote/upload?mount=m&path=&name=a"), "a big one to a server isn't sent over and over");
+        for status in [408, 429, 502, 503, 504] {
+            assert!(cut(&Ok((status, Vec::new()))), "{status}");
+        }
+        assert!(cut(&Err("gone".into())));
+        for status in [200, 400, 401, 403, 404, 409, 413, 500, 507] {
+            assert!(!cut(&Ok((status, Vec::new()))), "{status}");
+        }
+        let (a, b) = (new_once(), new_once());
+        assert!(a.len() == 22 && a.chars().all(|c| c.is_ascii_alphanumeric()) && a != b, "{a} {b}");
+        // The card says it waits; Cancel stops it, also when all of its bytes had gone.
+        let mut c = batch(&[10, 20]);
+        c.states = vec![State::Sending, State::Sending];
+        c.sent = vec![10, 0];
+        c.line.borrow_mut().running = vec![(0, whole()), (1, whole())];
+        let mut app = signed_in();
+        let id = c.id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0, None);
+        let b = &mut app.uploads.batches[0];
+        assert_eq!((b.gap.clone(), b.sent[0]), (Some(Gap::Waiting), 0));
+        let running: Vec<_> = b.line.borrow().running.iter().map(|(_, w)| w.clone()).collect();
+        b.stop_sending();
+        assert_eq!(b.states, [State::Stopped, State::Stopped]);
+        assert!(running.iter().all(|w| w.borrow().stopped), "nothing is sent again after Cancel");
+    }
+
+    /// The words for a lost connection go when a file moves again or is refused for good, and after Cancel a
+    /// file whose bytes had all gone isn't said to be lost.
+    #[test]
+    fn a_wait_ends_when_the_file_moves_or_is_refused_and_a_lost_answer_is_not_called_lost() {
+        assert!(gap_words(Some(&Gap::Waiting), Some(0.0), KEEPS_FAILING).unwrap().starts_with("This keeps failing"));
+        let mut c = batch(&[10, 20]);
+        c.states = vec![State::Sending, State::Sending];
+        c.sent = vec![10, 5];
+        c.line.borrow_mut().running = vec![(0, whole()), (1, whole())];
+        let mut app = signed_in();
+        let id = c.id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0, None);
+        app.upload_waiting(id, 1, None);
+        app.upload_progress(id, 1, 7);
+        assert!(app.uploads.batches[0].failing_since.is_some(), "every try sends some bytes: that is nothing got through");
+        assert!(matches!(app.uploads.batches[0].gap, Some(Gap::GoingOn(..))), "sent again: no more waiting");
+        app.upload_waiting(id, 1, None);
+        app.upload_done(id, 1, Ok((403, b"That doesn't fit.".to_vec())));
+        assert_eq!(app.uploads.batches[0].gap, Some(Gap::Waiting), "the other one still waits");
+        app.upload_done(id, 0, Ok((403, b"That doesn't fit.".to_vec())));
+        assert_eq!(app.uploads.batches[0].gap, None);
+
+        let mut c = batch(&[10]);
+        c.states = vec![State::Sending];
+        c.sent = vec![10];
+        c.line.borrow_mut().running = vec![(0, whole())];
+        let id = c.id + 1;
+        c.id = id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0, None);
+        let b = app.uploads.batches.last_mut().unwrap();
+        b.stop_sending();
+        assert_eq!(b.stopped_text(), "\"f0.bin\" may have arrived. Look in the folder before sending it again.");
+
+        // Stopped on its way, whatever the browser says of how far it is: every such file is named.
+        let mut c = batch(&[10, 20, 30]);
+        c.states = vec![State::Sending, State::Sending, State::Waiting];
+        c.sent = vec![3, 0, 0];
+        c.line.borrow_mut().running = vec![(0, whole()), (1, whole())];
+        c.stop_sending();
+        assert_eq!(c.stopped_text(), "0 of 3 files arrived for certain. These may have too: \"f0.bin\", \"f1.bin\". Look in the folder before sending them again.");
+    }
+
     fn file(text: &str) -> Body {
         Body::Json(text.into())
     }
@@ -1441,6 +1761,18 @@ mod tests {
 
     fn toasts(app: &FileflopApp) -> Vec<String> {
         app.toasts.iter().map(|t| t.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_file_left_on_the_server_is_named_also_in_a_batch() {
+        let mut app = signed_in();
+        app.start_upload(After::Remote, vec![("a".into(), "u".into(), file("A")), ("b".into(), "u".into(), file("B"))]);
+        let id = app.uploads.batches[0].id;
+        let text = format!("Sent \"a\" to the server. The temporary file \"x\"{LEFT_THERE}; remove it there.");
+        let said = serde_json::to_vec(&fileflop_shared::api::OpResult { text: text.clone(), problems: Vec::new(), select: Vec::new(), meta: Default::default() }).unwrap();
+        app.upload_started(id, 0);
+        app.upload_done(id, 0, Ok((200, said)));
+        assert_eq!(toasts(&app), [text]);
     }
 
     #[test]
@@ -1545,11 +1877,69 @@ mod tests {
     }
 
     #[test]
+    fn this_keeps_failing_only_while_it_waits_and_nothing_gets_through() {
+        let keeps = |b: &Batch| gap_words(b.gap.as_ref(), b.failing_since, 1e6).is_some_and(|w| w.starts_with("This keeps failing"));
+        let mut c = batch(&[10, 20]);
+        c.states = vec![State::Sending, State::Sending];
+        let mut app = signed_in();
+        let id = c.id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0, None);
+        assert!(keeps(&app.uploads.batches[0]));
+        app.upload_progress(id, 0, 3);
+        assert!(!keeps(&app.uploads.batches[0]), "never over a file that moves");
+        app.upload_waiting(id, 0, None);
+        assert!(keeps(&app.uploads.batches[0]), "it broke again: the time counts on");
+        app.upload_progress(id, 1, 5);
+        assert!(!keeps(&app.uploads.batches[0]), "another file is going");
+    }
+
+    /// Cancel says a file didn't arrive only when it is certain that not all of it went.
+    #[test]
+    fn cancel_on_a_slow_line_says_it_didnt_arrive_and_on_a_fast_one_that_it_may_have() {
+        const SIZE: u64 = 8_000_000;
+        let said = |reported: Option<(u64, f64)>, earlier: bool| {
+            let mut c = batch(&[SIZE]);
+            c.states = vec![State::Sending];
+            c.sent = vec![reported.map_or(0, |r| r.0)];
+            let w = whole();
+            w.borrow_mut().reported = reported;
+            c.line.borrow_mut().running = vec![(0, w)];
+            if earlier {
+                c.maybe = vec![0];
+            }
+            c.stop_sending();
+            c.stopped_text()
+        };
+        let (lost, may) = ("\"f0.bin\" didn't arrive; nothing of it was kept.", "\"f0.bin\" may have arrived. Look in the folder before sending it again.");
+        // About a third on a line of 1 MB/s.
+        assert_eq!(said(Some((2_700_000, 2.7)), false), lost);
+        // A fast line: the last report, 50 ms in, is far behind; nearly everything; everything; nothing yet.
+        assert_eq!(said(Some((2_700_000, 0.05)), false), may);
+        assert_eq!(said(Some((7_500_000, 7.5)), false), may);
+        assert_eq!(said(None, false), may);
+        assert_eq!(said(Some((0, 1.0)), false), may);
+        assert!(!cut_short(Some((SIZE, 8.0)), SIZE));
+        assert_eq!(said(Some((2_700_000, 2.7)), true), may, "an earlier try may have arrived");
+        // The same for a connection that broke.
+        let mut c = batch(&[SIZE]);
+        c.states = vec![State::Sending];
+        c.line.borrow_mut().running = vec![(0, whole())];
+        let mut app = signed_in();
+        let id = c.id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0, Some((2_700_000, 2.7)));
+        assert!(app.uploads.batches[0].maybe.is_empty());
+        app.upload_waiting(id, 0, None);
+        assert_eq!(app.uploads.batches[0].maybe, [0]);
+    }
+
+    #[test]
     fn the_card_says_when_a_file_waits_and_goes_on() {
-        assert_eq!(gap_words(None, 10.0), None);
-        assert_eq!(gap_words(Some(&Gap::Waiting), 10.0).as_deref(), Some("Waiting for the connection…"));
-        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), 12.0).as_deref(), Some("Going on at 62 %"));
-        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), 10.0 + GOING_ON_FOR), None, "then the speed again");
+        assert_eq!(gap_words(None, None, 10.0), None);
+        assert_eq!(gap_words(Some(&Gap::Waiting), Some(1.0), 10.0).as_deref(), Some("Waiting for the connection…"));
+        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), None, 12.0).as_deref(), Some("Going on at 62 %"));
+        assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), None, 10.0 + GOING_ON_FOR), None, "then the speed again");
     }
 
     #[test]

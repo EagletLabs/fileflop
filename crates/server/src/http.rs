@@ -52,6 +52,15 @@ impl<T> Lock<T> {
     }
 }
 
+/// Files that a stop left half sent on an FTP server or a share are removed, now and every hour: on a thread
+/// of its own, as a server that doesn't answer takes its time.
+fn watch_unfinished(app: Arc<App>) {
+    let _ = std::thread::Builder::new().name("fileflop-sending".into()).spawn(move || loop {
+        crate::remote::clean_left(|id| app.accounts.lock().unwrap().mounts.iter().find(|m| m.id == id).cloned());
+        std::thread::sleep(std::time::Duration::from_secs(60 * 60));
+    });
+}
+
 pub struct App {
     pub accounts: Lock<Accounts>,
     pub settings: Lock<ServerSettings>,
@@ -253,6 +262,7 @@ fn start_clearing(addr: &str, alone: bool, env: &crate::env::Env, temp: Option<&
         convert: Default::default(),
         keys,
     });
+    watch_unfinished(app.clone());
     // (The mail log's place is fixed now, on this thread.)
     app.mail.log_path();
     if !alone {

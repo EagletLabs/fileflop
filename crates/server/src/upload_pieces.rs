@@ -35,8 +35,9 @@ pub const UNTOUCHED: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const STALLED: Duration = Duration::from_secs(20);
 #[cfg(test)]
 pub(crate) const STALLED: Duration = Duration::from_secs(2);
-/// What a finish answered is said again when it is asked again this long after (its answer was lost).
-const REMEMBERED: Duration = Duration::from_secs(60 * 60);
+/// What a finish or an upload sent whole answered is said again when it is asked again this long after (its
+/// answer was lost).
+const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
 /// A file being encrypted in the parts folder that hasn't grown for this long is what a stopped server left.
 const SEALING_LEFT: Duration = Duration::from_secs(10 * 60);
 
@@ -169,7 +170,7 @@ static SLOTS: std::sync::LazyLock<Slots> = std::sync::LazyLock::new(Default::def
 // Disk is the normal replay path. Only retain a bounded fallback when a receipt write fails.
 // Neither path may replay folder metadata after access changes.
 const MAX_FAILED_RECEIPTS: usize = 256;
-static FAILED_RECEIPTS: Mutex<VecDeque<(String, Instant, OpResult)>> = Mutex::new(VecDeque::new());
+static FAILED_RECEIPTS: Mutex<VecDeque<(String, Instant, Receipt)>> = Mutex::new(VecDeque::new());
 
 fn key(user: &User, id: &str) -> String {
     format!("{}/{id}", user.id)
@@ -212,6 +213,16 @@ impl Turn {
         Ok(Turn { slot, turn })
     }
 
+    /// From now this turn isn't taken over; false: it was already.
+    fn finishing(&self) -> bool {
+        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if s.turn != self.turn {
+            return false;
+        }
+        s.finishing = true;
+        true
+    }
+
     /// Does `f` while this is still the turn (nobody took over); false: it isn't any more.
     fn while_mine(&self, f: impl FnOnce()) -> bool {
         let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,6 +250,212 @@ fn stop_working(key: &str) {
     if let Some(s) = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(key) {
         s.lock().unwrap_or_else(|e| e.into_inner()).turn += 1;
     }
+}
+
+// ───────────────────────── a file sent whole, sent again ─────────────────────────
+
+/// What an upload sent whole asked for. The same `once=` with anything else is refused: it is another file,
+/// and saying "Added" for it would lose it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Asked {
+    /// The route, the place, the folder, `sub`, `into` and the name, as they were said.
+    pub what: String,
+    /// How big the sender said it is, when it did.
+    pub size: Option<u64>,
+}
+
+impl Asked {
+    fn differs(&self, other: &Asked) -> bool {
+        self.what != other.what || matches!((self.size, other.size), (Some(a), Some(b)) if a != b)
+    }
+}
+
+/// What is kept of an upload that is stored.
+#[derive(Clone, Serialize, Deserialize)]
+struct Receipt {
+    #[serde(flatten)]
+    result: OpResult,
+    /// (None for one in pieces, whose id says which file it is.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<Asked>,
+}
+
+const OTHER_FILE: &str = "That once was used for another file. Nothing was stored; send this one with a new once.";
+
+/// What the tries on their way asked for, and how many they are.
+static ASKING: Mutex<Vec<(String, Asked)>> = Mutex::new(Vec::new());
+
+/// Receipts of uploads sent whole that are kept for one person; beyond, the oldest goes, but never one younger
+/// than `KEPT_ANYWAY`: its upload may still be asked again.
+#[cfg(not(test))]
+const RECEIPTS_EACH: usize = 10_000;
+#[cfg(test)]
+pub(crate) const RECEIPTS_EACH: usize = 40;
+
+#[cfg(not(test))]
+const KEPT_ANYWAY: Duration = Duration::from_secs(60 * 60);
+#[cfg(test)]
+pub(crate) const KEPT_ANYWAY: Duration = Duration::from_secs(3);
+
+/// Each person's receipts on the disk, oldest first, read from the folder when first needed.
+static KEPT: Mutex<Option<HashMap<String, VecDeque<String>>>> = Mutex::new(None);
+
+/// Notes one more receipt of `user`, and removes the oldest beyond the most.
+fn keep_at_most(dir: &Path, user: &str, receipt: &str) {
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let list = kept.get_or_insert_with(Default::default).entry(dir.join(user).display().to_string()).or_insert_with(|| {
+        let prefix = format!("{user}-once-");
+        let mut found: Vec<(SystemTime, String)> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            (name.starts_with(&prefix) && !name.contains('.') && name != receipt).then(|| (e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), name))
+        }).collect();
+        found.sort();
+        found.into_iter().map(|f| f.1).collect()
+    });
+    list.push_back(receipt.to_string());
+    while list.len() > RECEIPTS_EACH {
+        let Some(oldest) = list.front() else { break };
+        let young = std::fs::metadata(dir.join(oldest)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < KEPT_ANYWAY);
+        if young {
+            break;
+        }
+        let _ = std::fs::remove_file(dir.join(oldest));
+        list.pop_front();
+    }
+}
+
+/// A file sent whole that the page named (`once=`): when its answer is lost, the page sends it again under the
+/// same name, and it is stored once.
+pub(crate) struct Once {
+    key: String,
+    receipt: String,
+    user: String,
+    asked: Asked,
+    turn: Turn,
+}
+
+impl Drop for Once {
+    fn drop(&mut self) {
+        let mut asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = asking.iter().position(|(k, _)| k == &self.key) {
+            asking.swap_remove(i);
+        }
+    }
+}
+
+/// What came of the tries before.
+pub(crate) enum Sent {
+    /// It is stored: this was the answer.
+    Before(OpResult),
+    /// Not stored: this try may store it (None: the sender gave it no name, as agents don't).
+    Now(Option<Once>),
+}
+
+pub(crate) fn sent(user: &User, once: &str, asked: Asked) -> Result<Sent, Answer> {
+    if once.is_empty() {
+        return Ok(Sent::Now(None));
+    }
+    if !valid_id(once) {
+        return Err(bad("The request's once isn't one."));
+    }
+    let (key, receipt) = (format!("{}/once-{once}", user.id), format!("{}-once-{once}", user.id));
+    let other = || problem(409, OTHER_FILE);
+    let before = |r: Receipt| match &r.asked {
+        Some(was) if was.differs(&asked) => Err(other()),
+        _ => Ok(Sent::Before(r.result)),
+    };
+    if let Some(r) = remembered(&key, &receipt)? {
+        return before(r);
+    }
+    // (Also against a try still arriving: another file never takes it over.)
+    let turn = {
+        let mut asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        if asking.iter().any(|(k, was)| k == &key && was.differs(&asked)) {
+            return Err(other());
+        }
+        // (One try at a time; one that brought nothing for a while is taken over.)
+        let turn = Turn::take(&key, false)?;
+        asking.push((key.clone(), asked.clone()));
+        turn
+    };
+    let once = Once { key, receipt, user: user.id.clone(), asked: asked.clone(), turn };
+    // (The try before may have ended just now.)
+    if let Some(r) = remembered(&once.key, &once.receipt)? {
+        return before(r);
+    }
+    Ok(Sent::Now(Some(once)))
+}
+
+impl Once {
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Still this try's (a later one didn't take over).
+    pub(crate) fn mine(&self) -> bool {
+        self.turn.while_mine(|| {})
+    }
+
+    /// All of the file is here and this try stores it: from now it isn't taken over. False: another did.
+    pub(crate) fn storing(&self) -> bool {
+        self.turn.finishing()
+    }
+
+    /// It is stored: what is answered, also when asked again.
+    pub(crate) fn done(self, result: &OpResult) {
+        remember(&self.key, &self.receipt, result, Some((&self.user, &self.asked)));
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+    }
+}
+
+/// The answer kept for an upload that is stored, if any.
+fn remembered(key: &str, receipt: &str) -> Result<Option<Receipt>, Answer> {
+    {
+        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        while failed.front().is_some_and(|(_, at, _)| at.elapsed() >= REMEMBERED) {
+            failed.pop_front();
+        }
+        if let Some((_, _, r)) = failed.iter().find(|(k, _, _)| k == key) {
+            return Ok(Some(r.clone()));
+        }
+    }
+    let path = crate::store::parts_dir().join(".completed").join(receipt);
+    if path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REMEMBERED) {
+        // (One that can't be read, as a crash of the machine may leave it, is none: the file is stored again.)
+        return Ok(crate::store::own_json::<Option<Receipt>>(&path).ok().flatten());
+    }
+    Ok(None)
+}
+
+/// Keeps a small restart-safe acknowledgement, without a copy of the folder's metadata. `whole`: of a file sent
+/// whole (who, and what was asked): there is one for every small file, so it isn't forced to the disk (a stop
+/// of the program loses nothing; only a crash of the machine can) and each person has at most `RECEIPTS_EACH`.
+fn remember(key: &str, receipt: &str, result: &OpResult, whole: Option<(&str, &Asked)>) {
+    let ack = OpResult { text: result.text.clone(), problems: Vec::new(), select: result.select.clone(), meta: Default::default() };
+    let ack = Receipt { result: ack, asked: whole.map(|w| w.1.clone()) };
+    let dir = crate::store::parts_dir().join(".completed");
+    let path = dir.join(receipt);
+    let written = std::fs::create_dir_all(&dir).is_ok()
+        && match whole {
+            None => crate::store::write_own_json(&path, &ack).is_ok(),
+            Some(_) => write_unforced(&path, &ack),
+        };
+    if !written {
+        eprintln!("fileflop: could not persist an upload receipt");
+        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        if failed.len() >= MAX_FAILED_RECEIPTS {
+            failed.pop_front();
+        }
+        failed.push_back((key.to_string(), Instant::now(), ack));
+    } else if let Some((user, _)) = whole {
+        keep_at_most(&dir, user, receipt);
+    }
+}
+
+/// Beside first, then in its place, as Fileflop's own files are written, without waiting for the disk.
+fn write_unforced(path: &Path, ack: &Receipt) -> bool {
+    let beside = path.with_extension("new");
+    serde_json::to_vec(ack).ok().and_then(|text| crate::sealed::own_bytes(path, &text).ok()).is_some_and(|bytes| std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, path)).is_ok())
 }
 
 // ───────────────────────── room ─────────────────────────
@@ -470,20 +687,9 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     }
     let k = key(user, id);
     // Asked again after its answer was lost: the same answer, never the file twice.
-    {
-        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
-        while failed.front().is_some_and(|(_, at, _)| at.elapsed() >= REMEMBERED) {
-            failed.pop_front();
-        }
-        if let Some((_, _, r)) = failed.iter().find(|(key, _, _)| key == &k) {
-            return Ok(r.clone());
-        }
-    }
-    let receipt = crate::store::parts_dir().join(".completed").join(format!("{}-{id}", user.id));
-    if receipt.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REMEMBERED) {
-        if let Some(result) = crate::store::own_json::<Option<OpResult>>(&receipt).map_err(|e| problem(500, &e))? {
-            return Ok(result);
-        }
+    let receipt = format!("{}-{id}", user.id);
+    if let Some(r) = remembered(&k, &receipt)? {
+        return Ok(r.result);
     }
     let note = read_note(&dir, id).ok_or_else(gone)?;
     let turn = Turn::take(&k, true)?;
@@ -494,11 +700,10 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     }
     crate::control::gate(app, "upload", &note.sub)?;
     let (p, top) = api::upload_target(app, user, &note.root, &note.dir, &note.name)?;
-    let others = held_for(&dir, &note.root, id);
-    if let Some((left, limit)) = api::room_for_upload(app, &p, Some(note.size.saturating_add(others)))? {
-        if note.size.saturating_add(others) > left {
-            return Err(api::no_room(&p, left.saturating_sub(others), limit));
-        }
+    // Taken for as long as the file is put together: nothing else gets this room meanwhile.
+    let taken = api::take_room(app, &p, &dir.join(id).to_string_lossy(), note.size, held_for(&dir, &note.root, id))?;
+    if let Some(t) = &taken {
+        t.firm();
     }
     let (into, made_in) = api::folders_in(&p, user, &top, &note.sub)?;
     let name = note.name.trim();
@@ -522,18 +727,9 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     }
     let source = if note.sealed { &sealing } else { &part };
     let made = crate::ops::place_written(source, &into, name).map_err(|e| problem(500, &e))?;
-    crate::room::came_in(&p.base, note.size);
+    api::came_into(&p, taken, note.size);
     let result = api::uploaded(app, user, page, &p, &into, &made, made_in, !note.no_notes);
-    // Keep a small restart-safe acknowledgement, without a copy of the folder's metadata.
-    let ack = OpResult { text: result.text.clone(), problems: Vec::new(), select: result.select.clone(), meta: Default::default() };
-    if crate::store::write_own_json(&receipt, &ack).is_err() {
-        eprintln!("fileflop: could not persist an upload receipt");
-        let mut failed = FAILED_RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
-        if failed.len() >= MAX_FAILED_RECEIPTS {
-            failed.pop_front();
-        }
-        failed.push_back((k.clone(), Instant::now(), ack));
-    }
+    remember(&k, &receipt, &result, None);
     remove(&dir, id);
     drop(turn);
     SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
@@ -620,7 +816,7 @@ pub fn clean(now: SystemTime) -> usize {
             }
             continue;
         }
-        if !dir.is_dir() {
+        if !dir.is_dir() || person.file_name() == crate::remote::SENDING_DIR {
             continue;
         }
         let who = person.file_name().to_string_lossy().to_string();

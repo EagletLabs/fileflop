@@ -11,6 +11,8 @@ struct Part {
 
 #[derive(Default)]
 struct Book {
+    /// The person's folder of parts.
+    dir: PathBuf,
     loaded: bool,
     parts: HashMap<String, Part>,
 }
@@ -19,7 +21,7 @@ type Shared = Arc<Mutex<Book>>;
 static BOOKS: LazyLock<Mutex<HashMap<PathBuf, Shared>>> = LazyLock::new(Default::default);
 
 fn book(dir: &Path) -> Shared {
-    BOOKS.lock().unwrap_or_else(|e| e.into_inner()).entry(dir.to_owned()).or_default().clone()
+    BOOKS.lock().unwrap_or_else(|e| e.into_inner()).entry(dir.to_owned()).or_insert_with(|| Arc::new(Mutex::new(Book { dir: dir.to_owned(), ..Default::default() }))).clone()
 }
 
 impl Book {
@@ -34,7 +36,7 @@ impl Book {
     }
 
     fn others(&self, root: &str, except: &str) -> u64 {
-        self.parts.iter().filter(|(id, p)| id.as_str() != except && p.root == root)
+        self.parts.iter().filter(|(id, p)| id.as_str() != except && p.root == root && !crate::room::has_claim(&self.dir.join(id.as_str()).to_string_lossy()))
             .fold(0u64, |sum, (_, p)| sum.saturating_add(p.bytes))
     }
 }

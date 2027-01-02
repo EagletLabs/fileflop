@@ -2715,6 +2715,7 @@ fn the_server_lets_in_only_who_signed_in() {
 
     crate::usage::tests::usage_holds(port, &session, &member);
     crate::upload_pieces_tests::pieces_hold(port, &root, home_id, &session, &member);
+    crate::upload_faults_tests::uploads_hold(port, &session, &member);
     crate::playable::tests::media_answers_hold(port, &root, home_id, &session, &member);
     crate::mail_file::tests::mail_files_hold(port, home_id, &session, &member);
     crate::tarball::tests::tars_hold(port, home_id, &session);
@@ -3346,7 +3347,12 @@ fn external_storage_is_changed_in_place(port: u16, root: &std::path::Path, sessi
 
     // Riley: not the admin's, and never its kept password sent to an address riley chooses.
     let seen = ftp.commands().len();
+    // A refused change leaves what is known of the account; one that goes through asks again.
+    crate::remote::test_mark(&id);
     assert_eq!(op(&riley, &AdminOp::EditMount { id: id.clone(), mount: changed.clone() }).0, 403);
+    assert!(crate::remote::test_marked(&id));
+    assert_eq!(op(&admin, &AdminOp::EditMount { id: id.clone(), mount: changed.clone() }).0, 200);
+    assert!(!crate::remote::test_marked(&id));
     assert_eq!(op(&admin, &AdminOp::SetMembersAddStorage { on: true }).0, 200);
     assert_eq!(op(&riley, &AdminOp::EditMount { id: id.clone(), mount: changed.clone() }).0, 403);
     assert_eq!(try_it(&riley, &id, &changed).0, 403);

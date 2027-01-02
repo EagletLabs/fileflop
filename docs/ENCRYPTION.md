@@ -63,8 +63,8 @@ same storage see unreadable files.
 From then on every file put there is encrypted first, as it arrives: an upload, a save from an editor or a file
 unpacked from a zip file is never written to the server's disk readable. (One exception: a file fetched from
 FTP, S3 or SMB storage that isn't encrypted passes through the server's scratch space as it is there.) On the storage it has `.ffenc` after its name; in Fileflop it has its own name and size. Files that
-were there before stay as they are and keep working. Sending a file again replaces a readable one of that name
-with an encrypted one.
+were there before stay as they are and keep working. Sending a file again leaves the one there as it
+is: the new one is stored encrypted beside it, with a number ("report (2).pdf").
 
 - Only an admin or the environment switches it on. Storage a member added themselves is never opened with the
   server's key.
