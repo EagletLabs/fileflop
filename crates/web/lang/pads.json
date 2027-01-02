@@ -1541,5 +1541,17 @@
   "You": {"nl": "Jij", "de": "Du", "fr": "Vous", "es": "Tú"},
   "Agent {agent}": {"nl": "Agent {agent}", "de": "Agent {agent}", "fr": "Agent {agent}", "es": "Agente {agent}"},
   "{name}, agent {agent}": {"nl": "{name}, agent {agent}", "de": "{name}, Agent {agent}", "fr": "{name}, agent {agent}", "es": "{name}, agente {agent}"},
-  "Before a change by {who}": {"nl": "Vóór een wijziging door {who}", "de": "Vor einer Änderung durch {who}", "fr": "Avant une modification par {who}", "es": "Antes de un cambio de {who}"}
+  "Before a change by {who}": {"nl": "Vóór een wijziging door {who}", "de": "Vor einer Änderung durch {who}", "fr": "Avant une modification par {who}", "es": "Antes de un cambio de {who}"},
+  "Someone who was removed": {
+    "nl": "Iemand die is verwijderd",
+    "de": "Jemand, der entfernt wurde",
+    "fr": "Une personne supprimée",
+    "es": "Alguien que fue eliminado"
+  },
+  "A key that can see pads can also see their earlier texts.": {
+    "nl": "Een sleutel die notities kan zien, kan ook hun eerdere teksten zien.",
+    "de": "Ein Schlüssel, der Notizen sehen kann, kann auch ihre früheren Texte sehen.",
+    "fr": "Une clé qui peut voir les notes peut aussi voir leurs anciens textes.",
+    "es": "Una clave que puede ver las notas también puede ver sus textos anteriores."
+  }
 }

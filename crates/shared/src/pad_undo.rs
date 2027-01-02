@@ -65,6 +65,30 @@ fn changed(op: &OperationSeq) -> (usize, String, usize) {
     (at, put, out)
 }
 
+/// The edit from `before` to `after` whose new text ends at `at`, when there is such a one: where the
+/// cursor is left by typing, pasting and erasing.
+fn ending_at(before: &str, after: &str, at: usize) -> Option<OperationSeq> {
+    if before == after {
+        return None;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+    let rest = b.len().checked_sub(at)?;
+    let end = a.len().checked_sub(rest)?;
+    if a[end..] != b[at..] {
+        return None;
+    }
+    let start = a[..end].iter().zip(&b[..at]).take_while(|(x, y)| x == y).count();
+    let mut op = OperationSeq::default();
+    op.retain(start as u64);
+    op.delete((end - start) as u64);
+    let put: String = b[start..at].iter().collect();
+    if !put.is_empty() {
+        op.insert(&put);
+    }
+    op.retain(rest as u64);
+    Some(op)
+}
+
 /// Where the cursor belongs after `op`: behind the last thing it put in, or where it took something out.
 fn cursor_after(op: &OperationSeq) -> usize {
     let (mut new, mut cursor) = (0, 0);
@@ -96,7 +120,13 @@ impl PadUndo {
 
     /// The text here went from `before` to `after` by something done on this page, at `when` (seconds).
     pub fn did(&mut self, before: &str, after: &str, made: Made, when: f64) {
-        let Some(op) = diff(before, after) else { return };
+        self.did_at(before, after, None, made, when)
+    }
+
+    /// `did`, with where the cursor stands after it (characters). Among equal characters (blank lines)
+    /// the two texts alone don't say where the change was made.
+    pub fn did_at(&mut self, before: &str, after: &str, cursor: Option<usize>, made: Made, when: f64) {
+        let Some(op) = cursor.and_then(|at| ending_at(before, after, at)).or_else(|| diff(before, after)) else { return };
         let back = op.invert(before);
         self.redo.clear();
         let (at, put, out) = changed(&op);
@@ -221,6 +251,28 @@ mod tests {
     fn change(undo: &mut PadUndo, text: &mut String, new: &str, made: Made, when: f64) {
         undo.did(text, new, made, when);
         *text = new.to_string();
+    }
+
+    #[test]
+    fn among_blank_lines_the_cursor_says_where_the_change_was() {
+        // Enter on the second of several blank lines.
+        let (mut undo, mut text) = (PadUndo::default(), "a\n\n\n\n\nb".to_string());
+        let before = text.clone();
+        text.insert(2, '\n');
+        undo.did_at(&before, &text, Some(3), Made::Keys, 0.0);
+        assert_eq!(back(&mut undo, &mut text), 2);
+        assert_eq!(text, before);
+        assert_eq!(again(&mut undo, &mut text), 3);
+        // Backspace there.
+        let (mut undo, mut text) = (PadUndo::default(), before.clone());
+        text.remove(2);
+        undo.did_at(&before, &text, Some(2), Made::Keys, 0.0);
+        assert_eq!(back(&mut undo, &mut text), 3);
+        assert_eq!(text, before);
+        // A cursor that doesn't fit the change is not believed.
+        let mut undo = PadUndo::default();
+        undo.did_at("abc", "abcd", Some(0), Made::Keys, 0.0);
+        assert_eq!(undo.undo("abcd", MOST).unwrap().0, "abc");
     }
 
     #[test]
