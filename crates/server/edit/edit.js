@@ -86,12 +86,38 @@
   let keeping = false;
   /** The bytes last kept, to keep nothing twice. */
   let kept = null;
+  /** PdfCraft: what it handed over and Fileflop hasn't got (a save that failed or was refused, another PDF than
+   *  the one being kept). PdfCraft calls such a PDF clean, so only this remembers it. An entry goes when a later
+   *  save that holds all of it is written: that is the same document, whatever its name is. */
+  let unsent = [];
+  /** The copies made beside the file of a PDF that couldn't be taken for it: a later save that holds all of
+   *  one goes into that one. */
+  const copies = [];
+  /** PdfCraft says nothing of which document it hands over: one that doesn't hold all the page has may be the
+   *  same one written anew (pages deleted or moved) or another of the same name. The person is asked each time.
+   *  `chosen`: the bytes they last said belong in the file; what holds all of them is not asked about again
+   *  because a PDF of the same name was picked. */
+  let chosen = null;
+  /** They didn't want a new file's kept copy written with such a document: not asked again by itself. */
+  let noKeep = false;
+  /** The name each entry of `unsent` was handed over under. */
+  const handedAs = new WeakMap();
+  /** The names PdfCraft gives documents it makes itself. */
+  const MADE = /^(untitled|combined|scan|clipboard|document|dropped|images|pictures|compare report)( ?\(?\d+\)?)?$/;
   /** Why the work couldn't be kept, or ''; the bytes that couldn't, and when they are sent again. */
   let notKept = '';
   let held = null;
 
   /** Said when a file was saved and another tab's newer work is still there. */
   const NEWER = 'Newer changes from another tab stay under Unsaved.';
+
+  /** No other document in the editor can have the opened one's name: not one the editor makes up, and none
+   *  made from a file of a name it starts with (`a_signed.pdf` from `a.pdf`). */
+  function sole() {
+    const stem = (n) => String(n).replace(/\.[^.]*$/, '').toLowerCase();
+    const own = stem(current.handed || current.name);
+    return !MADE.test(own) && ![...picked].some((n) => own.startsWith(stem(n)));
+  }
 
   /** The words of a new file, in the person's language. */
   const WORDS = {
@@ -119,8 +145,15 @@
     'My files': ['Mijn bestanden', 'Meine Dateien', 'Mes fichiers', 'Mis archivos'],
     'Not everything is saved': ['Niet alles is opgeslagen', 'Nicht alles ist gespeichert', 'Tout n’est pas enregistré', 'No todo está guardado'],
     'A PDF open here still has changes that aren\'t saved. Bring it to the front and save it.': ['Een hier geopende PDF heeft nog niet-opgeslagen wijzigingen. Haal die naar voren en sla hem op.', 'Ein hier geöffnetes PDF hat noch ungespeicherte Änderungen. Hol es nach vorn und speichere es.', 'Un PDF ouvert ici a encore des modifications non enregistrées. Affichez-le et enregistrez-le.', 'Un PDF abierto aquí aún tiene cambios sin guardar. Tráelo al frente y guárdalo.'],
-    'Saved beside the file': ['Naast het bestand opgeslagen', 'Neben der Datei gespeichert', 'Enregistré à côté du fichier', 'Guardado junto al archivo'],
-    'Another PDF open here has the same name as the file you opened, so this was saved as "{name}" and the file was left as it is.': ['Een andere hier geopende PDF heet net zo als het bestand dat je opende. Dit is daarom opgeslagen als "{name}" en het bestand is niet gewijzigd.', 'Ein anderes hier geöffnetes PDF heißt wie die geöffnete Datei. Deshalb wurde dies als "{name}" gespeichert und die Datei nicht verändert.', 'Un autre PDF ouvert ici porte le même nom que le fichier ouvert. Ceci a donc été enregistré sous « {name} » et le fichier n’a pas été modifié.', 'Otro PDF abierto aquí se llama igual que el archivo que abriste, así que esto se guardó como "{name}" y el archivo no se ha cambiado.'],
+    'Is this the same PDF?': ['Is dit dezelfde PDF?', 'Ist das dieselbe PDF?', 'Est-ce le même PDF ?', '¿Es el mismo PDF?'],
+    'This may not be the PDF as it was opened here: pages may have been deleted or moved, or it may be another PDF of the same name. Save it into "{name}", or beside it?': ['Dit is misschien niet de PDF zoals die hier is geopend: er kunnen pagina’s zijn verwijderd of verplaatst, of het is een andere PDF met dezelfde naam. Opslaan in "{name}", of ernaast?', 'Das ist vielleicht nicht die PDF, wie sie hier geöffnet wurde: Seiten wurden vielleicht gelöscht oder verschoben, oder es ist eine andere PDF mit demselben Namen. In "{name}" speichern oder daneben?', 'Ce n’est peut-être pas le PDF tel qu’il a été ouvert ici : des pages ont pu être supprimées ou déplacées, ou c’est un autre PDF du même nom. L’enregistrer dans « {name} » ou à côté ?', 'Puede que este no sea el PDF tal como se abrió aquí: quizá se borraron o movieron páginas, o es otro PDF con el mismo nombre. ¿Guardarlo en «{name}» o al lado?'],
+    'Save into the file': ['Opslaan in het bestand', 'In der Datei speichern', 'Enregistrer dans le fichier', 'Guardar en el archivo'],
+    'Save beside': ['Ernaast opslaan', 'Daneben speichern', 'Enregistrer à côté', 'Guardar al lado'],
+    'Don\'t save': ['Niet opslaan', 'Nicht speichern', 'Ne pas enregistrer', 'No guardar'],
+    'This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?': ['Dit is misschien niet de PDF waarmee je begon: er kunnen pagina’s zijn verwijderd of verplaatst, of het is een andere PDF. Als dit nieuwe bestand bewaren?', 'Das ist vielleicht nicht die PDF, mit der du begonnen hast: Seiten wurden vielleicht gelöscht oder verschoben, oder es ist eine andere PDF. Als diese neue Datei aufbewahren?', 'Ce n’est peut-être pas le PDF de départ : des pages ont pu être supprimées ou déplacées, ou c’est un autre PDF. Le conserver comme ce nouveau fichier ?', 'Puede que este no sea el PDF con el que empezaste: quizá se borraron o movieron páginas, o es otro PDF. ¿Conservarlo como este archivo nuevo?'],
+    'Keep it': ['Bewaren', 'Aufbewahren', 'Conserver', 'Conservar'],
+    'Don\'t keep it': ['Niet bewaren', 'Nicht aufbewahren', 'Ne pas conserver', 'No conservar'],
+    'This other PDF isn\'t kept by itself. Save it to keep it.': ['Deze andere PDF wordt niet vanzelf bewaard. Sla hem op om hem te houden.', 'Dieses andere PDF wird nicht von selbst aufbewahrt. Speichere es, um es zu behalten.', 'Cet autre PDF n’est pas conservé tout seul. Enregistrez-le pour le garder.', 'Este otro PDF no se conserva solo. Guárdalo para conservarlo.'],
     'Not kept yet': ['Nog niet bewaard', 'Noch nicht aufbewahrt', 'Pas encore conservé', 'Aún no conservado'],
     "A new file can't be saved straight into a connected folder. Save it here, then move it.": ["Een nieuw bestand kan niet rechtstreeks in een verbonden map worden opgeslagen. Sla het hier op en verplaats het daarna.", "Eine neue Datei kann nicht direkt in einem verbundenen Ordner gespeichert werden. Speichere sie hier und verschiebe sie dann.", "Un nouveau fichier ne peut pas être enregistré directement dans un dossier connecté. Enregistrez-le ici, puis déplacez-le.", "Un archivo nuevo no se puede guardar directamente en una carpeta conectada. Guárdalo aquí y muévelo después."],
     'Not kept yet: finish the text box': ["Nog niet bewaard: maak het tekstvak af", "Noch nicht aufbewahrt: Textfeld abschließen", "Pas encore conservé : terminez la zone de texte", "Aún no conservado: termina el cuadro de texto"],
@@ -231,13 +264,13 @@
    *  a change, so its flag alone proves nothing: clean is when, besides, the server has answered for all the
    *  person did. Then what the draft holds is what the editor has. */
   function cleanPdf() {
-    return !!draft && info.prefix === 'pdfcraft' && !otherInFront() && edits === keptEdits && !editorDirty && !storing && !notKept && !typing(frame().contentWindow);
+    return !!draft && info.prefix === 'pdfcraft' && !otherInFront() && edits === keptEdits && !editorDirty && !storing && !notKept && !unsent.length && !typing(frame().contentWindow);
   }
 
   /** The person's Save (their keys, or the button). */
   function personSaves() {
     // (Bytes that couldn't be stored are still what a PdfCraft has that nothing was done in since.)
-    const unstored = held && info.prefix === 'pdfcraft' && !otherInFront() && held.at === edits && !editorDirty && !typing(frame().contentWindow) ? held : null;
+    const unstored = held && info.prefix === 'pdfcraft' && !otherInFront() && held.at === edits && !editorDirty && !unsent.length && !typing(frame().contentWindow) ? held : null;
     if (expected || storing) wanted = true;
     else if (unstored) saveStored(unstored.bytes, unstored.at);
     else if (cleanPdf()) saveStored(null, keptEdits);
@@ -316,6 +349,25 @@
 
   const same = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
 
+  /** PdfCraft adds to the bytes a document had and never rewrites them when it saves, so all of `a` at the
+   *  start of `b` means that `b` holds everything `a` held. A PDF that was picked, dropped or made inside the
+   *  editor doesn't start like the opened one, whatever it is called. */
+  function holds(b, a) {
+    if (!a || !b || b.length < a.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  /** `bytes` are in Fileflop now. */
+  function arrivedAll(bytes) {
+    unsent = unsent.filter((had) => !holds(bytes, had));
+  }
+
+  /** The bytes of the file, or of the new file's kept copy, as the page last had them. */
+  function latest() {
+    return draft && held ? held.bytes : kept;
+  }
+
   /** Another draft for the work on the screen: the one it was in is gone, or is another tab's now. */
   async function anew() {
     const q = { ext: draft.ext, root: draft.root, dir: draft.dir };
@@ -358,6 +410,7 @@
       keptEdits = Math.max(keptEdits, at);
       notKept = '';
       held = null;
+      arrivedAll(bytes);
     } catch (e) {
       // (Sent again later, and later each time: not asked of the editor again.)
       const wait = Math.min(held ? held.wait * 2 : 10000, 300000);
@@ -561,7 +614,7 @@
   async function saveDraft(m, bytes, given, asOf) {
     if (m.export === true) {
       // (No file yet to put it beside.)
-      download(given.replace(/^Untitled/, say('Untitled')), bytes);
+      download(given === current.handed ? current.name : given.replace(/^Untitled/, say('Untitled')), bytes);
       toEditor({ type: info.prefix + ':saved', name: given });
       toast(say('Downloaded'));
       return;
@@ -578,7 +631,8 @@
       // (The logo's "Save": named, saved, and back to where it leads, with the file selected there.)
       const dir = dirOf(saved.path).split('/').filter(Boolean).map((s) => '/' + encodeURIComponent(s)).join('');
       goingTo = '/#/files/' + encodeURIComponent(saved.root) + dir + '?select=' + encodeURIComponent(saved.name);
-      if (!manyPdf) {
+      arrivedAll(bytes);
+      if (!manyPdf && !unsent.length) {
         held = null;
         notKept = '';
         current = { root: saved.root, path: saved.path, dir: dirOf(saved.path), name: saved.name };
@@ -590,14 +644,16 @@
     wanted = false;
     current = { root: saved.root, path: saved.path, dir: dirOf(saved.path), name: saved.name, alias: given, stamp: saved.stamp, place: saved.place };
     draft = null;
+    kept = bytes.slice();
+    arrivedAll(bytes);
     notKept = '';
     failed = false;
     savedOnce = true;
     maySave = true;
     history.replaceState(null, '', '/edit?' + new URLSearchParams({ root: saved.root, path: saved.path }));
     // (The editor's own title would go on saying "Untitled". WordCraft takes the name (below); the others are opened
-    // again on the file, which holds what was on the screen. Not with more PDFs open: that would drop them.)
-    if (info.prefix !== 'wordcraft' && !manyPdf) {
+    // again on the file, which holds what was on the screen. Not while a PDF may be unsaved: that would drop it.)
+    if (info.prefix !== 'wordcraft' && !manyPdf && !unsent.length && !(info.prefix === 'pdfcraft' && editorDirty)) {
       leaving = true;
       location.replace('/edit?' + new URLSearchParams({ root: saved.root, path: saved.path, saved: was.lang || 'en', ...(saved.other ? { other: '1' } : {}) }));
       return;
@@ -640,7 +696,7 @@
     } else if (saving > 0) {
       state = 'saving';
       text = 'Saving';
-    } else if (failed) {
+    } else if (failed || unsent.length) {
       state = 'failed';
       text = 'Not saved';
     } else if (viewing && opened) {
@@ -657,7 +713,7 @@
       text = 'Can view';
     }
     // (The editor's own Save is there too; this one is for changes that wait.)
-    $('save').hidden = !(opened && !viewing && maySave && (editorDirty || cellOpen || failed) && canAsk());
+    $('save').hidden = !(opened && !viewing && maySave && (editorDirty || cellOpen || failed || unsent.length) && canAsk());
     putState(state, say(text));
   }
 
@@ -665,7 +721,7 @@
     let state = 'unsaved';
     // (PdfCraft's text box is only kept once it is finished: said, so that it isn't waited for.)
     const box = !!info && info.prefix === 'pdfcraft' && opened && !!frame().contentWindow && typing(frame().contentWindow);
-    let text = say(!changed ? 'Not saved yet' : !unkept() ? 'Kept as unsaved' : box ? 'Not kept yet: finish the text box' : 'Not kept yet');
+    let text = say(!changed ? 'Not saved yet' : !unkept() && !unsent.length ? 'Kept as unsaved' : box ? 'Not kept yet: finish the text box' : 'Not kept yet');
     if (asking) {
       state = 'asking';
       text = say('Not saved yet');
@@ -928,7 +984,7 @@
 
   /** The file the editor has in front: the one Fileflop opened, or another one opened inside it. */
   function showName() {
-    const name = manyPdf && pdfFront && pdfFront !== current.alias ? pdfFront : current.name;
+    const name = manyPdf && pdfFront && pdfFront !== current.alias && !(draft && pdfFront === current.handed) ? pdfFront : current.name;
     $('name').textContent = name;
     $('name').title = name;
     $('menu-name').textContent = name;
@@ -936,7 +992,7 @@
 
   /** The editor shows another file than the one it was given: nothing of it belongs to a new file's draft. */
   function otherInFront() {
-    return twin() || (manyPdf && !!pdfFront && pdfFront !== (current.handed || current.name));
+    return manyPdf && !!pdfFront && pdfFront !== (current.handed || current.name);
   }
 
   /** Measured again a moment after something that can move the row. */
@@ -991,9 +1047,10 @@
     measureSoon(1200);
   }
 
-  /** More PDFs than one, and one of them has changes. (PdfCraft's "dirty" stands for all that are open.) */
+  /** A PDF here has changes Fileflop hasn't got. (PdfCraft's "dirty" stands for all that are open, and a kept
+   *  one is clean; `unsent` is what it calls clean all the same.) */
   function moreUnsaved() {
-    return manyPdf && editorDirty;
+    return (!!info && info.prefix === 'pdfcraft' && editorDirty) || unsent.length > 0;
   }
 
   /** Saved as the logo's question asked: on to where it led, unless a PDF here is still not saved. */
@@ -1024,7 +1081,7 @@
   /** Something would be lost by leaving. */
   function unsaved() {
     if (draft) return naming || unkept() || saving > 0 || moreUnsaved();
-    return ((editorDirty || cellOpen) && !viewing) || saving > 0 || failed;
+    return ((editorDirty || cellOpen) && !viewing) || saving > 0 || failed || unsent.length > 0;
   }
 
   /** GridCraft is asked whether a cell is being typed. */
@@ -1042,6 +1099,7 @@
 
   /** The logo: back to Fileflop, asking first when something would be lost. */
   async function leave(href) {
+    if (asking) return;
     goingTo = '';
     if (draft && unkept()) {
       await keepNow();
@@ -1204,8 +1262,8 @@
   }
 
   /** Sends a file to the server; the answer, or a conflict to ask about, or an error with plain words. */
-  async function put(how, root, dir, name, bytes) {
-    const q = new URLSearchParams({ root, dir, name, how, stamp: how === 'save' ? current.stamp : '', editor: info.editor });
+  async function put(how, root, dir, name, bytes, stamp) {
+    const q = new URLSearchParams({ root, dir, name, how, stamp: how === 'save' ? stamp || current.stamp : '', editor: info.editor });
     let r;
     try {
       r = await fetch('/api/edit/save?' + q, {
@@ -1259,7 +1317,7 @@
       const { stamp, bytes } = (early && await early) || await readFile();
       current.stamp = stamp;
       // (A file the editor reads under another name gets that name: its saves of it go beside the file.)
-      if (draft) kept = new Uint8Array(bytes.slice(0));
+      if (draft || info.prefix === 'pdfcraft') kept = new Uint8Array(bytes.slice(0));
       toEditor({ type: info.prefix + ':open', name: current.handed || current.name, bytes }, [bytes]);
       if (draft) watch(frame().contentWindow);
       const w = frame().contentWindow;
@@ -1279,8 +1337,12 @@
       for (const kind of ['pointerdown', 'keydown']) w.addEventListener(kind, (e) => { if (e.isTrusted) goingTo = ''; }, true);
       // (A second PDF comes by the file picker or by a drop.)
       const second = (files) => {
-        if (info.prefix === 'pdfcraft' && [...(files || [])].some((f) => /\.pdf$/i.test(f.name))) {
-          for (const f of files) picked.add(f.name);
+        if (info.prefix !== 'pdfcraft' || !files || !files.length) return;
+        // (Every kind: the editor makes PDFs of other files too.)
+        for (const f of files) picked.add(f.name);
+        // (What was said before no longer tells which document a name means.)
+        if (!sole()) chosen = null;
+        if ([...files].some((f) => /\.pdf$/i.test(f.name))) {
           manyPdf = true;
           place();
         }
@@ -1344,27 +1406,12 @@
       return;
     }
     const given = String(m.name || '').split(/[\\/]/).pop().trim() || current.name;
-    if (draft && !isOther(given)) {
-      await saveDraft(m, bytes, given, askedAt);
-      return;
-    }
-    // An old .doc, .xls or .ppt is never written over with a file of the newer kind under its old name (a
-    // program opening it would go by the name): the save is that file under the newer kind's name, beside it,
-    // and the editor's next saves of the old name go there.
-    // (So is a save of the name the editor was handed the file under, a .pptm's or an .odp's as a .pptx.)
-    const newer = newerKind(given, bytes) || (current.handed && given === current.handed ? given : null);
-    const name = newer || given;
-    // The opened file is replaced without asking only when the editor saves it under the name it was sent
-    // (or last saved as, or the name it knows a copy by that was stored under another) and says it isn't an
-    // export. Anything else is a file of its own beside it.
-    // (With a second PDF of the same name open, this may be that one: the opened file is never written over
-    // then, and what is saved goes beside it under a free name.)
-    const unsure = twin() && !draft && (given === current.name || given === current.alias || given === current.handed) && m.export !== true;
-    const isDoc = !unsure && (name === current.name || (!newer && name === current.alias)) && m.export !== true;
-    const own = (given === current.name || given === current.alias || given === current.handed) && m.export !== true;
-    const becomesDoc = !unsure && (isDoc || (newer !== null && own) || m.saveAs === true || m.export === false);
-    const target = isDoc || unsure ? current.name : name;
+    const pdf = info.prefix === 'pdfcraft';
+    // (A new PDF's own document has the name it was handed over under, not the new file's: "Untitled.pdf" there
+    // is one made inside.)
+    const own = ((given === current.name && !(draft && current.handed)) || given === current.alias || given === current.handed) && m.export !== true;
     let how;
+    let stamp;
     let root = current.root;
     // (Beside the new file's folder, for another file opened inside a new one's editor.)
     let dir = current.dir;
@@ -1377,6 +1424,55 @@
       if (pick !== 'edit') return;
       stopViewing();
     }
+    // (It goes under the file's name, but it may not be that document: it lacks some of what the page has, or a
+    // PDF of the same name was picked. Neither the file nor the new file's kept copy is written without asking.)
+    const doubt = pdf && own && (!holds(bytes, latest()) || (!draft && twin() && !(chosen && holds(bytes, chosen))));
+    // (It already has a copy beside the file: into that one, which it holds all of.)
+    const had = doubt ? copies.filter((c) => holds(bytes, c.bytes)).sort((a, b) => b.bytes.length - a.bytes.length)[0] : null;
+    let unsure = doubt;
+    if (doubt && !had && (draft || maySave)) {
+      // (Not in Fileflop while the question is open: closing the tab then warns.)
+      notSent(bytes, given);
+      setState();
+      // (Enter takes "into the file" only when no other PDF here can have that name.)
+      const plain = sole();
+      const pick = await ask(say('Is this the same PDF?'), say(draft
+        ? 'This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?'
+        : 'This may not be the PDF as it was opened here: pages may have been deleted or moved, or it may be another PDF of the same name. Save it into "{name}", or beside it?').replace('{name}', current.name), [
+        { key: 'cancel', text: say('Don\'t save') },
+        { key: 'beside', text: say('Save beside'), main: !plain },
+        { key: 'file', text: say(draft ? 'Keep it' : 'Save into the file'), main: plain },
+      ]);
+      if (pick !== 'file' && pick !== 'beside') {
+        goingTo = '';
+        failed = true;
+        setState();
+        return;
+      }
+      if (pick === 'file') {
+        unsure = false;
+        noKeep = false;
+        chosen = bytes.slice();
+        supersedes(bytes, given);
+      }
+    }
+    // (A new file's Save takes the new file only with the document it began, whatever that is called.)
+    if (draft && (m.export === true || !pdf || (!unsure && (own || holds(bytes, latest())))) && !isOther(given)) {
+      await saveDraft(m, bytes, given, askedAt);
+      return;
+    }
+    // An old .doc, .xls or .ppt is never written over with a file of the newer kind under its old name (a
+    // program opening it would go by the name): the save is that file under the newer kind's name, beside it,
+    // and the editor's next saves of the old name go there.
+    // (So is a save of the name the editor was handed the file under, a .pptm's or an .odp's as a .pptx.)
+    const newer = newerKind(given, bytes) || (current.handed && given === current.handed ? given : null);
+    const name = newer || given;
+    // The opened file is replaced without asking only when the editor saves it under the name it was sent
+    // (or last saved as, or the name it knows a copy by that was stored under another) and says it isn't an
+    // export. Anything else is a file of its own beside it.
+    const isDoc = !unsure && !draft && (name === current.name || (!newer && name === current.alias)) && m.export !== true;
+    const becomesDoc = !unsure && (isDoc || (newer !== null && own) || m.saveAs === true || m.export === false);
+    const target = isDoc || unsure ? current.name : name;
     if (!maySave) {
       if (!info.copies) {
         const pick = await ask('This can\'t be saved here', info.why || 'You can look at this file, but not save it.', [
@@ -1390,16 +1486,33 @@
     } else {
       how = isDoc ? 'save' : unsure ? 'copy' : 'new';
     }
+    // (Not in Fileflop until a write says so.)
+    if (pdf && m.export !== true) notSent(bytes, given);
+    let into = target;
+    if (had && how === 'copy') {
+      how = 'save';
+      root = had.root;
+      dir = dirOf(had.path);
+      into = had.name;
+      stamp = had.stamp;
+    }
     saving++;
     setState();
     try {
       for (;;) {
-        const answer = await put(how, root, dir, target, bytes);
+        const answer = await put(how, root, dir, into, bytes, stamp);
         if (answer.saved) {
           const s = answer.saved;
           failed = false;
           savedOnce = true;
+          arrivedAll(bytes);
+          if (unsure && how !== 'keep') {
+            const copy = { root: s.root, path: s.path, name: s.name, stamp: s.stamp, bytes: bytes.slice() };
+            if (had) Object.assign(had, copy);
+            else copies.push(copy);
+          }
           if (becomesDoc) {
+            kept = bytes.slice();
             // (Stored under another name than the editor gave it: its next saves of that name come here.)
             current = { root: s.root, path: s.path, dir: dirOf(s.path), name: s.name, alias: s.name === given ? undefined : given, stamp: s.stamp, place: how === 'keep' ? 'My files' : current.place };
             if (how === 'keep') {
@@ -1411,11 +1524,9 @@
           }
           // (A copy beside a twin keeps the editor's own name.)
           toEditor({ type: info.prefix + ':saved', name: unsure ? given : s.name });
-          if (unsure) {
+          if (unsure && how !== 'keep') {
             goingTo = '';
-            await ask(say('Saved beside the file'), say('Another PDF open here has the same name as the file you opened, so this was saved as "{name}" and the file was left as it is.').replace('{name}', s.name), [
-              { key: 'cancel', text: say('Stay'), main: true },
-            ]);
+            toast(say('Saved') + ' "' + s.name + '"');
             return;
           }
           // (The logo's "Save": on, once no PDF here is left unsaved; it stays and says so otherwise.)
@@ -1473,6 +1584,64 @@
     }
   }
 
+  /** Handed over and not in Fileflop yet. */
+  function notSent(bytes, name) {
+    handedAs.set(bytes, name);
+    if (!unsent.includes(bytes)) unsent.push(bytes);
+  }
+
+  /** The person said these bytes are the file: what that document handed over before is no longer waited for.
+   *  Only when no other PDF here can have its name, which is all that tells documents apart. */
+  function supersedes(bytes, name) {
+    if (sole()) unsent = unsent.filter((had) => had === bytes || handedAs.get(had) !== name);
+  }
+
+  /** Handed over to keep, and not put over the new file's kept copy: remembered as not saved. */
+  function notTheFile(other, at, name) {
+    const before = unsent.length;
+    unsent = unsent.filter((had) => !holds(other, had));
+    const first = unsent.length === before;
+    notSent(other, name);
+    manyPdf = true;
+    keptEdits = Math.max(keptEdits, at);
+    arrived();
+    place();
+    if (first) toast(say('This other PDF isn\'t kept by itself. Save it to keep it.'));
+    setState();
+    if (wanted) {
+      wanted = false;
+      personSaves();
+    }
+  }
+
+  function askToKeep(bytes, at, name) {
+    storing++;
+    arrived();
+    queue = queue.then(async () => {
+      const pick = await ask(say('Is this the same PDF?'), say('This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?'), [
+        { key: 'cancel', text: say('Don\'t keep it'), main: !sole() },
+        { key: 'file', text: say('Keep it'), main: sole() },
+      ]);
+      if (pick === 'file') {
+        chosen = bytes.slice();
+        supersedes(bytes, name);
+        await keep(bytes, at);
+        toEditor({ type: info.prefix + ':saved', name: current.handed || current.name });
+      } else {
+        noKeep = true;
+        notTheFile(bytes, at, name);
+      }
+    }).catch(() => {
+      failed = true;
+      setState();
+    }).then(() => {
+      if (!--storing && wanted && !expected) {
+        wanted = false;
+        personSaves();
+      }
+    });
+  }
+
   function onMessage(e) {
     // Only the editor's frame, only on Fileflop's own address, only its own messages.
     if (e.source !== frame().contentWindow || e.origin !== ORIGIN || !info) return;
@@ -1487,12 +1656,28 @@
       case 'save': {
         answered = Date.now();
         // (Asked for to keep the work, or the person's own?)
-        const kept_ = draft && expected && !twin() && m.export !== true && m.saveAs !== true && m.bytes && !isOther(m.name) ? expected : null;
+        const mine = draft && expected && m.export !== true && m.saveAs !== true && m.bytes ? expected : null;
+        // (Asked for to keep the new file, and PdfCraft handed over another PDF: it isn't put over the kept copy.
+        // One that may be the same, written anew, is asked about once.)
+        if (mine && info.prefix === 'pdfcraft') {
+          const other = new Uint8Array(m.bytes.slice(0));
+          const name = String(m.name || '').split(/[\\/]/).pop();
+          if (isOther(m.name) || (current.handed && m.name && m.name !== current.handed)) {
+            notTheFile(other, mine.at, name);
+            break;
+          }
+          if (!holds(other, latest())) {
+            if (noKeep) notTheFile(other, mine.at, name);
+            else askToKeep(other, mine.at, name);
+            break;
+          }
+        }
+        const kept_ = mine && !isOther(m.name) ? mine : null;
         if (kept_) {
           storing++;
           arrived();
         }
-        queue = queue.then(() => kept_ ? keep(new Uint8Array(m.bytes), kept_.at).then(() => toEditor({ type: info.prefix + ':saved', name: current.name })) : takeSave(m)).catch(() => {
+        queue = queue.then(() => kept_ ? keep(new Uint8Array(m.bytes), kept_.at).then(() => toEditor({ type: info.prefix + ':saved', name: current.handed || current.name })) : takeSave(m)).catch(() => {
           failed = true;
           setState();
         }).then(() => {
@@ -1578,6 +1763,8 @@
       current = { root: info.root, path: info.path, dir: info.dir, name: info.name, stamp: info.stamp, place: info.place };
     }
     if (info.handed && info.handed !== info.name) current.handed = info.handed;
+    // (A new PDF is handed over under a name the editor never makes up, unlike "Untitled.pdf", File > New's.)
+    if (draft && info.prefix === 'pdfcraft') current.handed = 'New PDF.pdf';
     if (!draft) $('save').textContent = say('Save');
     $('save').addEventListener('click', personSaves);
     $('edit').textContent = say('Edit');
