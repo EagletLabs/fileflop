@@ -682,7 +682,7 @@ fn pass_on(user: &User, id: &str, m: crate::accounts::Mount, name: String, note:
 }
 
 /// On the thread of a pass-on: the pieces put together and checked, then sent as a file sent whole is.
-fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, note: Note, own_key: Option<&crate::sealed::Key>, turn: &Turn, passed: Arc<AtomicU64>) -> Result<OpResult, String> {
+fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, mut note: Note, own_key: Option<&crate::sealed::Key>, turn: &Turn, passed: Arc<AtomicU64>) -> Result<OpResult, String> {
     let dir = person_dir(user).map_err(sentence)?;
     let (k, receipt) = (key(user, id), format!("{}-{id}", user.id));
     let part = dir.join(id);
@@ -711,15 +711,31 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, note: 
         crate::remote::settle(m, left)?;
     }
     // A send before this one was stopped as the file got its name: looked up, not sent again.
-    if let Some((temp, path)) = &note.naming {
-        if crate::remote::arrived(m, temp, path, stored)? {
-            let stored_name = path.rsplit('/').next().unwrap_or(path);
-            let shown = if m.sealed { crate::sealed::shown_name(stored_name).unwrap_or(stored_name) } else { stored_name };
+    let mut half = None;
+    if let Some((temp, path)) = note.naming.clone() {
+        let stored_name = path.rsplit('/').next().unwrap_or(&path);
+        let shown = if m.sealed { crate::sealed::shown_name(stored_name).unwrap_or(stored_name) } else { stored_name };
+        // (No temporary name: it was sent straight to its own.)
+        let arrived = if temp.is_empty() {
+            let left = crate::remote::direct_left(m, &path, stored)?;
+            if left == crate::remote::Direct::Half {
+                half = Some(format!("A half file \"{shown}\" is left on the server: this account can't remove it; remove it there."));
+            }
+            left == crate::remote::Direct::Whole
+        } else {
+            crate::remote::arrived(m, &temp, &path, stored)?
+        };
+        if arrived {
             return Ok(done(shown, None));
+        }
+        // (It did not arrive: a file of that name and size found later is another one.)
+        if m.kind != crate::accounts::MountKind::S3 {
+            note.naming = None;
+            let _ = crate::store::write_own_json(&note_path(&dir, id), &note);
         }
     }
     let (at, kept) = (note_path(&dir, id), std::rc::Rc::new(std::cell::RefCell::new(note.clone())));
-    let (its_at, its) = (at.clone(), kept.clone());
+    let (its_at, its, after) = (at.clone(), kept.clone(), kept.clone());
     crate::remote::watch(crate::remote::Watch {
         sent: passed,
         naming: Box::new(move |temp, path| {
@@ -736,13 +752,47 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, note: 
     let sent = crate::remote::upload_noting(m, &source, &note.dir, name);
     crate::remote::unwatch();
     let _ = std::fs::remove_file(&sealing);
-    sent.map(|(shown, besides)| done(&shown, besides))
+    // A send that ended with an error, and the server can still be asked: the name it noted is forgotten unless
+    // the file is there after all. (A bucket's object carries a mark of its own, so its note can't mistake.)
+    if sent.is_err() && m.kind != crate::accounts::MountKind::S3 {
+        let mut kept = after.borrow_mut();
+        let gone = kept.naming.as_ref().is_some_and(|(temp, path)| match temp.is_empty() {
+            true => crate::remote::direct_left(m, path, stored).is_ok_and(|left| left != crate::remote::Direct::Whole),
+            false => crate::remote::arrived(m, temp, path, stored) == Ok(false),
+        });
+        if gone {
+            kept.naming = None;
+            let _ = crate::store::write_own_json(&note_path(&dir, id), &*kept);
+        }
+    }
+    let with_half = |words: String| match &half {
+        Some(half) => format!("{words} {half}"),
+        None => words,
+    };
+    match sent {
+        Ok((shown, besides)) => Ok(done(&shown, match (besides, half.clone()) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
+        })),
+        Err(why) => Err(with_half(why)),
+    }
 }
 
 fn sentence(a: Answer) -> String {
     let mut words = String::new();
     let _ = a.into_reader().read_to_string(&mut words);
     words
+}
+
+/// (For tests: as if a send into a bucket in parts had been stopped, with this note of it.)
+#[cfg(test)]
+pub(crate) fn test_multipart(id: &str, note_name: &str) {
+    for person in std::fs::read_dir(crate::store::parts_dir()).unwrap().flatten() {
+        if let Some(mut note) = read_note(&person.path(), id) {
+            note.multipart = Some(note_name.into());
+            crate::store::write_own_json(&note_path(&person.path(), id), &note).unwrap();
+        }
+    }
 }
 
 /// (For tests: as if a send had been stopped as the file got its name.)

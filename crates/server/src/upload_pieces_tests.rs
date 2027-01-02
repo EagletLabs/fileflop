@@ -501,3 +501,105 @@ fn uploads_in_pieces_never_fill_the_disk_and_one_left_alone_holds_no_room() {
     DISK.set(None);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// An administrator "alice" with one external storage "m1", all in a folder of this test's own.
+fn with_storage(test: &str, m: crate::accounts::Mount) -> (std::path::PathBuf, crate::http::App, crate::accounts::User) {
+    use crate::accounts::{Accounts, Role};
+    let d = std::env::temp_dir().join(format!("fileflop-test-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    let d = d.canonicalize().unwrap();
+    crate::store::TEST_ROOT.with(|r| *r.borrow_mut() = Some(d.join("data")));
+    let mut a = Accounts::default();
+    let alice = a.add_user("alice", "Alice", None, Role::Admin, None, &crate::store::homes_dir()).unwrap();
+    // (An id of its own: names being sent are held by mount, and tests run side by side.)
+    let mut m = m;
+    m.id = test.into();
+    a.mounts.push(m);
+    a.save().unwrap();
+    (d, bare_app(a), alice)
+}
+
+fn storage(kind: crate::accounts::MountKind, port: u16) -> crate::accounts::Mount {
+    let ftp = crate::ftp::Target { host: "127.0.0.1".into(), port, user: crate::ftp::tests::StandIn::USER.into(), password: crate::ftp::tests::StandIn::PASSWORD.into(), dir: String::new(), outside_only: false };
+    crate::accounts::Mount { id: "m1".into(), name: "Server".into(), kind, folder: Default::default(), nfs_source: String::new(), ftp, s3: Default::default(), smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() }
+}
+
+/// All of `body` is here, under the name "named.bin", waiting to be passed on.
+fn all_here(app: &crate::http::App, user: &crate::accounts::User, body: &[u8]) -> String {
+    use crate::upload_pieces::{add, begin, Ask, ONTO};
+    let ask = Ask { root: format!("{ONTO}{}", app.accounts.lock().unwrap().mounts[0].id), name: "named.bin".into(), size: body.len() as u64, ..Default::default() };
+    let held = begin(app, user, ask).map_err(|e| e.status_code()).unwrap();
+    add(app, user, &held.id, 0, Some(body.len() as u64), &mut &body[..]).map_err(|e| e.status_code()).unwrap();
+    held.id
+}
+
+/// Asks until the send has ended: what it said, or why it failed.
+fn passed_on(app: &crate::http::App, user: &crate::accounts::User, id: &str) -> Result<String, String> {
+    use crate::upload_pieces::{ended, Ended};
+    loop {
+        match ended(app, user, id, "") {
+            Ok(Ended::Done(result)) => return Ok(result.text),
+            Ok(Ended::Passing(_)) => std::thread::sleep(Duration::from_millis(50)),
+            Err(a) => {
+                let mut words = String::new();
+                a.into_reader().read_to_string(&mut words).unwrap();
+                return Err(words);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_send_that_failed_as_the_file_got_its_name_is_made_again_though_another_has_that_name_now() {
+    let server = crate::ftp::tests::StandIn::naming_fails_once();
+    let (d, app, alice) = with_storage("pieces-named", storage(crate::accounts::MountKind::Ftp, server.port()));
+    let id = all_here(&app, &alice, b"mine, 14 bytes");
+    let why = passed_on(&app, &alice, &id).unwrap_err();
+    assert!(why.contains("name"), "{why}");
+    std::fs::write(server.dir().join("named.bin"), b"another's file").unwrap();
+    let said = passed_on(&app, &alice, &id).unwrap();
+    assert!(said.contains("named (2).bin"), "{said}");
+    assert_eq!(std::fs::read(server.dir().join("named (2).bin")).unwrap(), b"mine, 14 bytes");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn half_a_file_a_stopped_server_left_under_its_name_is_removed_or_said_to_be_there() {
+    use crate::accounts::MountKind;
+    for may_delete in [true, false] {
+        let server = if may_delete { crate::ftp::tests::StandIn::start() } else { crate::ftp::tests::StandIn::upload_only() };
+        let (d, app, alice) = with_storage(&format!("pieces-half-{may_delete}"), storage(MountKind::Ftp, server.port()));
+        let id = all_here(&app, &alice, b"all of the file");
+        std::fs::write(server.dir().join("named.bin"), b"all of").unwrap();
+        crate::upload_pieces::test_naming(&id, "", "named.bin");
+        let said = passed_on(&app, &alice, &id).unwrap();
+        let read = |name: &str| std::fs::read(server.dir().join(name)).ok();
+        if may_delete {
+            assert!(!said.contains("half"), "{said}");
+            assert_eq!((read("named.bin"), read("named (2).bin")), (Some(b"all of the file".to_vec()), None));
+        } else {
+            assert!(said.contains("named (2).bin") && said.contains("A half file \"named.bin\" is left"), "{said}");
+            assert_eq!(read("named (2).bin"), Some(b"all of the file".to_vec()));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
+fn a_bucket_whose_key_may_not_abort_takes_the_file_all_the_same() {
+    use crate::accounts::MountKind;
+    use crate::s3_stand_in::{Store, Ways};
+    let store = Store::start(Ways { no_abort: true, ..Default::default() });
+    let mut m = storage(MountKind::S3, 0);
+    m.s3 = crate::s3::Target { endpoint: format!("http://127.0.0.1:{}", store.port), bucket: "files".into(), access_key: "k".into(), secret_key: "s".into(), path_style: true, ..Default::default() };
+    let (d, app, alice) = with_storage("pieces-no-abort", m);
+    let id = all_here(&app, &alice, b"into the bucket");
+    let note = crate::remote::Multipart::new("pieces-no-abort", "named.bin", "an-upload-left").unwrap();
+    let name = crate::remote::test_uploads_noted("pieces-no-abort").pop().unwrap();
+    note.ended(false);
+    crate::upload_pieces::test_multipart(&id, &name);
+    let said = passed_on(&app, &alice, &id).unwrap();
+    assert!(said.contains("named.bin"), "{said}");
+    let _ = std::fs::remove_dir_all(&d);
+}

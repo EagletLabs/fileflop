@@ -564,10 +564,39 @@ pub fn settle(m: &Mount, note: &str) -> Result<(), String> {
     }
     let left = crate::store::own_json::<Left>(&at).map_err(|_| "The server can't read its note of the send before this one.".to_string())?;
     if let (MountKind::S3, Some(upload)) = (m.kind, &left.upload) {
-        s3::abort(&m.s3, &left.path, upload)?;
-        let _ = std::fs::remove_file(&at);
+        match s3::abort(&m.s3, &left.path, upload) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&at);
+            }
+            // (A key that may never abort: the file is sent all the same. The note stays for the cleaning, and
+            // the parts for the bucket's own rule.)
+            Err(why) if why == s3::NOT_ALLOWED => {}
+            Err(why) => return Err(why),
+        }
     }
     Ok(())
+}
+
+/// What is under `path` after a send straight to that name, of a file of `size` bytes, that was stopped or
+/// broke off.
+#[derive(Debug, PartialEq)]
+pub enum Direct {
+    /// All of it: it arrived.
+    Whole,
+    /// Nothing of this send: none was there, its part was removed, or something bigger has the name.
+    Nothing,
+    /// Part of it, which this account may not remove.
+    Half,
+}
+
+pub fn direct_left(m: &Mount, path: &str, size: u64) -> Result<Direct, String> {
+    let (dir, name) = split(path);
+    let stored = list_stored(m, dir)?;
+    Ok(match stored.iter().find(|e| e.name == name && !e.is_dir) {
+        Some(e) if e.size == size => Direct::Whole,
+        Some(e) if e.size < size && !discard(m, path)? => Direct::Half,
+        _ => Direct::Nothing,
+    })
 }
 
 static AGAIN: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
