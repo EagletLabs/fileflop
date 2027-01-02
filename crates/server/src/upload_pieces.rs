@@ -79,6 +79,10 @@ struct Note {
     /// between is looked up rather than sent twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     naming: Option<(String, String)>,
+    /// Into a bucket: the note (remote.rs) of the multipart upload a send started, to abort it when this is
+    /// given up or sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    multipart: Option<String>,
 }
 
 /// What `start` is asked: where, what, how big.
@@ -152,7 +156,15 @@ fn all_of(dir: &Path) -> Vec<(String, Note)> {
 mod reservations;
 use reservations::held_for;
 
+/// An upload that goes away takes the multipart upload it may have left in a bucket with it.
+fn give_up_multipart(dir: &Path, id: &str) {
+    if let Some(note) = read_note(dir, id).and_then(|n| n.multipart) {
+        crate::remote::give_up(&note);
+    }
+}
+
 fn remove(dir: &Path, id: &str) {
+    give_up_multipart(dir, id);
     let _ = std::fs::remove_file(dir.join(id));
     let _ = std::fs::remove_dir_all(dir.join(id));
     let _ = std::fs::remove_file(note_path(dir, id));
@@ -618,21 +630,31 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, note: 
         remove(&dir, id);
         result
     };
+    // What a send before this one started in a bucket is aborted first, so that it can't complete any more.
+    if let Some(left) = &note.multipart {
+        crate::remote::settle(m, left)?;
+    }
     // A send before this one was stopped as the file got its name: looked up, not sent again.
     if let Some((temp, path)) = &note.naming {
-        if crate::remote::arrived(m, temp, path, stored) {
+        if crate::remote::arrived(m, temp, path, stored)? {
             let stored_name = path.rsplit('/').next().unwrap_or(path);
             let shown = if m.sealed { crate::sealed::shown_name(stored_name).unwrap_or(stored_name) } else { stored_name };
             return Ok(done(shown, None));
         }
     }
-    let (at, kept) = (note_path(&dir, id), std::cell::RefCell::new(note.clone()));
+    let (at, kept) = (note_path(&dir, id), std::rc::Rc::new(std::cell::RefCell::new(note.clone())));
+    let (its_at, its) = (at.clone(), kept.clone());
     crate::remote::watch(crate::remote::Watch {
         sent: passed,
         naming: Box::new(move |temp, path| {
             let mut kept = kept.borrow_mut();
             kept.naming = Some((temp.to_string(), path.to_string()));
             let _ = crate::store::write_own_json(&at, &*kept);
+        }),
+        multipart: Box::new(move |name| {
+            let mut kept = its.borrow_mut();
+            kept.multipart = Some(name.to_string());
+            let _ = crate::store::write_own_json(&its_at, &*kept);
         }),
     });
     let sent = crate::remote::upload_noting(m, &source, &note.dir, name);
@@ -751,7 +773,7 @@ pub(crate) fn begin(app: &App, user: &User, ask: Ask) -> Result<Held, Answer> {
     } else {
         std::fs::File::create_new(dir.join(&id)).map_err(room)?;
     }
-    let note = Note { sealed, digest: ask.digest, root: ask.root, dir: ask.dir, name: ask.name, sub: ask.sub, size: ask.size, changed: ask.changed, started: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0), no_notes: ask.no_notes, naming: None };
+    let note = Note { sealed, digest: ask.digest, root: ask.root, dir: ask.dir, name: ask.name, sub: ask.sub, size: ask.size, changed: ask.changed, started: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0), no_notes: ask.no_notes, naming: None, multipart: None };
     if let Err(e) = crate::store::write_own_json(&note_path(&dir, &id), &note) {
         remove(&dir, &id);
         return Err(problem(500, &format!("The server has no room to work: {e}")));
@@ -1101,6 +1123,7 @@ pub fn clean(now: SystemTime) -> usize {
             let whole = valid_id(&id) && (bytes.is_file() || bytes.is_dir()) && note.is_file();
             let untouched = [age(&bytes), age(&note)].into_iter().flatten().min().unwrap_or_default();
             if whole && untouched >= UNTOUCHED || !whole && (bytes.exists() || note.exists()) && untouched >= SEALING_LEFT {
+                give_up_multipart(&dir, &id);
                 let _ = std::fs::remove_file(&bytes);
                 if valid_id(&id) { let _ = std::fs::remove_dir_all(&bytes); }
                 let _ = std::fs::remove_file(&note);

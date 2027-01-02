@@ -189,6 +189,19 @@ pub(crate) fn uploads_hold(port: u16, session: &str, member: &str) {
     let (status, said) = finished(&id);
     assert!(status == 200 && said.contains("Sent \\\"named.bin"), "{status} {said}");
     assert!(!ftp.dir().join("named (2).bin").exists());
+    // A bucket that completes an upload in parts and whose answer is lost: looked up, not sent twice.
+    let large = vec![b'L'; 17 * 1024 * 1024];
+    let id = held(&begin(&mount, "lost.bin", large.len()).2).id;
+    for (i, part) in large.chunks(8 * 1024 * 1024).enumerate() {
+        assert_eq!(ask(port, "POST", &format!("/api/upload/piece?id={id}&at={}", i * 8 * 1024 * 1024), &riley, part).0, 200);
+    }
+    store.lose_complete.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, said) = finished(&id);
+    assert_eq!(status, 500, "{said}");
+    let (status, said) = finished(&id);
+    assert!(status == 200 && said.contains("Sent \\\"lost.bin"), "{status} {said}");
+    assert_eq!(store.objects.lock().unwrap().keys().filter(|k| k.starts_with("lost")).collect::<Vec<_>>(), ["lost.bin"]);
+    assert!(store.unfinished.lock().unwrap().is_empty());
     // A storage that says no: said, the pieces stay, and it is tried again from them.
     std::fs::create_dir(ftp.dir().join("sub")).unwrap();
     let id = held(&ask(port, "POST", &format!("/api/upload/start?mount={server}&path=nowhere&name=x.bin&size=3&changed=7"), &riley, b"").2).id;

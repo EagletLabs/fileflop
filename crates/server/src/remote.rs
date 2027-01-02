@@ -204,7 +204,10 @@ pub struct Watch {
     /// The bytes of the file that have gone to the storage.
     pub sent: Arc<AtomicU64>,
     /// A file that is whole under a temporary name is about to get its own: (temporary path, path).
+    /// (In a bucket: the mark the object will carry and its path, just before it is completed.)
     pub naming: Box<dyn Fn(&str, &str)>,
+    /// A multipart upload is started: the name of its note.
+    pub multipart: Box<dyn Fn(&str)>,
 }
 
 thread_local! {
@@ -238,11 +241,15 @@ pub(crate) fn naming(temp: &str, path: &str) {
 }
 
 /// Whether a send that was stopped between giving a file its name and hearing of it did arrive: the temporary
-/// name is gone and `path` holds a file of `size` bytes.
-pub fn arrived(m: &Mount, temp: &str, path: &str, size: u64) -> bool {
+/// name is gone and `path` holds a file of `size` bytes. In a bucket: the object at `path` carries the mark
+/// `temp`. An error: the bucket can't be asked now, so it isn't known.
+pub fn arrived(m: &Mount, temp: &str, path: &str, size: u64) -> Result<bool, String> {
+    if m.kind == MountKind::S3 {
+        return s3::arrived(&m.s3, path, temp, size);
+    }
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let temp = temp.rsplit('/').next().unwrap_or(temp);
-    list_stored(m, dir).is_ok_and(|all| !all.iter().any(|e| e.name == temp) && all.iter().any(|e| e.name == name && !e.is_dir && e.size == size))
+    Ok(list_stored(m, dir).is_ok_and(|all| !all.iter().any(|e| e.name == temp) && all.iter().any(|e| e.name == name && !e.is_dir && e.size == size)))
 }
 
 /// Sends a local file into the folder `dir` under `name`, or when that is taken under the next free one
@@ -271,7 +278,7 @@ pub fn upload_noting(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<(S
         MountKind::S3 => {
             let mut next = candidates(m, dir, name);
             while let Some(c) = next() {
-                if s3::upload(&m.s3, from, &c.path, c.other.as_deref())? {
+                if s3::upload(&m.s3, &m.id, from, &c.path, c.other.as_deref())? {
                     return Ok((c.shown, None));
                 }
             }
@@ -456,6 +463,9 @@ pub fn is_temporary(name: &str) -> bool {
 struct Left {
     mount: String,
     path: String,
+    /// In a bucket: the id of the multipart upload that is to be aborted (`path`: the file it was for).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upload: Option<String>,
 }
 
 /// The notes of sends this server knows have ended, and could not clean up after.
@@ -491,7 +501,7 @@ impl Temporary {
         let note = left_dir().join(&id);
         WRITING.lock().unwrap_or_else(|e| e.into_inner()).push(note.clone());
         let t = Temporary { path: path.clone(), note };
-        crate::store::write_own_json(&t.note, &Left { mount: m.id.clone(), path }).map_err(|e| format!("The server has no room to work: {e}"))?;
+        crate::store::write_own_json(&t.note, &Left { mount: m.id.clone(), path, upload: None }).map_err(|e| format!("The server has no room to work: {e}"))?;
         Ok(t)
     }
 
@@ -514,6 +524,84 @@ impl Drop for Temporary {
     fn drop(&mut self) {
         WRITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| n != &self.note);
     }
+}
+
+/// The note of a multipart upload to a bucket, kept from its start until it is completed or aborted: what a
+/// stopped server left is aborted by `clean_left`, as the parts would stay (and be paid for) otherwise.
+pub(crate) struct Multipart(Temporary);
+
+impl Multipart {
+    pub(crate) fn new(mount: &str, path: &str, upload: &str) -> Result<Multipart, String> {
+        let id = crate::share::new_token();
+        let note = left_dir().join(&id);
+        WRITING.lock().unwrap_or_else(|e| e.into_inner()).push(note.clone());
+        let t = Temporary { path: path.to_string(), note };
+        crate::store::write_own_json(&t.note, &Left { mount: mount.to_string(), path: path.to_string(), upload: Some(upload.to_string()) }).map_err(|e| format!("The server has no room to work: {e}"))?;
+        // (An upload in pieces keeps the note's name, to have it aborted as soon as it is given up.)
+        WATCH.with(|w| {
+            if let Some(w) = w.borrow().as_ref() {
+                (w.multipart)(&id);
+            }
+        });
+        Ok(Multipart(t))
+    }
+
+    /// `gone`: completed or aborted, nothing of it is left. Else it is tried again later.
+    pub(crate) fn ended(self, gone: bool) {
+        if gone {
+            let _ = std::fs::remove_file(&self.0.note);
+        } else {
+            ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(self.0.note.clone());
+        }
+    }
+}
+
+/// Aborts now what the note of that name tells of, before the file is sent again. No such note: it was settled.
+pub fn settle(m: &Mount, note: &str) -> Result<(), String> {
+    let at = left_dir().join(note);
+    if !at.is_file() {
+        return Ok(());
+    }
+    let left = crate::store::own_json::<Left>(&at).map_err(|_| "The server can't read its note of the send before this one.".to_string())?;
+    if let (MountKind::S3, Some(upload)) = (m.kind, &left.upload) {
+        s3::abort(&m.s3, &left.path, upload)?;
+        let _ = std::fs::remove_file(&at);
+    }
+    Ok(())
+}
+
+static AGAIN: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// The upload that note belonged to was cancelled or given up: it is aborted now, by the cleaning thread.
+pub fn give_up(note: &str) {
+    let at = left_dir().join(note);
+    if !at.is_file() {
+        return;
+    }
+    ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(at);
+    *AGAIN.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    AGAIN.1.notify_all();
+}
+
+/// (For the cleaning thread.) Waits that long, or until something is given up.
+pub fn until_the_next_clean(most: std::time::Duration) {
+    let asked = AGAIN.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut asked = AGAIN.1.wait_timeout_while(asked, most, |asked| !*asked).unwrap_or_else(|e| e.into_inner()).0;
+    *asked = false;
+}
+
+/// (For tests: the notes of multipart uploads of one mount.)
+#[cfg(test)]
+pub fn test_uploads_noted(mount: &str) -> Vec<String> {
+    let all = std::fs::read_dir(left_dir()).into_iter().flatten().flatten();
+    all.filter(|e| crate::store::own_json::<Left>(&e.path()).is_ok_and(|l| l.mount == mount && l.upload.is_some())).map(|e| e.file_name().to_string_lossy().to_string()).collect()
+}
+
+/// (For tests: makes that note old enough for any clean-up.)
+#[cfg(test)]
+pub fn test_age(note: &str) {
+    let old = std::time::SystemTime::now() - LEFT_FOR * 2;
+    std::fs::File::options().write(true).open(left_dir().join(note)).unwrap().set_modified(old).unwrap();
 }
 
 /// (For tests: one name to try.)
@@ -539,7 +627,7 @@ fn discard(m: &Mount, path: &str) -> Result<bool, String> {
     }
 }
 
-/// Removes the temporary files that a stop or a lost connection left. `mount`: the one of that id, if it is
+/// Removes the temporary files that a stop or a lost connection left, and aborts such multipart uploads. `mount`: the one of that id, if it is
 /// still there (if not, its note goes: nothing can be reached any more). Gives how many notes are settled.
 pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
     let mut gone = 0;
@@ -559,10 +647,19 @@ pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
         // (One that can't be read now, for want of a key, is kept.)
         let Ok(left) = crate::store::own_json::<Left>(&note) else { continue };
         let name = left.path.rsplit('/').next().unwrap_or_default();
-        if !is_temporary(name) {
+        if left.upload.is_none() && !is_temporary(name) {
             continue;
         }
-        if mount(&left.mount).is_none_or(|m| discard(&m, &left.path) == Ok(true)) && std::fs::remove_file(&note).is_ok() {
+        let m = mount(&left.mount);
+        // (Tests share one folder of notes: another test's note is left alone.)
+        if cfg!(test) && m.is_none() {
+            continue;
+        }
+        let settled = m.is_none_or(|m| match &left.upload {
+            Some(upload) => m.kind == MountKind::S3 && s3::abort(&m.s3, &left.path, upload).is_ok(),
+            None => discard(&m, &left.path) == Ok(true),
+        });
+        if settled && std::fs::remove_file(&note).is_ok() {
             gone += 1;
         }
     }
