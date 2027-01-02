@@ -904,7 +904,7 @@ impl FileflopApp {
         let text = text.replace("\r\n", "\n");
         // A right-click inside what selecting it has just copied: the text stays, and stays selected.
         if let Some(c) = self.pads.copied.as_ref().filter(|c| self.settings.pads_copy_select && c.pad == click.pad
-            && c.mark == click.mark && c.range.contains(&click.at)
+            && c.mark == click.mark && (c.range.start..=c.range.end).contains(&click.at)
             && p.editor.chars().skip(c.range.start).take(c.range.len()).eq(text.chars())) {
             let id = egui::Id::unique(("pad-editor", p.id()));
             let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
@@ -2531,6 +2531,12 @@ mod tests {
         // Something else on the clipboard is pasted where clicked, as before.
         page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 2 }, Some("X".into()));
         assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alXpha beta\ngamma delta");
+        // At the very end of the highlight (the right half of its last letter, or past the line) counts too.
+        let mut page = Page::new(true, false);
+        page.drag(page.at(0.0, 0), page.at(600.0, 0));
+        page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 10 }, Some("alpha beta".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alpha beta\ngamma delta");
+        assert!(!page.app.pad_unsaved());
         // After another press, the same words go in where clicked: this is no longer that selection.
         let mut page = Page::new(true, false);
         page.drag(page.at(0.0, 0), page.at(600.0, 0));
