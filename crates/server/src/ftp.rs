@@ -271,7 +271,20 @@ pub fn upload_direct(target: &Target, from: &Path, next: &mut dyn FnMut() -> Opt
         Ok(None)
     });
     match (sent, started) {
-        (Err(why), Some((item, shown))) if discard_item(target, &item) == Ok(false) => Err(format!("{why} A half file \"{shown}\" may be left on the server: this account can't remove it.")),
+        (Err(why), Some((item, shown))) => match discard_item(target, &item) {
+            Ok(true) => {
+                crate::remote::naming("", "");
+                Err(why)
+            }
+            Ok(false) => Err(format!("{why} A half file \"{shown}\" may be left on the server: this account can't remove it.")),
+            // (Can't be asked now: the name stays noted, for the next try.)
+            Err(_) => Err(why),
+        },
+        (Err(why), None) => {
+            // (Nothing was taken: whatever has the name is not ours.)
+            crate::remote::naming("", "");
+            Err(why)
+        }
         (sent, _) => sent,
     }
 }
@@ -817,6 +830,12 @@ pub(crate) mod tests {
         pub(crate) fn naming_fails_once() -> StandIn {
             let setup = Setup::new(Feat::Mlsd);
             setup.busy_once.store(true, Ordering::SeqCst);
+            StandIn(Server::start(setup))
+        }
+        /// An account that may not rename, on a server that refuses a file just as another's takes its name.
+        pub(crate) fn refuses_direct() -> StandIn {
+            let mut setup = Setup::new(Feat::Mlsd);
+            (setup.no_rename, setup.refuse_direct) = (true, true);
             StandIn(Server::start(setup))
         }
         /// An account that may upload, and neither rename nor delete.

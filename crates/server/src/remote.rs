@@ -489,6 +489,14 @@ fn left_dir() -> PathBuf {
 /// The folder of those notes, inside the parts folder (which `upload_pieces::clean` leaves alone).
 pub const SENDING_DIR: &str = ".sending";
 
+/// A note that couldn't be written, in words (a full disk is said as one).
+fn no_note(e: String) -> String {
+    if e.contains("(os error 28)") {
+        return "The server's disk has no room for that.".into();
+    }
+    format!("The server has no room to work: {e}")
+}
+
 struct Temporary {
     path: String,
     note: PathBuf,
@@ -501,7 +509,7 @@ impl Temporary {
         let note = left_dir().join(&id);
         WRITING.lock().unwrap_or_else(|e| e.into_inner()).push(note.clone());
         let t = Temporary { path: path.clone(), note };
-        crate::store::write_own_json(&t.note, &Left { mount: m.id.clone(), path, upload: None }).map_err(|e| format!("The server has no room to work: {e}"))?;
+        crate::store::write_own_json(&t.note, &Left { mount: m.id.clone(), path, upload: None }).map_err(no_note)?;
         Ok(t)
     }
 
@@ -536,7 +544,7 @@ impl Multipart {
         let note = left_dir().join(&id);
         WRITING.lock().unwrap_or_else(|e| e.into_inner()).push(note.clone());
         let t = Temporary { path: path.to_string(), note };
-        crate::store::write_own_json(&t.note, &Left { mount: mount.to_string(), path: path.to_string(), upload: Some(upload.to_string()) }).map_err(|e| format!("The server has no room to work: {e}"))?;
+        crate::store::write_own_json(&t.note, &Left { mount: mount.to_string(), path: path.to_string(), upload: Some(upload.to_string()) }).map_err(no_note)?;
         // (An upload in pieces keeps the note's name, to have it aborted as soon as it is given up.)
         WATCH.with(|w| {
             if let Some(w) = w.borrow().as_ref() {
