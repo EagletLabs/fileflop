@@ -88,7 +88,7 @@ struct Note {
     /// given up or sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     multipart: Option<String>,
-    /// Names under which a send straight to them that was stopped may have left part of this file. Nothing there
+    /// Paths under which a send straight to them that was stopped may have left part of this file. Nothing there
     /// is ever removed or taken for ours by a later try: the person is told.
     #[serde(default)]
     half: Vec<String>,
@@ -512,20 +512,16 @@ thread_local! {
 }
 
 fn parts_disk() -> Option<fileflop_shared::api::Disk> {
-    #[cfg(test)]
-    {
-        // (How full the machine that runs the tests is says nothing of them: unless a test names its disk, it
-        // is a huge one, where there is a disk to ask at all.)
-        let real = || crate::store::disk_of(&crate::store::parts_dir()).or_else(|| crate::store::disk_of(&crate::store::data_dir()));
-        let (free, total) = match DISK.get() {
-            Some(said) => said,
-            None => return real().map(|_| fileflop_shared::api::Disk { free: 1 << 50, total: 1 << 51 }),
-        };
-        return Some(fileflop_shared::api::Disk { free, total });
-    }
-    #[cfg_attr(test, allow(unreachable_code))]
     // (Before the first upload the parts folder isn't made yet: the data folder's disk is asked.)
-    crate::store::disk_of(&crate::store::parts_dir()).or_else(|| crate::store::disk_of(&crate::store::data_dir()))
+    let disk = crate::store::disk_of(&crate::store::parts_dir()).or_else(|| crate::store::disk_of(&crate::store::data_dir()));
+    // (How full the machine that runs the tests is says nothing of them: where there is a disk to ask, a test
+    // sees the numbers it names, else those of a huge one.)
+    #[cfg(test)]
+    let disk = disk.map(|_| {
+        let (free, total) = DISK.get().unwrap_or((1 << 50, 1 << 51));
+        fileflop_shared::api::Disk { free, total }
+    });
+    disk
 }
 
 /// How much of the disk uploads in pieces never take, so that the settings, the small files and the notes
@@ -733,11 +729,12 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, mut no
         if temp.is_empty() {
             // (Sent straight to its own name: what is there may be half of it, or another's file, whatever its
             // size. It is left, and this file goes under the next free name.)
-            if crate::remote::there(m, &path)? && !note.half.iter().any(|n| n == shown) {
-                note.half.push(shown.to_string());
+            if !note.half.contains(&path) {
+                note.half.push(path.clone());
             }
         } else if crate::remote::arrived(m, &temp, &path, stored)? {
-            return Ok(done(shown, may_be_half(&note.half)));
+            keep_there(m, &mut note.half);
+            return Ok(done(shown, may_be_half(m, &note.half, shown)));
         }
         // (It did not arrive: a file of that name and size found later is another one.)
         if m.kind != crate::accounts::MountKind::S3 {
@@ -745,7 +742,12 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, mut no
             let _ = crate::store::write_own_json(&note_path(&dir, id), &note);
         }
     }
-    let half = may_be_half(&note.half);
+    // (Named again only while something is there.)
+    let kept_before = note.half.len();
+    keep_there(m, &mut note.half);
+    if note.half.len() != kept_before {
+        let _ = crate::store::write_own_json(&note_path(&dir, id), &note);
+    }
     let (at, kept) = (note_path(&dir, id), std::rc::Rc::new(std::cell::RefCell::new(note.clone())));
     let (its_at, its, after) = (at.clone(), kept.clone(), kept.clone());
     crate::remote::watch(crate::remote::Watch {
@@ -776,6 +778,8 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, mut no
             let _ = crate::store::write_own_json(&note_path(&dir, id), &*kept);
         }
     }
+    // (Never the name this file got: that one is all of it.)
+    let half = may_be_half(m, &note.half, sent.as_ref().map_or("", |(shown, _)| shown));
     let with_half = |words: String| match &half {
         Some(half) => format!("{words} {half}"),
         None => words,
@@ -797,9 +801,16 @@ fn shown_of<'a>(m: &crate::accounts::Mount, path: &'a str) -> &'a str {
 
 /// What is said of names that may hold half of an upload. (The page says it in the person's language: keep in
 /// step with `HALF_THERE` there.)
-fn may_be_half(names: &[String]) -> Option<String> {
-    let all: Vec<String> = names.iter().map(|n| format!("A file \"{n}\" is there; it may be half of this upload.")).collect();
+fn may_be_half(m: &crate::accounts::Mount, paths: &[String], ours: &str) -> Option<String> {
+    let names = paths.iter().map(|p| shown_of(m, p)).filter(|n| *n != ours);
+    let all: Vec<String> = names.map(|n| format!("A file \"{n}\" is there; it may be half of this upload.")).collect();
     (!all.is_empty()).then(|| all.join(" "))
+}
+
+/// Of the paths that may hold half of an upload, those where something is still, or may be: when the storage
+/// can't be asked.
+fn keep_there(m: &crate::accounts::Mount, paths: &mut Vec<String>) {
+    paths.retain(|path| crate::remote::there(m, path) != Ok(false));
 }
 
 /// For the cleaning: the temporary file at `temp` on that storage was there and is removed, so the upload that
@@ -826,15 +837,14 @@ pub(crate) fn left_behind(app: &App, user: &User, id: &str) -> Option<String> {
     let note = read_note(&dir, id)?;
     let mount = note.root.strip_prefix(ONTO)?;
     let (m, _) = api::remote_target(app, user, mount, &note.name).ok()?;
-    let mut names = note.half;
-    if let Some((temp, path)) = &note.naming {
-        let shown = shown_of(&m, path).to_string();
-        // (Also when the storage can't be asked: "may be".)
-        if temp.is_empty() && crate::remote::there(&m, path) != Ok(false) && !names.contains(&shown) {
-            names.push(shown);
+    let mut paths = note.half;
+    if let Some((temp, path)) = note.naming {
+        if temp.is_empty() && !paths.contains(&path) {
+            paths.push(path);
         }
     }
-    may_be_half(&names)
+    keep_there(&m, &mut paths);
+    may_be_half(&m, &paths, "")
 }
 
 fn sentence(a: Answer) -> String {

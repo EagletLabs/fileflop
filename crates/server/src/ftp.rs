@@ -318,8 +318,6 @@ fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File, took: &mut dyn Fn
     ftp.finalize_put_stream(data).map_err(&no)
 }
 
-/// Removes what a send left. True: nothing is there (any more); false: the server won't remove it; an error:
-/// it couldn't be asked.
 /// How big the file of that path is; None when there is none. An error: the server couldn't be reached or asked.
 /// (A folder that is gone holds no file.)
 pub fn size_of(target: &Target, path: &str) -> Result<Option<u64>, String> {
@@ -350,6 +348,8 @@ pub fn there(target: &Target, path: &str) -> Result<bool, String> {
     session(target, |ftp| taken(ftp, &item))
 }
 
+/// Removes what a send left. True: nothing is there (any more); false: the server won't remove it; an error:
+/// it couldn't be asked.
 pub fn discard(target: &Target, path: &str) -> Result<bool, String> {
     discard_item(target, &item_path(target, path)?)
 }
