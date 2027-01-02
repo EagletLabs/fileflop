@@ -75,8 +75,8 @@ struct Note {
     digest: String,
     #[serde(default)]
     sealed: bool,
-    /// Onto external storage: the temporary name and the name a send asked for last, so that one stopped in
-    /// between is looked up rather than sent twice.
+    /// Onto external storage: the temporary name (in a bucket: the mark the object carries) and the name a send
+    /// asked for last, so that one stopped in between is looked up rather than sent twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     naming: Option<(String, String)>,
     /// Into a bucket: the note (remote.rs) of the multipart upload a send started, to abort it when this is
