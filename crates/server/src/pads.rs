@@ -42,12 +42,12 @@ const BIG_REMOVAL: usize = 200;
 const HALF_FROM: usize = 40;
 /// Where another wrote since the last version, less is enough of what someone else typed: this many
 /// characters in one edit, or twice as many added up over several. A typo put right stays under it, and what
-/// one takes out of their own typing doesn't count.
+/// one takes out of their own typing doesn't count. For a program with a key one character a person typed is
+/// enough: it makes no typos, and a word it takes out can turn a sentence around.
 const OTHERS_REMOVAL: usize = 10;
-/// When another person takes over the typing, what was there is kept, at most this often. (An agent that
-/// takes something out of a person's text, or a person out of an agent's: always.)
+/// When another takes over the typing, what was there is kept, at most this often. (What is taken out of
+/// others' typing has rules of its own, above.)
 const HANDOVER_AT_MOST: Duration = Duration::from_secs(60);
-const AGENT_HANDOVER_AT_MOST: Duration = Duration::from_secs(10);
 /// A removed pad is kept this long in `removed/`.
 const REMOVED_KEPT: u64 = 30 * DAY;
 
@@ -168,6 +168,8 @@ struct Erasing {
     lost: u64,
     /// `held` is a version and has all it is there for: nothing typed into it since.
     kept: bool,
+    /// Whether its writer typed anything since it began: `held` doesn't have that.
+    added: bool,
 }
 
 impl Erasing {
@@ -596,11 +598,12 @@ impl Session {
         if run.is_none() && begins && !self.text.is_empty() {
             let mut since = OperationSeq::default();
             since.retain(self.text.chars().count() as u64);
-            run = Some(Erasing { held: self.text.clone(), since, by: self.by.clone(), changed: self.changed, person: self.since.a_person(), typed: self.since.typed, net: 0, lost: 0, kept: false });
+            run = Some(Erasing { held: self.text.clone(), since, by: self.by.clone(), changed: self.changed, person: self.since.a_person(), typed: self.since.typed, net: 0, lost: 0, kept: false, added: false });
         }
         let mut run = run?;
         run.net += if theirs { taken.of_others as i64 } else { removed as i64 - added as i64 };
         run.lost += taken.of_people;
+        run.added |= added > 0;
         if !run.kept {
             run.since = run.since.compose(op).ok()?;
         }
@@ -611,18 +614,17 @@ impl Session {
     /// of a burst of changes, before much is taken out (less is much of what someone else typed, where
     /// another wrote since the last version), and when another takes over. `covered` and `theirs_covered`:
     /// what is taken out is in a version already.
-    fn keeps_first(&mut self, who: &PadAuthor, op: &OperationSeq, of_others: u64, covered: bool, theirs_covered: bool) -> bool {
+    fn keeps_first(&mut self, who: &PadAuthor, op: &OperationSeq, taken: &Taken, covered: bool, theirs_covered: bool) -> bool {
         if self.text.is_empty() {
             return false;
         }
         let removed = removed_chars(op);
         let big = !covered && (much(removed, self.text.chars().count()) || (op.target_len() == 0 && removed > 0));
-        let others = !covered && !theirs_covered && of_others as usize >= OTHERS_REMOVAL && self.since.writers.iter().any(|w| w != who);
+        let much_of_theirs = taken.of_others as usize >= OTHERS_REMOVAL || (!who.agent.is_empty() && taken.of_people > 0);
+        let others = !covered && !theirs_covered && much_of_theirs && self.since.writers.iter().any(|w| w != who);
         let other = self.by.as_ref().is_some_and(|b| b != who);
         let since = |least: Duration| self.handover.map_or(true, |t| t.elapsed() >= least);
-        // (An agent taking over, also one that only adds: what was there before it is what one goes back to.)
-        let agent_takes = !who.agent.is_empty() && since(AGENT_HANDOVER_AT_MOST);
-        let handover = other && (agent_takes || since(HANDOVER_AT_MOST));
+        let handover = other && since(HANDOVER_AT_MOST);
         if handover {
             self.handover = Some(Instant::now());
         }
@@ -655,6 +657,12 @@ impl Session {
             eprintln!("fileflop: a pad's version couldn't be kept: {e}");
             Ok(())
         };
+        // (Should the notes of who typed what ever be out of step with the text, they start afresh as not
+        // known, which errs to keeping; taking them as they are would stop the server with all pads locked.)
+        let chars = self.text.chars().count();
+        if self.typed_by.len() != chars {
+            self.typed_by = vec![0; chars];
+        }
         let me = self.author(who);
         let taken = taken_by(&self.typed_by, &self.authors, me, &op);
         let mut runs = [false, true].map(|theirs| (theirs, self.erasing_with(who, theirs, &op, &taken)));
@@ -671,8 +679,11 @@ impl Session {
                 }
             }
         }
-        let [covered, theirs_covered] = [0, 1].map(|i| runs[i].1.as_ref().is_some_and(|r| r.kept));
-        if self.keeps_first(who, &op, taken.of_others, covered, theirs_covered) {
+        // (All that a run takes out is in a version only if nothing was typed since it began; what is held of
+        // others' typing has all of theirs, as long as it is kept at all.)
+        let covered = runs[0].1.as_ref().is_some_and(|r| r.kept && !r.added);
+        let theirs_covered = runs.iter().any(|(_, r)| r.as_ref().is_some_and(|r| r.kept));
+        if self.keeps_first(who, &op, &taken, covered, theirs_covered) {
             let _disk = disk.lock().unwrap();
             match keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, Some(who), self.since.written(taken.of_people), crate::model::now()) {
                 Ok(()) => self.since = Since::default(),
@@ -1829,6 +1840,68 @@ mod tests {
         }
         assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), MOST_VERSIONS);
         assert!(held(&pads, &made.id, &plan[..plan.len() / 3 * 3]));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Takes `n` characters off the end, one an edit.
+    fn backspace(pads: &Pads, id: &str, n: usize) {
+        for _ in 0..n {
+            let mut t = pads.text("alice01", id).unwrap().1;
+            t.pop();
+            types(pads, id, &t);
+        }
+    }
+
+    #[test]
+    fn a_fresh_text_cut_or_emptied_after_erasing_is_kept() {
+        let root = scratch("fresh");
+        let pads = Pads::default();
+        let old: String = (0..34).map(|i| format!("old text{i:02}")).collect();
+        let sentence: String = (0..15).map(|i| format!("new {i:02} ")).collect();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, &old);
+        backspace(&pads, &made.id, 151);
+        types(&pads, &made.id, &format!("{}{sentence}", &old[..old.len() - 151]));
+        types(&pads, &made.id, "");
+        assert!(held(&pads, &made.id, &sentence), "{:?}", texts(&pads, &made.id));
+        // The same, cut with some of the old text.
+        let made = pads.create("alice01", "More", "").unwrap();
+        let sentence: String = (0..20).map(|i| format!("fresh {i:02} ")).collect();
+        types(&pads, &made.id, &old);
+        backspace(&pads, &made.id, 151);
+        let before = format!("{}{sentence}", &old[..old.len() - 151]);
+        types(&pads, &made.id, &before);
+        types(&pads, &made.id, &before[..before.len() - 230]);
+        assert!(held(&pads, &made.id, &sentence), "{:?}", texts(&pads, &made.id));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_agent_taking_a_word_out_of_a_persons_fresh_sentence_keeps_it_first() {
+        let root = scratch("word");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, &format!("{}\n", "filler ".repeat(20)));
+        let add = |more: &str| pads.text("alice01", &made.id).unwrap().1 + more;
+        // (The agent has just had its turn: no takeover keeps anything for a while.)
+        agent_writes(&pads, &made.id, &add("log one\n"));
+        types(&pads, &made.id, &add("Do not pay 4500 before June.\n"));
+        agent_writes(&pads, &made.id, &add("log two\n"));
+        agent_writes(&pads, &made.id, &add("").replace("not ", ""));
+        agent_writes(&pads, &made.id, &add("").replace("4500", "9500"));
+        assert!(held(&pads, &made.id, "Do not pay 4500 before June."), "{:?}", texts(&pads, &made.id));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn notes_of_who_typed_that_are_out_of_step_start_afresh() {
+        let root = scratch("step");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, "some text");
+        pads.open.lock().unwrap().get_mut(&("alice01".to_string(), made.id.clone())).unwrap().typed_by.truncate(2);
+        types(&pads, &made.id, "some");
+        assert_eq!(pads.text("alice01", &made.id).unwrap().1, "some");
         let _ = std::fs::remove_dir_all(root);
     }
 
