@@ -1771,7 +1771,11 @@ fn list_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal, now: f64) -> Option<Press> {
         // (A few rows beyond what shows are there too, for Tab to go on to.)
         let first = ((view.min.y / pitch) as usize).saturating_sub(BEYOND);
         let last = ((view.max.y / pitch).ceil() as usize + BEYOND).min(rows.len());
-        for k in first..last {
+        // (And the very first and last, where Tab and Shift+Tab come into the list from outside.)
+        let ends = rows.len().saturating_sub(1);
+        let top_one = (first > 0).then_some(0);
+        let bottom_one = (last <= ends && !rows.is_empty()).then_some(ends);
+        for k in top_one.into_iter().chain(first..last).chain(bottom_one) {
             let row = egui::Rect::from_min_size(egui::pos2(left, top + k as f32 * pitch), egui::vec2(width, ROW));
             if let Some(p) = file_row(ui, b, rows[k], row, pal, now) {
                 press = Some(p);
@@ -2114,6 +2118,34 @@ mod tests {
             reached.extend(FOCUSED.with(|f| f.take()));
         }
         assert_eq!(reached, (0..40).collect(), "every row's button");
+    }
+
+    #[test]
+    fn shift_tab_from_below_starts_at_the_last_row() {
+        let ctx = egui::Context::default();
+        let pal = FileflopApp::new(&ctx).pal;
+        let mut b = batch(&[1; 40]);
+        b.states = vec![State::Failed("No room.".into()); 40];
+        let mut reached = Vec::new();
+        for frame in 0..100 {
+            // (The keyboard starts on a button under the list.)
+            let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+            let events = if frame > 2 && frame % 30 == 0 { vec![tab] } else { Vec::new() };
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                list_ui(ui, &mut b, &pal, 0.0);
+                let below = ui.button("below");
+                if frame == 0 {
+                    below.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            if let Some(i) = FOCUSED.with(|f| f.take()) {
+                if reached.last() != Some(&i) {
+                    reached.push(i);
+                }
+            }
+        }
+        assert_eq!(reached, [39, 38, 37]);
     }
 
     #[test]
