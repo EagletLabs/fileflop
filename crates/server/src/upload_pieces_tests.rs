@@ -400,21 +400,7 @@ fn an_upload_in_pieces_onto_encrypting_storage_waits_sealed_and_arrives_sealed()
     let ftp = crate::ftp::Target { host: "127.0.0.1".into(), port: server.port(), user: crate::ftp::tests::StandIn::USER.into(), password: crate::ftp::tests::StandIn::PASSWORD.into(), dir: String::new(), outside_only: false };
     a.mounts.push(Mount { id: "m1".into(), name: "Server".into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp, s3: Default::default(), smb: Default::default(), encrypt: true, sealed: true, writable: true, everyone: true, owner: String::new(), groups: Vec::new() });
     a.save().unwrap();
-    let app = crate::http::App {
-        accounts: crate::http::Lock::new(a),
-        settings: crate::http::Lock::new(Default::default()),
-        sessions: crate::http::Lock::new(Default::default()),
-        pending: crate::http::Lock::new(Default::default()),
-        found: Default::default(),
-        hub: Default::default(),
-        pads: Default::default(),
-        web_dir: std::path::PathBuf::new(),
-        public_url: "http://localhost:8080".into(),
-        mail: Default::default(),
-        search: Default::default(),
-        convert: Default::default(),
-        keys: Keys::of(Key::from_bytes([9u8; 32])),
-    };
+    let app = bare_app(a);
     let body = b"nobody but Fileflop reads this".repeat(20_000);
     let ask = Ask { root: format!("{ONTO}m1"), name: "secret.txt".into(), size: body.len() as u64, ..Default::default() };
     let held = begin(&app, &alice, ask).map_err(|e| e.status_code()).unwrap();
@@ -439,5 +425,79 @@ fn an_upload_in_pieces_onto_encrypting_storage_waits_sealed_and_arrives_sealed()
     std::io::Read::read_to_end(&mut sealed::open_path(&stored, &app.keys).unwrap_or_else(|_| panic!("not opened")).0, &mut read).unwrap();
     assert_eq!(read, body);
     assert!(!parts.exists(), "nothing stays here");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An app without a running server, for calls made on the test's own thread.
+fn bare_app(a: crate::accounts::Accounts) -> crate::http::App {
+    use crate::sealed::{Key, Keys};
+    crate::http::App {
+        accounts: crate::http::Lock::new(a),
+        settings: crate::http::Lock::new(Default::default()),
+        sessions: crate::http::Lock::new(Default::default()),
+        pending: crate::http::Lock::new(Default::default()),
+        found: Default::default(),
+        hub: Default::default(),
+        pads: Default::default(),
+        web_dir: std::path::PathBuf::new(),
+        public_url: "http://localhost:8080".into(),
+        mail: Default::default(),
+        search: Default::default(),
+        convert: Default::default(),
+        keys: Keys::of(Key::from_bytes([9u8; 32])),
+    }
+}
+
+#[test]
+fn uploads_in_pieces_never_fill_the_disk_and_one_left_alone_holds_no_room() {
+    use crate::accounts::{Accounts, Mount, MountKind, Role};
+    use crate::sealed::{self, Key, Keys};
+    use crate::upload_pieces::{add, begin, cancel, Ask, DISK, ONTO};
+    const MB: u64 = 1_000_000;
+    let d = std::env::temp_dir().join(format!("fileflop-test-{}-pieces-disk", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    let d = d.canonicalize().unwrap();
+    crate::store::TEST_ROOT.with(|r| *r.borrow_mut() = Some(d.join("data")));
+    sealed::set_keys(Keys::of(Key::from_bytes([9u8; 32])));
+    let mut a = Accounts::default();
+    let alice = a.add_user("alice", "Alice", None, Role::Admin, None, &crate::store::homes_dir()).unwrap();
+    let riley = a.add_user("riley", "Riley", None, Role::Member, None, &crate::store::homes_dir()).unwrap();
+    for (id, encrypt) in [("plain", false), ("sealing", true)] {
+        a.mounts.push(Mount { id: id.into(), name: id.into(), kind: MountKind::Ftp, folder: Default::default(), nfs_source: String::new(), ftp: Default::default(), s3: Default::default(), smb: Default::default(), encrypt, sealed: encrypt, writable: true, everyone: true, owner: String::new(), groups: Vec::new() });
+    }
+    a.save().unwrap();
+    let app = bare_app(a);
+    let ask = |mount: &str, name: &str, size: u64| Ask { root: format!("{ONTO}{mount}"), name: name.into(), size, ..Default::default() };
+    let status = |a: tiny_http::Response<std::io::Cursor<Vec<u8>>>| a.status_code().0;
+    // A disk of 1000 MB, of which 100 MB is kept free, with 400 MB free.
+    DISK.set(Some((400 * MB, 1000 * MB)));
+    assert_eq!(begin(&app, &alice, ask("plain", "huge", 301 * MB)).map(|_| ()).map_err(status), Err(507));
+    // Encrypted, it needs its size twice; two that don't both fit are never both let in.
+    let first = begin(&app, &alice, ask("sealing", "one", 100 * MB)).map_err(status).unwrap();
+    assert_eq!(begin(&app, &riley, ask("sealing", "two", 100 * MB)).map(|_| ()).map_err(status), Err(507), "what another still needs counts");
+    let small = begin(&app, &riley, ask("plain", "small", 90 * MB)).map_err(status).unwrap();
+    assert!(cancel(&riley, &small.id).is_ok());
+    // Left alone, it holds no room for others; going on, it is let in again only when all of it fits.
+    let dir = crate::store::parts_dir().join(&alice.id);
+    let age = || {
+        for p in [dir.join(&first.id), dir.join(format!("{}.json", first.id))] {
+            std::fs::File::open(p).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        }
+    };
+    age();
+    let two = begin(&app, &riley, ask("sealing", "two", 100 * MB)).map_err(status).unwrap();
+    let piece = |at: u64| add(&app, &alice, &first.id, at, Some(3), &mut &b"abc"[..]).map(|h| h.have).map_err(status);
+    assert_eq!(piece(0), Err(507));
+    assert_eq!(begin(&app, &alice, ask("sealing", "one", 100 * MB)).map(|h| h.have).map_err(status), Err(507));
+    // The other one dropped: its room is free, and this one goes on.
+    assert!(cancel(&riley, &two.id).is_ok());
+    assert_eq!(begin(&app, &alice, ask("sealing", "one", 100 * MB)).map(|h| h.id).map_err(status), Ok(first.id.clone()));
+    assert_eq!(piece(0), Ok(3));
+    // Never into what is kept free, also while pieces come.
+    DISK.set(Some((100 * MB, 1000 * MB)));
+    assert_eq!(piece(3), Err(507));
+    assert!(cancel(&alice, &first.id).is_ok());
+    DISK.set(None);
     let _ = std::fs::remove_dir_all(&d);
 }

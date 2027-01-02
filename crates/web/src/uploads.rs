@@ -125,6 +125,8 @@ pub struct Batch {
     /// Files the server may have although no answer said so: a try broke off or was stopped, and it isn't certain
     /// that not all of it had gone (`cut_short`).
     maybe: Vec<usize>,
+    /// The server's ids of the files in pieces that failed: it keeps what was sent until the card is dismissed.
+    unfinished: Vec<String>,
     line: Rc<RefCell<Line>>,
 }
 
@@ -660,7 +662,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
 impl Batch {
     pub fn new(id: u64, after: After, names: Vec<String>, sizes: Vec<u64>) -> Batch {
         let n = names.len();
-        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), passing: Vec::new(), troubled: Vec::new(), line: Rc::default() }
+        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), passing: Vec::new(), troubled: Vec::new(), unfinished: Vec::new(), line: Rc::default() }
     }
 
     pub fn total(&self) -> u64 {
@@ -1113,6 +1115,10 @@ impl FileflopApp {
         {
             let mut line = b.line.borrow_mut();
             line.running.retain(|(j, _)| *j != i);
+            if result.is_err() {
+                let its = line.chains.iter().find(|(j, _)| *j == i).and_then(|(_, c)| c.try_borrow().ok().and_then(|c| c.plan.id.clone().or_else(|| c.last_id.clone())));
+                b.unfinished.extend(its);
+            }
             line.chains.retain(|(j, _)| *j != i);
         }
         let waited = b.waiting.contains(&i);
@@ -1229,6 +1235,21 @@ impl FileflopApp {
         }
         b.stop_sending();
         self.check_over(id);
+    }
+
+    /// "Dismiss": the card goes, and the server drops what it has of the files that failed, so that their room
+    /// is free. (Not of one that is being sent again, by choosing the same file once more.)
+    pub fn dismiss_upload(&mut self, id: u64) {
+        let Some(at) = self.uploads.batches.iter().position(|b| b.id == id) else { return };
+        let gone = self.uploads.batches.remove(at);
+        for its in &gone.unfinished {
+            let sent_again = self.uploads.batches.iter().any(|b| {
+                b.line.borrow().chains.iter().any(|(_, c)| c.borrow().plan.id.as_deref() == Some(its) || c.borrow().last_id.as_deref() == Some(its))
+            });
+            if !sent_again {
+                forget(its);
+            }
+        }
     }
 
     /// While files arrive into the folders of a place, the folder shown is read again every few seconds.
@@ -1370,7 +1391,7 @@ impl FileflopApp {
             self.stop_upload(id);
         }
         if let Some(id) = dismiss {
-            self.uploads.batches.retain(|b| b.id != id);
+            self.dismiss_upload(id);
         }
     }
 }
@@ -2059,6 +2080,33 @@ mod tests {
         assert!(chain.borrow().stopped);
         assert!(app.uploads.batches[0].states.iter().all(|s| *s == State::Stopped), "{:?}", app.uploads.batches[0].states);
         assert!(app.uploads.batches[0].over() && app.busy == 0, "the batch is over");
+    }
+
+    #[test]
+    fn dismissing_a_failed_file_in_pieces_drops_what_the_server_has_of_it() {
+        let mut app = signed_in();
+        let big = "b".repeat(pieces::FROM as usize + 10);
+        let up = net::url("/api/upload", &[("root", "home"), ("dir", "/"), ("name", "big.bin")]);
+        let start = |app: &mut FileflopApp| app.start_upload(After::Folder, vec![("big.bin".into(), up.clone(), file(&big))]);
+        let fail = |app: &mut FileflopApp, id: u64| {
+            app.upload_started(id, 0);
+            app.uploads.find(id).unwrap().line.borrow().chains[0].1.borrow_mut().last_id = Some("u7".into());
+            app.upload_done(id, 0, Ok((507, b"The server's disk has no room for that.".to_vec())));
+        };
+        start(&mut app);
+        fail(&mut app, 0);
+        FORGOTTEN.with(|f| f.borrow_mut().clear());
+        app.dismiss_upload(0);
+        assert_eq!(FORGOTTEN.with(|f| f.borrow().clone()), ["u7"]);
+        assert!(app.uploads.batches.is_empty());
+        // The same file chosen again meanwhile goes on with what is there: dismissing the old card leaves it.
+        start(&mut app);
+        fail(&mut app, 1);
+        start(&mut app);
+        app.uploads.batches[1].line.borrow().chains[0].1.borrow_mut().last_id = Some("u7".into());
+        FORGOTTEN.with(|f| f.borrow_mut().clear());
+        app.dismiss_upload(1);
+        assert!(FORGOTTEN.with(|f| f.borrow().is_empty()));
     }
 
     #[test]
