@@ -263,6 +263,8 @@ pub fn upload_direct(target: &Target, from: &Path, next: &mut dyn FnMut() -> Opt
                 continue;
             }
             // (Only what the server took is removed after: never a file something else put there.)
+            // (Noted before anything is sent: a server stopped now leaves part of it under this name.)
+            crate::remote::naming("", &c.path);
             store(ftp, &item, &mut file, &mut || started = Some((item.clone(), c.shown.clone())))?;
             return Ok(Some(c.shown));
         }
@@ -811,6 +813,18 @@ pub(crate) mod tests {
         pub(crate) fn start() -> StandIn {
             StandIn(Server::start(Setup::new(Feat::Mlsd)))
         }
+        /// One whose first rename fails.
+        pub(crate) fn naming_fails_once() -> StandIn {
+            let setup = Setup::new(Feat::Mlsd);
+            setup.busy_once.store(true, Ordering::SeqCst);
+            StandIn(Server::start(setup))
+        }
+        /// An account that may upload, and neither rename nor delete.
+        pub(crate) fn upload_only() -> StandIn {
+            let mut setup = Setup::new(Feat::Mlsd);
+            (setup.no_rename, setup.no_delete) = (true, true);
+            StandIn(Server::start(setup))
+        }
         /// One that answers a file stored only after this long.
         pub(crate) fn slow(time: Duration) -> StandIn {
             let mut setup = Setup::new(Feat::Mlsd);
@@ -915,6 +929,8 @@ pub(crate) mod tests {
         /// One RNFR is refused; with `vanish` the file is taken away just then.
         refuse_once: Arc<AtomicBool>,
         vanish: bool,
+        /// One RNFR or RNTO is refused for the moment.
+        busy_once: Arc<AtomicBool>,
         /// A STOR to a name that isn't a temporary one: refused just as something else puts a file there, or
         /// broken off half way.
         refuse_direct: bool,
@@ -923,7 +939,7 @@ pub(crate) mod tests {
 
     impl Setup {
         fn new(feat: Feat) -> Setup {
-            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false, refuse_once: Default::default(), vanish: false, refuse_direct: false, break_direct: false }
+            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false, refuse_once: Default::default(), vanish: false, busy_once: Default::default(), refuse_direct: false, break_direct: false }
         }
     }
 
@@ -1153,7 +1169,7 @@ pub(crate) mod tests {
                     }
                     self.say("550 Being used by another process.")
                 }
-                "RNFR" | "RNTO" if self.setup.busy_rename => self.say("450 Not now."),
+                "RNFR" | "RNTO" if self.setup.busy_rename || self.setup.busy_once.swap(false, std::sync::atomic::Ordering::SeqCst) => self.say("450 Not now."),
                 "RNFR" | "RNTO" if self.setup.no_rename => self.say("550 Permission denied."),
                 "DELE" if self.setup.no_delete => self.say("550 Permission denied."),
                 "DELE" => match self.find(argument) {

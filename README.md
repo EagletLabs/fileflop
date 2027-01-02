@@ -693,7 +693,8 @@ at once when possible, else by a later hourly clean-up once it is a few hours ol
 refused for uploads and renames. A big file goes to an S3 bucket in parts; what a stopped server left of such an
 upload is aborted by the same clean-up (at once when the upload is cancelled, given up or sent again). A server
 stopped in the very moment an upload is begun can't note it, so a bucket rule that expires unfinished multipart
-uploads after some days is a good extra. Files dragged in from your computer land in the folder they are dropped on.
+uploads after some days is a good extra. The key should have `s3:AbortMultipartUpload`: without it files still go
+up, but the parts of a send that was stopped or failed stay in the bucket until that rule removes them. Files dragged in from your computer land in the folder they are dropped on.
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
@@ -711,12 +712,16 @@ retry recover after a server restart. Across volumes the server copies to a hidd
 publishes it only when complete. The destination must support exclusive rename or hard links.
 Big files to FTP, S3 and SMB storage go in pieces too: they wait whole in
 `/data/parts`, and the server then passes the file on, the card saying how far that is. That goes on when the page is
-closed; it needs room on the server's disk for the file (twice that for a moment where the storage is encrypted), and
-Cancel no longer stops it once the server has it all. A server stopped meanwhile sends it again when the page asks or
-the same file is chosen again. A file of at most 160 GB goes to S3; to FTP and SMB the server's disk is the limit.
+closed; the disk of `/data` needs room for the big files on their way (twice their size where the storage is
+encrypted), and Cancel no longer stops one once the server has it all. A server stopped meanwhile sends it again when
+the page asks or the same file is chosen again; with the browser closed nothing is sent by itself after a restart, and
+what waits is removed after three days. A file of at most 160 GB goes to S3; to FTP and SMB the server's disk is the limit.
 What has arrived of an unfinished file waits in
 `/data/parts`, outside everyone's files, counts towards the quota of the place it goes to, and is removed after
-three days untouched (Cancel removes it at once; at most 20 unfinished files per person). When you upload several files to the same place at once, each
+three days untouched (Cancel, or "Dismiss" on a failed one, removes it at once; at most 20 unfinished files per
+person). The disk is shared: an upload starts only when it fits beside what the other uploads in progress still need
+(one left alone for ten minutes holds no room until it goes on), and pieces never take the last 5 % (at least 2 GB,
+at most 10 GB, and never more than a tenth of a small disk). When you upload several files to the same place at once, each
 piece reserves room while it arrives. After an interruption only the bytes received count. A folder dropped
 on the page starts going while it is still being read (the card counts the files found), files keep going while
 the tab is in the background, and the folder shown fills in every few seconds as they arrive.

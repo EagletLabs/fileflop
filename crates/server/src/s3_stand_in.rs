@@ -29,6 +29,8 @@ pub struct Ways {
     pub no_condition: bool,
     /// HEAD finds nothing, as when the object arrived just after it was asked.
     pub head_misses: bool,
+    /// The key may not abort an upload in parts.
+    pub no_abort: bool,
 }
 
 impl Store {
@@ -67,6 +69,7 @@ impl Store {
                         open.insert(id.clone(), Unfinished { key, mark, parts: BTreeMap::new() });
                         (200, format!("<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>"))
                     }
+                    "DELETE" if upload.is_some() && ways.no_abort => (403, "<Error><Code>AccessDenied</Code></Error>".into()),
                     "DELETE" if upload.is_some() => match open.remove(upload.as_deref().unwrap_or("")) {
                         Some(_) => (204, String::new()),
                         None => (404, "<Error><Code>NoSuchUpload</Code></Error>".into()),

@@ -71,7 +71,7 @@ const BAD_KEYS: &str = "The access key or secret key has a character that can't 
 const BAD_PREFIX: &str = "The folder in the bucket can't be used: no \"..\" or \".\" parts, no backslashes.";
 
 const REFUSED_KEYS: &str = "The S3 store refused the access key or the secret key.";
-const NOT_ALLOWED: &str = "The S3 store says this key is not allowed to do that.";
+pub(crate) const NOT_ALLOWED: &str = "The S3 store says this key is not allowed to do that.";
 const NO_SUCH_BUCKET: &str = "The S3 store has no bucket of that name.";
 const WRONG_REGION: &str = "The S3 store says the bucket is in another region, or the address is wrong. Check the region and the address.";
 const GONE: &str = "That file or folder isn't there any more.";
