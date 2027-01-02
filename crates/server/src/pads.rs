@@ -97,13 +97,15 @@ struct Since {
     writers: Vec<PadAuthor>,
     /// How many characters people (not programs with a key) typed.
     typed: u64,
+    /// The text was read from disk: a person may have had a hand in it.
+    loaded: bool,
 }
 
 impl Since {
-    /// A text read from disk: whoever wrote it last, and all of it counted as theirs.
+    /// A text read from disk: whoever wrote it last, and all of it counted as a person's (what came
+    /// before that isn't known).
     fn loaded(by: Option<&PadAuthor>, text: &str) -> Since {
-        let typed = if by.is_some_and(|b| b.agent.is_empty()) { text.chars().count() as u64 } else { 0 };
-        Since { writers: by.into_iter().cloned().collect(), typed }
+        Since { writers: by.into_iter().cloned().collect(), typed: text.chars().count() as u64, loaded: true }
     }
 
     fn wrote(&mut self, who: &PadAuthor, inserted: usize) {
@@ -116,7 +118,7 @@ impl Since {
     }
 
     fn a_person(&self) -> bool {
-        self.writers.iter().any(|w| w.agent.is_empty())
+        self.loaded || self.writers.iter().any(|w| w.agent.is_empty())
     }
 }
 
@@ -1362,8 +1364,16 @@ mod tests {
         let without = add("").replace("My precious sentence.\n", "");
         agent_writes(&pads, &made.id, &without);
         assert!(held(&pads, &made.id, "My precious sentence."), "{:?}", texts(&pads, &made.id));
-        // Two people, the same.
-        types(&pads, &made.id, &add("x"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_a_second_person_removes_of_the_first_is_kept() {
+        let root = scratch("two");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let add = |more: &str| pads.text("alice01", &made.id).unwrap().1 + more;
+        types(&pads, &made.id, "start\n");
         types_as(&pads, "riley01", &made.id, &add("Riley's note. "));
         types(&pads, &made.id, &add("Alice's line. "));
         types_as(&pads, "riley01", &made.id, &add("more"));
@@ -1420,6 +1430,32 @@ mod tests {
         }
         assert!(held(&pads, &made.id, "Only here"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_text_read_from_disk_is_not_counted_as_the_agents() {
+        let root = scratch("loaded");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let dir = pad_dir("alice01", &made.id).unwrap();
+        // (As after a stop that wrote the text and no version: a person's words, the agent last.)
+        let mut kept = read_kept(&dir).unwrap();
+        kept.by = Some(agent("alice01"));
+        write_pad(&dir, &kept, "the person's words, then the agent's\n").unwrap();
+        agent_writes(&pads, &made.id, "gone");
+        assert!(!kept_versions(&dir)[0].agent);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn past_the_most_versions_the_ones_with_least_typed_go() {
+        let now = 100 * DAY;
+        let hour = (now - 7200) / 3600 * 3600;
+        let v: Vec<Thinned> = (0..MOST_VERSIONS as u64 + 100).map(|i| Thinned { at: hour + i, size: 1000, agent: false }).collect();
+        let big = [hour, hour + 50];
+        let gone = thin(&v, now, MOST_HISTORY, |at| if big.contains(&at) { 400 } else { 1 });
+        assert_eq!(gone.len(), 100);
+        assert!(big.iter().all(|at| !gone.contains(at)));
     }
 
     #[test]
