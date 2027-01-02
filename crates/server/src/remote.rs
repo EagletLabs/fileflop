@@ -533,8 +533,10 @@ impl Temporary {
     /// server won't let go of.
     fn done(self, m: &Mount, renamed: bool) -> Option<String> {
         // (One that was there to be removed never got its name: nothing of this send is to be looked for.)
-        let unnamed = !renamed && there(m, &self.path) == Ok(true);
-        let removed = if renamed { Ok(true) } else { discard(m, &self.path) };
+        // When that can't be asked it isn't removed now: gone unseen, it would pass for renamed later.
+        let asked = if renamed { Ok(false) } else { there(m, &self.path) };
+        let unnamed = asked == Ok(true);
+        let removed = if renamed { Ok(true) } else { asked.and_then(|_| discard(m, &self.path)) };
         if removed == Ok(true) {
             if unnamed {
                 naming("", "");
@@ -693,7 +695,8 @@ pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
         let settled = m.is_none_or(|m| match &left.upload {
             Some(upload) => m.kind == MountKind::S3 && s3::abort(&m.s3, &left.path, upload).is_ok(),
             None => {
-                let unnamed = there(&m, &left.path) == Ok(true);
+                // (Not asked, not removed: see `Temporary::done`.)
+                let Ok(unnamed) = there(&m, &left.path) else { return false };
                 let gone = discard(&m, &left.path) == Ok(true);
                 // (An upload in pieces that waits to ask after it: it never got its name.)
                 if gone && unnamed {

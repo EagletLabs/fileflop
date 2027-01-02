@@ -513,9 +513,17 @@ thread_local! {
 
 fn parts_disk() -> Option<fileflop_shared::api::Disk> {
     #[cfg(test)]
-    if let Some((free, total)) = DISK.get() {
+    {
+        // (How full the machine that runs the tests is says nothing of them: unless a test names its disk, it
+        // is a huge one, where there is a disk to ask at all.)
+        let real = || crate::store::disk_of(&crate::store::parts_dir()).or_else(|| crate::store::disk_of(&crate::store::data_dir()));
+        let (free, total) = match DISK.get() {
+            Some(said) => said,
+            None => return real().map(|_| fileflop_shared::api::Disk { free: 1 << 50, total: 1 << 51 }),
+        };
         return Some(fileflop_shared::api::Disk { free, total });
     }
+    #[cfg_attr(test, allow(unreachable_code))]
     // (Before the first upload the parts folder isn't made yet: the data folder's disk is asked.)
     crate::store::disk_of(&crate::store::parts_dir()).or_else(|| crate::store::disk_of(&crate::store::data_dir()))
 }
