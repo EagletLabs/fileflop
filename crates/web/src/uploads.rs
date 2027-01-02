@@ -1861,12 +1861,13 @@ fn file_row(ui: &mut Ui, b: &Batch, i: usize, row: egui::Rect, pal: &Pal, now: f
     if let Some((label, asks)) = what {
         let width = text_width(ui.painter(), label, font(13.5)) + 26.0;
         let at = egui::Rect::from_min_size(egui::pos2(row.right() - width, row.top() + 6.0), egui::vec2(width, 32.0));
+        // (Known by its file, not by how many rows are drawn before it: the keyboard stays on it as the list scrolls.)
         // (A child that takes no room of its own: the row has its room already, and the next row comes after it.)
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("upload-file", b.id, i)));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).scope_id(egui::Id::unique(("upload-file", b.id, i))));
         let button = soft_button(&mut child, label, None, pal, false);
         if button.gained_focus() {
-            // (The list follows the keyboard.)
-            ui.scroll_to_rect(row, None);
+            // (The list follows the keyboard, and shows the rows next to it too: Tab only goes on to one in view.)
+            ui.scroll_to_rect(row.expand2(egui::vec2(0.0, ROW)), None);
         }
         #[cfg(test)]
         if button.has_focus() {
@@ -2168,18 +2169,20 @@ mod tests {
     fn tab_reaches_every_row_of_the_list() {
         let ctx = egui::Context::default();
         let pal = FileflopApp::new(&ctx).pal;
-        let mut b = batch(&[1; 12]);
-        b.states = vec![State::Failed("No room.".into()); 12];
+        let mut b = batch(&[1; 40]);
+        b.states = vec![State::Failed("No room.".into()); 40];
         let mut reached = std::collections::BTreeSet::new();
-        for _ in 0..60 {
+        // (A person's pace: a few frames, in which the list scrolls along, between one Tab and the next.)
+        for frame in 0..600 {
             let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
-            let mut out = ctx.run_ui(egui::RawInput { events: vec![tab], ..Default::default() }, |ui| {
+            let events = if frame % 10 == 0 { vec![tab] } else { Vec::new() };
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 list_ui(ui, &mut b, &pal, 0.0);
             });
             out.textures_delta.clear();
             reached.extend(FOCUSED.with(|f| f.take()));
         }
-        assert_eq!(reached, (0..12).collect(), "every row's button");
+        assert_eq!(reached, (0..40).collect(), "every row's button");
     }
 
     #[test]
