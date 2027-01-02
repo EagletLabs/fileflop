@@ -121,8 +121,10 @@ impl Copied {
 pub struct PadsState {
     #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
     copied: Option<Copied>,
-    /// Where the button being held was pressed.
-    pressed_at: Option<Pos2>,
+    /// Where in the text the button being held went down (from the text's own corner, which scrolls), and
+    /// whether that press selected something by itself (a second or third one, or with Shift).
+    pressed_at: Option<egui::Vec2>,
+    press_selected: bool,
     /// The press being held comes from a finger: selecting by touch copies nothing.
     touching: bool,
     /// For pads left open before on this page: their text's mark and what could be taken back.
@@ -1911,7 +1913,9 @@ impl FileflopApp {
                         i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })),
                     ));
                     if pressed {
-                        self.pads.pressed_at = ui.input(|i| i.pointer.press_origin());
+                        self.pads.pressed_at = ui.input(|i| i.pointer.press_origin()).map(|p| p - out.galley_pos);
+                        // (What the press did is in the stored state; `out` has the selection from before it.)
+                        self.pads.press_selected = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()).is_some_and(|c| !c.is_empty());
                         self.pads.touching = false;
                     }
                     self.pads.touching |= touch;
@@ -1919,10 +1923,11 @@ impl FileflopApp {
                         self.pads.copied = None;
                     }
                     // A plain click copies nothing, also one that slips a few points and selects a letter by accident,
-                    // however long the button was held. So a drag counts from farther than that.
-                    let far = || self.pads.pressed_at.zip(ui.input(|i| i.pointer.interact_pos())).is_none_or(|(a, b)| a.distance(b) > SLIP);
+                    // however long the button was held. So a plain drag counts from farther than that, over the
+                    // text: what scrolled under a still mouse counts too.
+                    let far = || self.pads.pressed_at.zip(ui.input(|i| i.pointer.interact_pos())).is_none_or(|(a, b)| (a - (b - out.galley_pos)).length() > SLIP);
                     let meant = r.double_clicked() || r.triple_clicked() || r.clicked() && ui.input(|i| i.modifiers.shift)
-                        || r.drag_stopped_by(egui::PointerButton::Primary) && far();
+                        || r.drag_stopped_by(egui::PointerButton::Primary) && (self.pads.press_selected || far());
                     if self.settings.pads_copy_select && released && !self.pads.touching && meant {
                         if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
                             let span = range.as_sorted_char_range();
@@ -2742,6 +2747,40 @@ mod tests {
             page.rest();
         }
         assert_eq!(page.drag(page.at(width * 2.0, 0), page.at(width * 4.0, 0)), ["ph"]);
+    }
+
+    #[test]
+    fn a_held_button_still_copies_what_scrolling_or_the_press_selected() {
+        let none = egui::Modifiers::NONE;
+        // The mouse stays still while the wheel moves the text under it.
+        let mut page = Page::new(true, false);
+        page.app.pads.open.as_mut().unwrap().editor = "a line of words\n".repeat(200);
+        page.frame(vec![]);
+        page.frame(vec![]);
+        let at = page.at(20.0, 3);
+        page.press(at, none);
+        page.now += 1.0;
+        for _ in 0..20 {
+            page.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -20.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: none }]);
+        }
+        assert!(page.release(at, none)[0].lines().count() > 3, "scrolled");
+        // A second or a Shift press selects by itself: held long and slipped a little, it still copies.
+        let mut page = Page::new(true, false);
+        let at = page.at(12.0, 1);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 1.0;
+        let to = at + egui::vec2(3.0, 0.0);
+        page.frame(vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(page.release(to, none), ["gamma"], "double press");
+        page.rest();
+        page.click(page.at(0.0, 0), none);
+        page.rest();
+        let at = page.at(600.0, 0);
+        page.press(at, egui::Modifiers::SHIFT);
+        page.now += 1.0;
+        page.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)]);
+        assert_eq!(page.release(at, egui::Modifiers::SHIFT), ["alpha beta"], "Shift press");
     }
 
     #[test]
