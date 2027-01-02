@@ -734,7 +734,7 @@ editor is taken from [Excalidraw RS](crates/draw/UPSTREAM.md).
 The **Scratchpad** (the big button in the sidebar) holds pads of plain text. It can also sit beside your files: pull
 its left edge to the right, or press "Beside your files"; the pad then stays while you browse, with one small mark per
 pad at the right. Right-click a pad card to give it a colour. Right-click in editable pad text to paste plain text at that spot.
-The browser may ask permission or show a Paste button first; when it refuses, Ctrl+V (Cmd+V on a Mac) still pastes. Shift + right-click opens the browser menu. A pad has two ways out: "Download"
+The browser may ask permission or show a Paste button first; when it refuses, Ctrl+V (Cmd+V on a Mac) still pastes. Shift + right-click opens the browser menu. With "Copy text when I select it in a pad" on (My settings; off at first), selecting pad text with the mouse also copies it, as in a Linux terminal. A pad has two ways out: "Download"
 hands the text to your browser as a file, without keeping it in Fileflop; "Save a copy in your files" makes a file of
 it in the folder your files were showing last, or at the top of "My files" if you may only look there (without files of your own: of a place you may write in); the box names it. What you type is kept by itself and
 shows at once in every browser you have a pad open in; two browsers can type at the same time. A pad keeps its

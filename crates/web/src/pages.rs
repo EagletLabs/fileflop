@@ -353,6 +353,10 @@ impl FileflopApp {
         ui.add_space(10.0);
         self.side_list_card(ui);
         ui.add_space(10.0);
+        if self.server_settings().pads {
+            self.pads_card(ui);
+            ui.add_space(10.0);
+        }
         self.mail_me_card(ui);
         ui.add_space(10.0);
         self.encrypt_card(ui);
@@ -481,6 +485,20 @@ impl FileflopApp {
                 self.reload();
             }
             self.order_reset_line(ui);
+        });
+    }
+
+    /// Settings: how the Scratchpad behaves.
+    fn pads_card(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        card(ui, &pal, |ui| {
+            ui.set_min_width(ui.available_width());
+            caption(ui, t("Scratchpad"), &pal);
+            ui.add_space(4.0);
+            if ui.checkbox(&mut self.settings.pads_copy_select, t("Copy text when I select it in a pad")).changed() {
+                self.save_settings();
+            }
+            small(ui, t("With the mouse, as in a Linux terminal: select to copy, right-click to paste."), &pal);
         });
     }
 

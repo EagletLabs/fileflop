@@ -66,8 +66,20 @@ pub enum PasteTrouble {
     Unavailable,
 }
 
+/// The selection that was last copied by being selected: a right-click inside it, with that same text on
+/// the clipboard, changes nothing (pasting it into its own middle would only double it).
+struct Copied {
+    pad: String,
+    mark: u64,
+    range: std::ops::Range<usize>,
+}
+
 #[derive(Default)]
 pub struct PadsState {
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+    copied: Option<Copied>,
+    /// The press being held comes from a finger: selecting by touch copies nothing.
+    touching: bool,
     /// For pads left open before on this page: their text's mark and what could be taken back.
     steps: std::collections::HashMap<String, (u64, PadUndo)>,
     #[cfg(target_arch = "wasm32")]
@@ -889,6 +901,18 @@ impl FileflopApp {
             return;
         };
         let text = text.replace("\r\n", "\n");
+        // A right-click inside what selecting it has just copied: the text stays, and stays selected.
+        if let Some(c) = self.pads.copied.as_ref().filter(|c| self.settings.pads_copy_select && c.pad == click.pad
+            && c.mark == click.mark && c.range.contains(&click.at)
+            && p.editor.chars().skip(c.range.start).take(c.range.len()).eq(text.chars())) {
+            let id = egui::Id::unique(("pad-editor", p.id()));
+            let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
+            let at = |i: usize| egui::text::CCursor::new(i);
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(c.range.start), at(c.range.end))));
+            state.store(&self.ctx, id);
+            p.focus = true;
+            return;
+        }
         if p.editor.len() + text.len() > MOST_TEXT {
             self.oops(tf("a pad holds at most {kb} KB", &[("kb", &(MOST_TEXT / 1024))]));
             return;
@@ -1817,6 +1841,29 @@ impl FileflopApp {
                         area.min.x = area.min.x.max(left + gutter);
                         self.pads.hit = Some(PadHit { area, layer: r.layer_id, origin: out.galley_pos, galley: out.galley.clone() });
                     }
+                    // Selecting with the mouse copies, when the person chose that (My settings). Keys and fingers don't.
+                    let (pressed, released, keys, touch) = ui.input(|i| (
+                        i.pointer.primary_pressed(),
+                        i.pointer.primary_released(),
+                        i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
+                        i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })),
+                    ));
+                    if pressed {
+                        self.pads.touching = false;
+                    }
+                    self.pads.touching |= touch;
+                    if pressed || keys {
+                        self.pads.copied = None;
+                    }
+                    if self.settings.pads_copy_select && released && !self.pads.touching && (r.clicked() || r.drag_stopped_by(egui::PointerButton::Primary)) {
+                        if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
+                            let span = range.as_sorted_char_range();
+                            let range = span.start.0..span.end.0;
+                            let part: String = pad.editor.chars().skip(range.start).take(range.len()).collect();
+                            ui.ctx().copy_text(part);
+                            self.pads.copied = Some(Copied { pad: pad.id().to_owned(), mark: mark_of(&pad.editor), range });
+                        }
+                    }
                     // (A cursor range is only given while the text has the cursor.)
                     if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
                         let span = range.as_sorted_char_range();
@@ -2339,6 +2386,157 @@ mod tests {
         let mut p = app.pads.open.unwrap();
         assert_eq!(p.editor, "x");
         assert!(p.client.to_send().is_none());
+    }
+
+    /// A pad of two lines, drawn, with the setting as given; and a clock for the events.
+    struct Page {
+        ctx: egui::Context,
+        app: FileflopApp,
+        now: f64,
+    }
+
+    impl Page {
+        fn new(setting: bool, read_only: bool) -> Page {
+            let ctx = egui::Context::default();
+            let mut app = FileflopApp::new(&ctx);
+            app.place = Place::Pads;
+            app.settings.pads_copy_select = setting;
+            let mut open = PadOpen { text: "alpha beta\ngamma delta".into(), ..Default::default() };
+            open.info.id = "note".into();
+            open.info.read_only = read_only;
+            app.pads.open = Some(OpenPad::new(&open, false));
+            app.pads.loaded = true;
+            let mut page = Page { ctx, app, now: 0.0 };
+            page.frame(vec![]);
+            page.frame(vec![]);
+            page
+        }
+
+        /// One frame with these events; what it put on the clipboard.
+        fn frame(&mut self, mut events: Vec<egui::Event>) -> Vec<String> {
+            self.now += 0.05;
+            let modifiers = events.iter().find_map(|e| match e {
+                egui::Event::PointerButton { modifiers, .. } | egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            });
+            events.insert(0, egui::Event::ModifiersChanged(modifiers.unwrap_or_default()));
+            let input = egui::RawInput { time: Some(self.now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), events, ..Default::default() };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.pads_page(ui));
+            out.textures_delta.clear();
+            out.platform_output.commands.into_iter().filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            }).collect()
+        }
+
+        /// A point in the text: so far right of its start, on this line.
+        fn at(&self, x: f32, line: usize) -> Pos2 {
+            let rect = self.ctx.read_response(egui::Id::unique(("pad-editor", "note"))).unwrap().rect;
+            rect.min + egui::vec2(x, 10.0 + 18.0 * line as f32)
+        }
+
+        fn button(pos: Pos2, pressed: bool, button: egui::PointerButton, modifiers: egui::Modifiers) -> egui::Event {
+            egui::Event::PointerButton { pos, button, pressed, modifiers }
+        }
+
+        fn press(&mut self, pos: Pos2, modifiers: egui::Modifiers) -> Vec<String> {
+            self.frame(vec![egui::Event::PointerMoved(pos), Self::button(pos, true, egui::PointerButton::Primary, modifiers)])
+        }
+
+        fn release(&mut self, pos: Pos2, modifiers: egui::Modifiers) -> Vec<String> {
+            self.frame(vec![Self::button(pos, false, egui::PointerButton::Primary, modifiers)])
+        }
+
+        fn click(&mut self, pos: Pos2, modifiers: egui::Modifiers) -> Vec<String> {
+            let mut copied = self.press(pos, modifiers);
+            copied.extend(self.release(pos, modifiers));
+            copied
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2) -> Vec<String> {
+            let mut copied = self.press(from, egui::Modifiers::NONE);
+            copied.extend(self.frame(vec![egui::Event::PointerMoved(to)]));
+            copied.extend(self.release(to, egui::Modifiers::NONE));
+            copied
+        }
+
+        /// Long enough that the next click counts as a first one.
+        fn rest(&mut self) {
+            self.now += 5.0;
+        }
+    }
+
+    #[test]
+    fn selecting_with_the_mouse_copies_when_chosen() {
+        let none = egui::Modifiers::NONE;
+        for read_only in [false, true] {
+            let mut page = Page::new(true, read_only);
+            // A click selects nothing and leaves the clipboard alone.
+            assert!(page.click(page.at(12.0, 0), none).is_empty());
+            page.rest();
+            assert_eq!(page.drag(page.at(0.0, 0), page.at(600.0, 0)), ["alpha beta"], "a drag");
+            page.rest();
+            assert!(page.click(page.at(12.0, 1), none).is_empty());
+            // The second click picks the word, the third the line.
+            assert_eq!(page.click(page.at(12.0, 1), none), ["gamma"], "a double click");
+            assert_eq!(page.click(page.at(12.0, 1), none).len(), 1, "a triple click");
+            page.rest();
+            page.click(page.at(0.0, 0), none);
+            page.rest();
+            assert_eq!(page.click(page.at(600.0, 0), egui::Modifiers::SHIFT), ["alpha beta"], "Shift + click");
+        }
+    }
+
+    #[test]
+    fn nothing_is_copied_when_off_or_without_the_mouse() {
+        let mut page = Page::new(false, false);
+        assert!(page.drag(page.at(0.0, 0), page.at(600.0, 0)).is_empty(), "off");
+        let mut page = Page::new(true, false);
+        page.click(page.at(12.0, 0), egui::Modifiers::NONE);
+        page.rest();
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        assert!(page.frame(vec![key(egui::Key::ArrowRight, egui::Modifiers::SHIFT)]).is_empty(), "Shift + arrow");
+        assert!(page.frame(vec![key(egui::Key::A, egui::Modifiers::COMMAND)]).is_empty(), "select all");
+        // A finger: the browser's pointer events, then its touch.
+        let mut page = Page::new(true, false);
+        let (from, to) = (page.at(0.0, 0), page.at(600.0, 0));
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos, force: None };
+        page.press(from, egui::Modifiers::NONE);
+        page.frame(vec![touch(egui::TouchPhase::Start, from)]);
+        page.frame(vec![egui::Event::PointerMoved(to), touch(egui::TouchPhase::Move, to)]);
+        assert!(page.release(to, egui::Modifiers::NONE).is_empty(), "touch");
+        page.frame(vec![touch(egui::TouchPhase::End, to)]);
+        page.rest();
+        assert_eq!(page.drag(from, to), ["alpha beta"], "and the mouse again afterwards");
+    }
+
+    #[test]
+    fn a_right_click_inside_what_was_just_copied_changes_nothing() {
+        let mut page = Page::new(true, false);
+        let (from, to) = (page.at(0.0, 0), page.at(600.0, 0));
+        assert_eq!(page.drag(from, to), ["alpha beta"]);
+        page.rest();
+        // The right press puts the cursor there; the browser's menu event then asks for the paste.
+        let inside = page.at(20.0, 0);
+        page.frame(vec![egui::Event::PointerMoved(inside), Page::button(inside, true, egui::PointerButton::Secondary, egui::Modifiers::NONE)]);
+        assert!(page.frame(vec![Page::button(inside, false, egui::PointerButton::Secondary, egui::Modifiers::NONE)]).is_empty());
+        let mark = mark_of("alpha beta\ngamma delta");
+        page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 2 }, Some("alpha beta".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alpha beta\ngamma delta");
+        assert!(!page.app.pad_unsaved(), "no edit, so no undo step");
+        let state = egui::TextEdit::load_state(&page.ctx, egui::Id::unique(("pad-editor", "note"))).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().as_sorted_char_range(), egui::text::CharIndex(0)..egui::text::CharIndex(10), "still selected");
+        // Something else on the clipboard is pasted where clicked, as before.
+        page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 2 }, Some("X".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alXpha beta\ngamma delta");
+        // After another press, the same words go in where clicked: this is no longer that selection.
+        let mut page = Page::new(true, false);
+        page.drag(page.at(0.0, 0), page.at(600.0, 0));
+        page.rest();
+        page.click(page.at(12.0, 1), egui::Modifiers::NONE);
+        page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 2 }, Some("alpha beta".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alalpha betapha beta\ngamma delta");
     }
 
     #[test]
