@@ -700,3 +700,46 @@ fn a_temporary_file_the_cleaning_removed_never_got_its_name() {
     assert!(said.contains("named (2).bin"), "{said}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_half_that_was_cleared_away_is_not_named_again_and_never_our_own_file() {
+    // An account that may not rename, on a server that refuses the next try's send.
+    let server = crate::ftp::tests::StandIn::refuses_direct();
+    let (d, app, alice) = with_storage("pieces-cleared", storage(crate::accounts::MountKind::Ftp, server.port()));
+    let id = all_here(&app, &alice, b"all of the file");
+    // A send was stopped and left half of it; the next try fails and names it.
+    std::fs::write(server.dir().join("named.bin"), b"all of").unwrap();
+    crate::upload_pieces::test_naming(&id, "", "named.bin");
+    let why = passed_on(&app, &alice, &id).unwrap_err();
+    assert!(why.contains("A file \"named.bin\" is there"), "{why}");
+    // The person clears it away (and what the stand-in put there): Cancel has nothing to name any more.
+    for item in std::fs::read_dir(server.dir()).unwrap().flatten() {
+        std::fs::remove_file(item.path()).unwrap();
+    }
+    assert_eq!(crate::upload_pieces::left_behind(&app, &alice, &id), None);
+    // The next try, on a server that takes it: ours gets the name, and nothing is said of a half.
+    let good = crate::ftp::tests::StandIn::start();
+    app.accounts.lock().unwrap().mounts[0].ftp.port = good.port();
+    let said = passed_on(&app, &alice, &id).unwrap();
+    assert!(said.contains("named.bin") && !said.contains("half"), "{said}");
+    assert_eq!(std::fs::read(good.dir().join("named.bin")).unwrap(), b"all of the file");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_temporary_file_seen_there_is_forgotten_even_when_its_removal_gets_no_yes() {
+    let server = crate::ftp::tests::StandIn::upload_only();
+    let (d, app, alice) = with_storage("pieces-unremoved", storage(crate::accounts::MountKind::Ftp, server.port()));
+    let id = all_here(&app, &alice, b"mine, 14 bytes");
+    let m = app.accounts.lock().unwrap().mounts[0].clone();
+    let temp = crate::remote::test_left(&m, Duration::from_secs(4 * 60 * 60));
+    std::fs::write(server.dir().join(&temp), b"mine, 14 bytes").unwrap();
+    crate::upload_pieces::test_naming(&id, &temp, "named.bin");
+    crate::remote::clean_left(|of| (of == m.id).then(|| m.clone()));
+    // It goes by other hands later, and another's file of the same size has the name: ours is still sent.
+    std::fs::remove_file(server.dir().join(&temp)).unwrap();
+    std::fs::write(server.dir().join("named.bin"), b"another's file").unwrap();
+    let said = passed_on(&app, &alice, &id).unwrap();
+    assert!(said.contains("named (2).bin"), "{said}");
+    let _ = std::fs::remove_dir_all(&d);
+}
