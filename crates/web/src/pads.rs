@@ -1918,7 +1918,7 @@ impl FileflopApp {
                     if pressed {
                         self.pads.pressed_at = ui.input(|i| i.pointer.press_origin()).map(|p| p - out.galley_pos);
                         // (What the press did is in the stored state; `out` has the selection from before it.)
-                        self.pads.press_selected = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()).is_some_and(|c| !c.is_empty());
+                        self.pads.press_selected = r.is_pointer_button_down_on() && egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()).is_some_and(|c| !c.is_empty());
                         self.pads.touching = false;
                     }
                     self.pads.touching |= touch;
@@ -1929,8 +1929,10 @@ impl FileflopApp {
                     // however long the button was held. So a plain drag counts from farther than that, over the
                     // text: what scrolled under a still mouse counts too.
                     let far = || self.pads.pressed_at.zip(ui.input(|i| i.pointer.interact_pos())).is_none_or(|(a, b)| (a - (b - out.galley_pos)).length() > SLIP);
-                    let meant = r.double_clicked() || r.triple_clicked() || r.clicked() && self.pads.press_selected
-                        || r.drag_stopped_by(egui::PointerButton::Primary) && (self.pads.press_selected || far());
+                    // A press on the text that selected by itself (a second or third one, or with Shift) always counts:
+                    // egui calls it a click, a drag or, when held long with nothing drawn meanwhile, neither.
+                    let meant = r.double_clicked() || r.triple_clicked() || self.pads.press_selected
+                        || r.drag_stopped_by(egui::PointerButton::Primary) && far();
                     if self.settings.pads_copy_select && released && !self.pads.touching && meant {
                         if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
                             let span = range.as_sorted_char_range();
@@ -2804,6 +2806,16 @@ mod tests {
         page.press(at, none);
         page.now += 0.4;
         assert_eq!(page.release(at, none), ["gamma delta"], "triple");
+        // Held for a second with nothing drawn meanwhile: egui calls that neither a click nor a drag.
+        page.rest();
+        page.click(at, none);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 1.0;
+        assert_eq!(page.release(at, none), ["gamma delta"], "held");
+        // A press beside the text, with words still selected, copies nothing.
+        let beside = at + egui::vec2(0.0, -80.0);
+        assert!(page.click(beside, none).is_empty(), "beside the text");
     }
 
     #[test]
