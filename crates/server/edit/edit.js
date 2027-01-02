@@ -35,6 +35,14 @@
   let gaps = [];
   let measuring = false;
   let measureTimer = 0;
+  let measureAgain = false;
+  /** A message the person must know is in the state's words: they are never left out for room. */
+  let urgent = false;
+  /** PdfCraft with more than one file: its tabs fill the title row. The name of the file in front. */
+  let manyPdf = false;
+  let pdfFront = '';
+  /** Where the logo's question "Save" goes on to once the file is saved (''; not asked). */
+  let goingTo = '';
   /** The file, being read while the editor starts (null: not, or used). */
   let ahead = null;
   // No copy could be made: the editor is handed the file as it is.
@@ -215,13 +223,13 @@
    *  a change, so its flag alone proves nothing: clean is when, besides, the server has answered for all the
    *  person did. Then what the draft holds is what the editor has. */
   function cleanPdf() {
-    return !!draft && info.prefix === 'pdfcraft' && edits === keptEdits && !editorDirty && !storing && !notKept && !typing(frame().contentWindow);
+    return !!draft && info.prefix === 'pdfcraft' && !otherInFront() && edits === keptEdits && !editorDirty && !storing && !notKept && !typing(frame().contentWindow);
   }
 
   /** The person's Save (their keys, or the button). */
   function personSaves() {
     // (Bytes that couldn't be stored are still what a PdfCraft has that nothing was done in since.)
-    const unstored = held && info.prefix === 'pdfcraft' && held.at === edits && !editorDirty && !typing(frame().contentWindow) ? held : null;
+    const unstored = held && info.prefix === 'pdfcraft' && !otherInFront() && held.at === edits && !editorDirty && !typing(frame().contentWindow) ? held : null;
     if (expected || storing) wanted = true;
     else if (unstored) saveStored(unstored.bytes, unstored.at);
     else if (cleanPdf()) saveStored(null, keptEdits);
@@ -230,7 +238,7 @@
       const at = edits;
       askSave();
       // (Nothing to save: after its silence, what is stored is what it has.)
-      if (draft && info.prefix === 'pdfcraft') {
+      if (draft && info.prefix === 'pdfcraft' && !otherInFront()) {
         setTimeout(() => {
           if (draft && answered < asked && edits === at && !editorDirty && !storing && !expected && !asking && saving === 0) saveStored(held && held.bytes, at);
         }, 2500);
@@ -255,7 +263,7 @@
   /** The work as it is now, asked of the editor, when that can be done without ending what is being typed.
    *  GridCraft and DeckCraft hand over their bytes without a Save; the others are asked to save. */
   async function keepNow() {
-    if (!unkept() || keeping || storing || expected || held || asking || saving > 0) return;
+    if (!unkept() || keeping || storing || expected || held || asking || saving > 0 || otherInFront()) return;
     const w = frame().contentWindow;
     const app = w && w[info.prefix];
     if (!app && info.prefix !== 'pdfcraft') return;
@@ -393,7 +401,7 @@
     // (PdfCraft says nothing when there is nothing to save, as after clicks that changed nothing. It was
     // asked with its keys, and by now would have said that something changed.)
     if (expected && info.prefix === 'pdfcraft' && !document.hidden && Date.now() - expected.since > 2500 && answered < expected.since
-      && edits === expected.at && !editorDirty && !notKept && !storing && !asking && !typing(frame().contentWindow)) {
+      && !otherInFront() && edits === expected.at && !editorDirty && !notKept && !storing && !asking && !typing(frame().contentWindow)) {
       keptEdits = expected.at;
       arrived();
     }
@@ -553,9 +561,17 @@
     changed = true;
     const saved = await nameAndPlace(bytes);
     if (!saved) {
+      goingTo = '';
       changed = true;
       await keep(bytes, asOf);
       return;
+    }
+    if (goingTo) {
+      // (The logo's "Save": named, saved, and back to where it leads, with the file selected there.)
+      const dir = dirOf(saved.path).split('/').filter(Boolean).map((s) => '/' + encodeURIComponent(s)).join('');
+      current = { root: saved.root, path: saved.path, dir: dirOf(saved.path), name: saved.name };
+      goingTo = '/#/files/' + encodeURIComponent(saved.root) + dir + '?select=' + encodeURIComponent(saved.name);
+      return goOn();
     }
     const was = draft;
     held = null;
@@ -650,10 +666,11 @@
       state = 'opening';
       text = say('Opening');
     }
-    putState(state, text);
+    putState(state, text, box && unkept());
   }
 
-  function putState(state, text) {
+  function putState(state, text, must) {
+    urgent = !!must || state === 'failed';
     const key = state + '|' + text + '|' + $('save').hidden;
     if (key === lastState) return;
     lastState = key;
@@ -661,6 +678,8 @@
     $('state').title = text;
     $('state-text').textContent = text;
     place();
+    // (The editor's own row may have changed with it, as its title does.)
+    measureSoon(900);
   }
 
   /** From looking to editing: the same file stays open, and what the place allows is said as for any edit. */
@@ -763,10 +782,10 @@
     const bar = $('bar');
     // (A new file's words, "Not saved yet", stay longer than its name: the editor's own title calls it "Saved".)
     const levels = draft ? ['', 'no-brand', 'no-brand no-name', 'no-brand no-words no-name'] : ['', 'no-brand', 'no-brand no-words', 'no-brand no-words no-name'];
-    if (opened && !$('frame').hidden) {
+    if (opened && !$('frame').hidden && !manyPdf) {
       const box = $('frame').getBoundingClientRect();
       // (The fullest that fits anywhere: logo and name of the file matter more than which side it is on.)
-      for (const level of levels) {
+      for (const level of levels.filter((l) => !urgent || !l.includes('no-words'))) {
         bar.className = 'bar pill ' + level;
         const width = bar.offsetWidth;
         const gap = gaps.find((g) => width <= g.to - g.from);
@@ -840,8 +859,14 @@
   }
 
   async function measure() {
-    if (measuring || !opened || !info || $('frame').hidden) return;
+    if (!opened || !info || $('frame').hidden || document.hidden) return;
+    if (measuring || pressed) {
+      measureAgain = true;
+      if (!measuring) measureSoon(900);
+      return;
+    }
     measuring = true;
+    measureAgain = false;
     try {
       const found = await freeGaps();
       // (Right of the middle, where the editors keep their row empty, unless there is much more room left of it.)
@@ -853,7 +878,50 @@
     } finally {
       measuring = false;
       place();
+      if (measureAgain) measureSoon(900);
     }
+  }
+
+  /** What the editor shows that the pill must give way to: a slide show, or more PDF files than one. */
+  async function lookAtEditor() {
+    const w = frame().contentWindow;
+    if (!opened || !info || !w) return;
+    try {
+      if (info.prefix === 'deckcraft') {
+        const show = !!(await w.deckcraft.uiInspect({})).showing;
+        if (show !== ($('bar').style.getPropertyValue('visibility') === 'hidden')) {
+          if (show) menu(false);
+          $('bar').style.setProperty('visibility', show ? 'hidden' : 'visible');
+          if (!show) measureSoon(600);
+        }
+      } else if (info.prefix === 'pdfcraft') {
+        const title = / — PdfCraft$/.exec(w.document.title);
+        // (An edited file's title has " •" after the name.)
+        const front = title ? w.document.title.slice(0, title.index).replace(/\s+•$/, '') : '';
+        if (!front) return;
+        const own = current.handed || current.name;
+        // (The first title that is the file's own says that it has arrived.)
+        if (!pdfFront && front !== own) return;
+        if (front === pdfFront) return;
+        pdfFront = front;
+        if (front !== own) manyPdf = true;
+        showName();
+        place();
+      }
+    } catch (_) { /* (an editor that is gone) */ }
+  }
+
+  /** The file the editor has in front: the one Fileflop opened, or another one opened inside it. */
+  function showName() {
+    const name = manyPdf && pdfFront ? pdfFront : current.name;
+    $('name').textContent = name;
+    $('name').title = name;
+    $('menu-name').textContent = name;
+  }
+
+  /** The editor shows another file than the one it was given: nothing of it belongs to a new file's draft. */
+  function otherInFront() {
+    return manyPdf && !!pdfFront && pdfFront !== (current.handed || current.name);
   }
 
   /** Measured again a moment after something that can move the row. */
@@ -862,9 +930,13 @@
     measureTimer = setTimeout(measure, ms || 400);
   }
 
-  /** The keys of Fileflop inside the editor: Ctrl+Alt+F goes to its part of the row. */
+  /** The keys of Fileflop inside the editor ("home") go to its part of the row: Alt+Shift+H on Windows and
+   *  Linux, Ctrl+Shift+H on a Mac, where Option types signs. No editor and no browser has them there
+   *  (Ctrl+Shift+H is WordCraft's on Windows, and Ctrl+Alt is AltGr, which types signs too). */
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   function pillKey(e) {
-    if (e.ctrlKey && e.altKey && e.code === 'KeyF') {
+    const ours = mac ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey;
+    if (ours && e.shiftKey && !e.metaKey && e.code === 'KeyH' && !e.getModifierState('AltGraph')) {
       e.preventDefault();
       e.stopPropagation();
       window.focus();
@@ -904,8 +976,15 @@
     measureSoon(1200);
   }
 
+  /** Saved as the logo's question asked: on to where it led. */
+  function goOn() {
+    leaving = true;
+    location.href = goingTo;
+  }
+
   /** The logo: back to Fileflop, asking first when something would be lost. */
   async function leave(href) {
+    goingTo = '';
     if (draft && unkept()) {
       await keepNow();
       for (let i = 0; i < 30 && (expected || storing); i++) await new Promise((go) => setTimeout(go, 100));
@@ -913,10 +992,17 @@
     }
     const lost = draft ? naming || unkept() || saving > 0 : (editorDirty && !viewing) || saving > 0 || failed;
     if (lost) {
+      const can = opened && !viewing && canAsk() && (draft ? draft.may_save : maySave) && !naming;
       const pick = await ask(say('Leave without saving?'), say('Your changes aren\'t saved yet.'), [
-        { key: 'cancel', text: say('Stay'), main: true },
+        { key: 'cancel', text: say('Stay'), main: !can },
         { key: 'leave', text: say('Leave without saving') },
+        ...(can ? [{ key: 'save', text: say('Save'), main: true }] : []),
       ]);
+      if (pick === 'save') {
+        goingTo = href;
+        personSaves();
+        return;
+      }
       if (pick !== 'leave') return;
     }
     leaving = true;
@@ -1120,8 +1206,20 @@
       if (draft) watch(frame().contentWindow);
       const w = frame().contentWindow;
       w.addEventListener('keydown', pillKey, true);
-      // (A click in the title row can change what stands in it.)
-      w.addEventListener('pointerup', (e) => { if (e.clientY < 40) measureSoon(800); }, true);
+      // (Any click or key can change what stands in the title row: measured again once they pause.)
+      for (const kind of ['pointerup', 'keyup']) w.addEventListener(kind, () => measureSoon(900), true);
+      // (Back at work: a "Save" of the logo's question that never came leads nowhere any more.)
+      for (const kind of ['pointerdown', 'keydown']) w.addEventListener(kind, (e) => { if (e.isTrusted) goingTo = ''; }, true);
+      // (A second PDF comes by the file picker or by a drop.)
+      const second = (files) => {
+        if (info.prefix === 'pdfcraft' && [...(files || [])].some((f) => /\.pdf$/i.test(f.name))) {
+          manyPdf = true;
+          place();
+        }
+      };
+      w.addEventListener('change', (e) => second(e.target && e.target.files), true);
+      w.addEventListener('drop', (e) => second(e.dataTransfer && e.dataTransfer.files), true);
+      setInterval(lookAtEditor, 400);
       opened = true;
       // (Behind the waiting picture: the editor takes Fileflop's colours and says where its row is free.)
       await new Promise((go) => setTimeout(go, 600));
@@ -1165,6 +1263,11 @@
     return name.slice(0, name.length - m[1].length) + to;
   }
 
+  /** A save of another file than the draft's, opened inside the editor. */
+  function isOther(name) {
+    return manyPdf && !!name && String(name).split(/[\\/]/).pop() !== (current.handed || current.name);
+  }
+
   async function takeSave(m) {
     let bytes = m.bytes;
     if (bytes instanceof ArrayBuffer) {
@@ -1173,7 +1276,7 @@
       return;
     }
     const given = String(m.name || '').split(/[\\/]/).pop().trim() || current.name;
-    if (draft) {
+    if (draft && !isOther(given)) {
       await saveDraft(m, bytes, given, askedAt);
       return;
     }
@@ -1192,6 +1295,7 @@
     const target = isDoc ? current.name : name;
     let how;
     let root = current.root;
+    // (Beside the new file's folder, for another file opened inside a new one's editor.)
     let dir = current.dir;
     if (viewing) {
       // Opened to look at: a save is a change of mind, so it is asked about once.
@@ -1234,6 +1338,7 @@
             showFile();
             sayOpen(false);
           }
+          if (becomesDoc && goingTo) return goOn();
           toEditor({ type: info.prefix + ':saved', name: s.name });
           // (An export or another file of the editor's: a file of its own beside the one being edited.)
           if (!becomesDoc && how === 'new') toast('Saved "' + s.name + '" beside it');
@@ -1263,6 +1368,7 @@
             ]);
           }
           if (pick === 'cancel') {
+            goingTo = '';
             failed = true;
             return;
           }
@@ -1270,6 +1376,7 @@
           continue;
         }
         failed = true;
+        goingTo = '';
         setState();
         const pick = await ask('Not saved', answer.error, [
           { key: 'download', text: 'Download it' },
@@ -1300,7 +1407,7 @@
       case 'save': {
         answered = Date.now();
         // (Asked for to keep the work, or the person's own?)
-        const kept_ = draft && expected && m.export !== true && m.saveAs !== true && m.bytes ? expected : null;
+        const kept_ = draft && expected && m.export !== true && m.saveAs !== true && m.bytes && !isOther(m.name) ? expected : null;
         if (kept_) {
           storing++;
           arrived();
@@ -1341,6 +1448,12 @@
   let slowTimer = 0;
 
   async function start() {
+    // (Fileflop's own logo in the theme's colours; "Like the system" has one for a dark one.)
+    if (matchMedia('(prefers-color-scheme: dark)').matches) {
+      for (const img of document.querySelectorAll('img.logo')) {
+        if (img.getAttribute('src') === '/edit/logo.png') img.src = '/edit/logo.png?dark=1';
+      }
+    }
     setState();
     const root = params.get('root') || '';
     const path = params.get('path') || '';
@@ -1379,7 +1492,6 @@
       changed = !!draft.changed;
       $('save').textContent = say('Save as…');
       $('save').hidden = !draft.may_save;
-      $('save').addEventListener('click', personSaves);
       setInterval(() => { if (draft) keeper(); }, 700);
       document.addEventListener('visibilitychange', () => { if (document.hidden) keepNow(); });
     } else {
@@ -1387,6 +1499,7 @@
     }
     if (info.handed && info.handed !== info.name) current.handed = info.handed;
     if (!draft) $('save').textContent = say('Save');
+    $('save').addEventListener('click', personSaves);
     $('edit').textContent = say('Edit');
     maySave = info.may_save;
     showFile();
@@ -1440,9 +1553,9 @@
 
   // (Save pressed while this page has the keys, not the editor: the editor's Save, not the browser's.)
   document.addEventListener('keydown', (e) => {
-    if (!draft || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
+    if (!info || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
     e.preventDefault();
-    if (!asking && opened && !e.repeat) personSaves();
+    if (!asking && opened && !e.repeat && canAsk()) personSaves();
   });
 
   for (const id of ['back', 'folder']) {

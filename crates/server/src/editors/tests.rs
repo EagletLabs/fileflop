@@ -736,3 +736,13 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     assert!(!disk.join("Writing/mine.excalidraw").exists());
     assert_eq!(ask(port, "POST", "/api/share", &with, format!(r#"{{"End":{{"id":"{id}"}}}}"#).as_bytes()).0, 200);
 }
+
+#[test]
+fn the_edit_page_has_a_logo_for_every_theme() {
+    let night = logo_tile("fileflop-night", false);
+    for theme in themes::THEMES.iter().map(|t| t.id).chain(["fileflop-day"]) {
+        assert_ne!(logo_tile(theme, false), night, "{theme} has no tile of its own");
+    }
+    assert_eq!(logo_tile("auto", false), logo_tile("sand", false));
+    assert_eq!(logo_tile("", true), logo_tile("ember", false));
+}

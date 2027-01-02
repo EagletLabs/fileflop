@@ -503,10 +503,12 @@ fn edit_html(app: &App) -> String {
     for address in ["/favicon.svg", "/favicon.ico"] {
         html = html.replace(&format!("\"{address}\""), &format!("\"{address}?v={}\"", looks.tab_icon_mark()));
     }
-    // This Fileflop's own name and picture, as in the page's corner.
-    if looks.picture > 0 {
-        html = html.replace("src=\"/logo.png\"", &format!("src=\"/api/looks/picture?v={}\"", looks.picture));
-    }
+    // This Fileflop's own name and picture, as in the page's corner; its own logo in the theme's colours.
+    let picture = match looks.picture {
+        0 => "/edit/logo.png".to_string(),
+        n => format!("/api/looks/picture?v={n}"),
+    };
+    html = html.replace("src=\"/logo.png\"", &format!("src=\"{picture}\""));
     let name = looks.name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     html = html.replace("id=\"brand\">Fileflop<", &format!("id=\"brand\">{name}<")).replace("aria-label=\"Fileflop\"", &format!("aria-label=\"{name}\""));
     if looks.tab_icon == "logo" {
@@ -524,6 +526,12 @@ fn edit_html(app: &App) -> String {
 pub fn page(req: Request, app: &App, path: &str) {
     if let Err(a) = crate::control::editing_on(app) {
         return http::respond(req, a.with_header(header("Content-Security-Policy", EDIT_POLICY)));
+    }
+    if path == "/edit/logo.png" {
+        let dark = req.url().ends_with("?dark=1");
+        let tile = logo_tile(&chosen_theme(app, &req), dark).to_vec();
+        let r = Response::from_data(tile).with_header(header("Content-Type", "image/png")).with_header(header("Cache-Control", "no-cache"));
+        return http::respond(req, r);
     }
     let (body, kind, cache) = match path {
         "/edit" => (edit_html(app), "text/html; charset=utf-8", "no-cache"),
@@ -616,12 +624,31 @@ impl Look {
     }
 }
 
+/// The person's theme; the server's default one when theirs is "Like the system".
+fn chosen_theme(app: &App, req: &Request) -> String {
+    let mine = http::signed_in(app, req).map(|u| store::load_prefs(&u.id).theme).unwrap_or_default();
+    if mine.is_empty() || mine == "auto" { app.settings.lock().unwrap().theme.clone() } else { mine }
+}
+
+/// Fileflop's logo in the colours of a theme, as the page has it (the web's brand.rs); "Like the system" (and
+/// anything unknown) has Sand's, or Ember's for a browser that is dark.
+fn logo_tile(theme: &str, dark: bool) -> &'static [u8] {
+    macro_rules! tiles {
+        ($($id:literal)*) => {
+            match theme {
+                $($id => include_bytes!(concat!("../../../assets/brand/", $id, "/app-icon-192.png")),)*
+                _ if dark => include_bytes!("../../../assets/brand/ember/app-icon-192.png"),
+                _ => include_bytes!("../../../assets/brand/sand/app-icon-192.png"),
+            }
+        };
+    }
+    tiles!("abyss" "dark" "dune" "ember" "evergreen" "fileflop-day" "fileflop-night" "graphite" "harbour" "indigo" "ink" "light" "moss" "porcelain" "sage" "sand" "stone")
+}
+
 /// The person's theme as the framing page's colours (the server's default theme when theirs is "Like the
 /// system"); like the system (Sand or Ember), when neither chose one or nobody is signed in.
 fn theme_css(app: &App, req: &Request) -> String {
-    let mine = http::signed_in(app, req).map(|u| store::load_prefs(&u.id).theme).unwrap_or_default();
-    let chosen = if mine.is_empty() || mine == "auto" { app.settings.lock().unwrap().theme.clone() } else { mine };
-    match Look::named(&chosen) {
+    match Look::named(&chosen_theme(app, req)) {
         Some(look) => look.css(),
         None => {
             let light = Look::named("sand").unwrap_or_else(|| Look::own(false));

@@ -746,7 +746,7 @@ pub(crate) fn handle(req: Request, app: &Arc<App>) {
         "/oidc/start" => provider_start(req, app),
         "/oidc/callback" => provider_back(req, app),
         // "Edit in …": the framing page and the editors' own files (editors.rs).
-        "/edit" | "/edit/edit.js" | "/edit/edit.css" | "/edit/theme.css" => crate::editors::page(req, app, &path),
+        "/edit" | "/edit/edit.js" | "/edit/edit.css" | "/edit/theme.css" | "/edit/logo.png" => crate::editors::page(req, app, &path),
         p if p.starts_with("/editors/") => crate::editors::serve(req, app),
         p => page_file(req, app, p.trim_start_matches('/')),
     }
