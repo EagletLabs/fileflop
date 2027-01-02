@@ -353,7 +353,7 @@ impl FileflopApp {
         ui.add_space(10.0);
         self.side_list_card(ui);
         ui.add_space(10.0);
-        if self.server_settings().pads {
+        if self.may().pad {
             self.pads_card(ui);
             ui.add_space(10.0);
         }
