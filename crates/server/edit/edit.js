@@ -1099,6 +1099,7 @@
 
   /** The logo: back to Fileflop, asking first when something would be lost. */
   async function leave(href) {
+    if (asking) return;
     goingTo = '';
     if (draft && unkept()) {
       await keepNow();
