@@ -240,16 +240,31 @@ pub(crate) fn naming(temp: &str, path: &str) {
     });
 }
 
-/// Whether a send that was stopped between giving a file its name and hearing of it did arrive: the temporary
-/// name is gone and `path` holds a file of `size` bytes. In a bucket: the object at `path` carries the mark
-/// `temp`. An error: the bucket can't be asked now, so it isn't known.
+/// Whether the file a send named `path` from the temporary name `temp` (in a bucket: with the mark `temp`) is
+/// there. An error: the storage couldn't be reached or asked, which says nothing either way.
 pub fn arrived(m: &Mount, temp: &str, path: &str, size: u64) -> Result<bool, String> {
     if m.kind == MountKind::S3 {
         return s3::arrived(&m.s3, path, temp, size);
     }
-    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let temp = temp.rsplit('/').next().unwrap_or(temp);
-    Ok(list_stored(m, dir).is_ok_and(|all| !all.iter().any(|e| e.name == temp) && all.iter().any(|e| e.name == name && !e.is_dir && e.size == size)))
+    if there(m, temp)? {
+        return Ok(false);
+    }
+    Ok(match m.kind {
+        MountKind::Ftp => ftp::size_of(&m.ftp, path)? == Some(size),
+        _ => {
+            let (dir, name) = split(path);
+            there(m, path)? && list_stored(m, dir)?.iter().any(|e| e.name == name && !e.is_dir && e.size == size)
+        }
+    })
+}
+
+/// Whether there is something of that path on FTP or SMB storage.
+pub fn there(m: &Mount, path: &str) -> Result<bool, String> {
+    match m.kind {
+        MountKind::Ftp => ftp::there(&m.ftp, path),
+        MountKind::Smb => smb::there(&m.smb, path),
+        _ => Ok(false),
+    }
 }
 
 /// Sends a local file into the folder `dir` under `name`, or when that is taken under the next free one
@@ -517,8 +532,13 @@ impl Temporary {
     /// that can't be done now, the note stays and it is tried again later. Gives the words for a file the
     /// server won't let go of.
     fn done(self, m: &Mount, renamed: bool) -> Option<String> {
+        // (One that was there to be removed never got its name: nothing of this send is to be looked for.)
+        let unnamed = !renamed && there(m, &self.path) == Ok(true);
         let removed = if renamed { Ok(true) } else { discard(m, &self.path) };
         if removed == Ok(true) {
+            if unnamed {
+                naming("", "");
+            }
             let _ = std::fs::remove_file(&self.note);
             return None;
         }
@@ -583,28 +603,6 @@ pub fn settle(m: &Mount, note: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// What is under `path` after a send straight to that name, of a file of `size` bytes, that was stopped or
-/// broke off.
-#[derive(Debug, PartialEq)]
-pub enum Direct {
-    /// All of it: it arrived.
-    Whole,
-    /// Nothing of this send: none was there, its part was removed, or something bigger has the name.
-    Nothing,
-    /// Part of it, which this account may not remove.
-    Half,
-}
-
-pub fn direct_left(m: &Mount, path: &str, size: u64) -> Result<Direct, String> {
-    let (dir, name) = split(path);
-    let stored = list_stored(m, dir)?;
-    Ok(match stored.iter().find(|e| e.name == name && !e.is_dir) {
-        Some(e) if e.size == size => Direct::Whole,
-        Some(e) if e.size < size && !discard(m, path)? => Direct::Half,
-        _ => Direct::Nothing,
-    })
 }
 
 static AGAIN: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
@@ -694,7 +692,15 @@ pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
         }
         let settled = m.is_none_or(|m| match &left.upload {
             Some(upload) => m.kind == MountKind::S3 && s3::abort(&m.s3, &left.path, upload).is_ok(),
-            None => discard(&m, &left.path) == Ok(true),
+            None => {
+                let unnamed = there(&m, &left.path) == Ok(true);
+                let gone = discard(&m, &left.path) == Ok(true);
+                // (An upload in pieces that waits to ask after it: it never got its name.)
+                if gone && unnamed {
+                    crate::upload_pieces::never_named(&left.mount, &left.path);
+                }
+                gone
+            }
         });
         if settled && std::fs::remove_file(&note).is_ok() {
             gone += 1;

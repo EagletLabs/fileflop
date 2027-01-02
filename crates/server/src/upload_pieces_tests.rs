@@ -497,6 +497,12 @@ fn uploads_in_pieces_never_fill_the_disk_and_one_left_alone_holds_no_room() {
     // Never into what is kept free, also while pieces come.
     DISK.set(Some((100 * MB, 1000 * MB)));
     assert_eq!(piece(3), Err(507));
+    // Left alone and then without room: said that what was sent stays.
+    age();
+    let refused = add(&app, &alice, &first.id, 3, Some(3), &mut &b"abc"[..]).map(|_| ()).unwrap_err();
+    let mut words = String::new();
+    refused.into_reader().read_to_string(&mut words).unwrap();
+    assert!(words.contains("What was sent is kept."), "{words}");
     assert!(cancel(&alice, &first.id).is_ok());
     DISK.set(None);
     let _ = std::fs::remove_dir_all(&d);
@@ -577,26 +583,67 @@ fn a_send_that_failed_as_the_file_got_its_name_is_made_again_though_another_has_
     let _ = std::fs::remove_dir_all(&d);
 }
 
+// A send straight to a name was stopped. Whatever has that name at the next try is never removed, replaced or
+// taken for ours: another's smaller file, one still on its way (so far smaller), a smaller version put there after
+// the half was cleared away, one of the same size, our own half.
 #[test]
-fn half_a_file_a_stopped_server_left_under_its_name_is_removed_or_said_to_be_there() {
+fn a_later_try_never_touches_what_has_the_name_and_sends_beside_it() {
     use crate::accounts::MountKind;
+    let ours: &[u8] = b"all of the file";
+    let others: [(&str, &[u8]); 4] = [("smaller", b"theirs"), ("same size", b"others' of 15 b"), ("bigger", b"theirs, and longer than ours"), ("our half", b"all of")];
     for may_delete in [true, false] {
-        let server = if may_delete { crate::ftp::tests::StandIn::start() } else { crate::ftp::tests::StandIn::upload_only() };
-        let (d, app, alice) = with_storage(&format!("pieces-half-{may_delete}"), storage(MountKind::Ftp, server.port()));
-        let id = all_here(&app, &alice, b"all of the file");
-        std::fs::write(server.dir().join("named.bin"), b"all of").unwrap();
-        crate::upload_pieces::test_naming(&id, "", "named.bin");
-        let said = passed_on(&app, &alice, &id).unwrap();
-        let read = |name: &str| std::fs::read(server.dir().join(name)).ok();
-        if may_delete {
-            assert!(!said.contains("half"), "{said}");
-            assert_eq!((read("named.bin"), read("named (2).bin")), (Some(b"all of the file".to_vec()), None));
-        } else {
-            assert!(said.contains("named (2).bin") && said.contains("A half file \"named.bin\" is left"), "{said}");
-            assert_eq!(read("named (2).bin"), Some(b"all of the file".to_vec()));
+        for (case, there) in others {
+            let server = if may_delete { crate::ftp::tests::StandIn::start() } else { crate::ftp::tests::StandIn::upload_only() };
+            let (d, app, alice) = with_storage(&format!("pieces-kept-{may_delete}-{}", there.len()), storage(MountKind::Ftp, server.port()));
+            let id = all_here(&app, &alice, ours);
+            std::fs::write(server.dir().join("named.bin"), there).unwrap();
+            crate::upload_pieces::test_naming(&id, "", "named.bin");
+            let told = crate::upload_pieces::left_behind(&app, &alice, &id).unwrap_or_default();
+            assert!(told.contains("A file \"named.bin\" is there; it may be half of this upload."), "Cancel: {told}");
+            let said = passed_on(&app, &alice, &id).unwrap();
+            let read = |name: &str| std::fs::read(server.dir().join(name)).ok();
+            assert_eq!(read("named.bin").as_deref(), Some(there), "{case}, may delete {may_delete}");
+            assert_eq!(read("named (2).bin").as_deref(), Some(ours), "{case}, may delete {may_delete}");
+            assert!(said.contains("named (2).bin") && said.contains("A file \"named.bin\" is there; it may be half"), "{said}");
+            assert!(!crate::store::parts_dir().join(&alice.id).join(&id).exists(), "dropped once it arrived");
+            let _ = std::fs::remove_dir_all(&d);
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+#[test]
+fn a_send_whose_storage_is_away_keeps_its_note_and_is_not_made_twice() {
+    use crate::accounts::MountKind;
+    // The rename was done, its answer lost, and the server can't be reached for a while.
+    let (server, away) = crate::ftp::tests::StandIn::rename_answer_lost();
+    let (d, app, alice) = with_storage("pieces-away", storage(MountKind::Ftp, server.port()));
+    let id = all_here(&app, &alice, b"one and only one");
+    passed_on(&app, &alice, &id).unwrap_err();
+    assert!(server.dir().join("named.bin").exists(), "the rename was done");
+    // Still away at the next try (as after a kill with the storage gone).
+    passed_on(&app, &alice, &id).unwrap_err();
+    away.store(false, std::sync::atomic::Ordering::SeqCst);
+    let said = passed_on(&app, &alice, &id).unwrap();
+    assert!(said.contains("\"named.bin\""), "{said}");
+    assert!(!server.dir().join("named (2).bin").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_folder_that_is_gone_is_an_answer_and_not_a_failed_look_up() {
+    let server = crate::ftp::tests::StandIn::start();
+    let m = storage(crate::accounts::MountKind::Ftp, server.port());
+    assert_eq!(crate::remote::arrived(&m, "gone/fileflop-unfinished-x.part", "gone/named.bin", 3), Ok(false));
+}
+
+#[test]
+fn the_first_upload_on_a_fresh_data_folder_is_checked_against_the_disk() {
+    use crate::upload_pieces::{begin, Ask, ONTO};
+    let (d, app, alice) = with_storage("pieces-fresh", storage(crate::accounts::MountKind::Ftp, 1));
+    assert!(!crate::store::parts_dir().exists());
+    let ask = Ask { root: format!("{ONTO}pieces-fresh"), name: "huge.bin".into(), size: u64::MAX / 4, ..Default::default() };
+    assert_eq!(begin(&app, &alice, ask).map(|_| ()).map_err(|a| a.status_code().0), Err(507));
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -632,5 +679,24 @@ fn a_file_another_put_there_as_a_send_was_refused_is_never_removed() {
     assert!(!first.is_empty(), "the other's file stays after the failed send");
     passed_on(&app, &alice, &id).unwrap_err();
     assert!(first.iter().all(|n| there().contains(n)), "and after the next try: {:?}", there());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_temporary_file_the_cleaning_removed_never_got_its_name() {
+    let server = crate::ftp::tests::StandIn::start();
+    let (d, app, alice) = with_storage("pieces-cleaned", storage(crate::accounts::MountKind::Ftp, server.port()));
+    let id = all_here(&app, &alice, b"mine, 14 bytes");
+    let m = app.accounts.lock().unwrap().mounts[0].clone();
+    // A stopped send left its temporary file, which the cleaning removes hours later; another's file of the
+    // same size has the name by then.
+    let temp = crate::remote::test_left(&m, Duration::from_secs(4 * 60 * 60));
+    std::fs::write(server.dir().join(&temp), b"mine, 14 bytes").unwrap();
+    crate::upload_pieces::test_naming(&id, &temp, "named.bin");
+    std::fs::write(server.dir().join("named.bin"), b"another's file").unwrap();
+    crate::remote::clean_left(|of| (of == m.id).then(|| m.clone()));
+    assert!(!server.dir().join(&temp).exists());
+    let said = passed_on(&app, &alice, &id).unwrap();
+    assert!(said.contains("named (2).bin"), "{said}");
     let _ = std::fs::remove_dir_all(&d);
 }

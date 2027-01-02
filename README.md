@@ -688,7 +688,9 @@ and SMB storage a file arrives under a temporary name (`fileflop-unfinished-….
 its own name only when it is whole. An FTP account that may not rename gets files sent straight to their own name
 (asked again after a day, or 30 days where a try leaves a file behind),
 so there a send that breaks off can leave half a file if the account may not remove it either; Fileflop says so, and
-names a temporary file it could not remove. What a stop or a lost connection leaves under a temporary name is removed
+names a temporary file it could not remove. Where a send straight to its own name was stopped, the next try never
+removes or replaces what is under that name: it may be someone else's. The file goes up beside it, and Fileflop says
+that the other may be half of it. What a stop or a lost connection leaves under a temporary name is removed
 at once when possible, else by a later hourly clean-up once it is a few hours old. Names of the temporary form are
 refused for uploads and renames. A big file goes to an S3 bucket in parts; what a stopped server left of such an
 upload is aborted by the same clean-up (at once when the upload is cancelled, given up or sent again). A server
@@ -785,7 +787,7 @@ this each page keeps one connection to the server open (`/api/events`). A proxy 
 that answer on as it comes (no buffering) and not cut it within half a minute; if it can't, the page looks again
 by itself every half minute. Fileflop runs as one server: two copies behind one address wouldn't tell each other.
 Uploads are big requests: a proxy must let `/api/upload`, `/api/upload/piece` (pieces up to 16 MB), `/api/remote/upload`,
-`/api/edit/save` and `/api/text/save` (a drawing with pictures) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
+`/api/edit/save`, `/api/text/save` (a drawing with pictures) and `/mcp/upload` (agents) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
 
 **Audit log access.** Only Admins have access by default. In Control panel → Users or Groups, an Admin can
 turn on “Allow viewing the audit log” for a person or group. A direct grant or any group grant is enough.
