@@ -742,7 +742,8 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, mut no
         sent: passed,
         naming: Box::new(move |temp, path| {
             let mut kept = kept.borrow_mut();
-            kept.naming = Some((temp.to_string(), path.to_string()));
+            // (No path: what was noted is taken back.)
+            kept.naming = (!path.is_empty()).then(|| (temp.to_string(), path.to_string()));
             let _ = crate::store::write_own_json(&at, &*kept);
         }),
         multipart: Box::new(move |name| {
@@ -758,10 +759,8 @@ fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, mut no
     // the file is there after all. (A bucket's object carries a mark of its own, so its note can't mistake.)
     if sent.is_err() && m.kind != crate::accounts::MountKind::S3 {
         let mut kept = after.borrow_mut();
-        let gone = kept.naming.as_ref().is_some_and(|(temp, path)| match temp.is_empty() {
-            true => crate::remote::direct_left(m, path, stored).is_ok_and(|left| left != crate::remote::Direct::Whole),
-            false => crate::remote::arrived(m, temp, path, stored) == Ok(false),
-        });
+        // (A send straight to the name takes its note back itself; nothing is removed here.)
+        let gone = kept.naming.as_ref().is_some_and(|(temp, path)| !temp.is_empty() && crate::remote::arrived(m, temp, path, stored) == Ok(false));
         if gone {
             kept.naming = None;
             let _ = crate::store::write_own_json(&note_path(&dir, id), &*kept);

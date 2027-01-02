@@ -616,3 +616,21 @@ fn a_bucket_whose_key_may_not_abort_takes_the_file_all_the_same() {
     assert!(said.contains("named.bin"), "{said}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_file_another_put_there_as_a_send_was_refused_is_never_removed() {
+    let server = crate::ftp::tests::StandIn::refuses_direct();
+    let (d, app, alice) = with_storage("pieces-foreign", storage(crate::accounts::MountKind::Ftp, server.port()));
+    let id = all_here(&app, &alice, b"all of a file that is longer than another's");
+    let there = || {
+        let mut all: Vec<_> = std::fs::read_dir(server.dir()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("named")).collect();
+        all.sort();
+        all
+    };
+    passed_on(&app, &alice, &id).unwrap_err();
+    let first = there();
+    assert!(!first.is_empty(), "the other's file stays after the failed send");
+    passed_on(&app, &alice, &id).unwrap_err();
+    assert!(first.iter().all(|n| there().contains(n)), "and after the next try: {:?}", there());
+    let _ = std::fs::remove_dir_all(&d);
+}
