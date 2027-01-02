@@ -39,6 +39,21 @@ use web_time::{Duration, Instant};
 /// What the server says of a temporary file it could not remove (`remote.rs`).
 const LEFT_THERE: &str = " could not be removed from the server";
 
+/// The end of what the server says of a name that may hold half of an upload (`may_be_half` there).
+const HALF_THERE: &str = "\" is there; it may be half of this upload.";
+
+/// The server's words with that sentence in the person's language.
+fn in_my_words(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(end) = rest.find(HALF_THERE) {
+        let Some(start) = rest[..end].rfind("A file \"") else { break };
+        out.push_str(&rest[..start]);
+        out.push_str(&tf("A file \"{name}\" is there; it may be half of this upload.", &[("name", &&rest[start + "A file \"".len()..end])]));
+        rest = &rest[end + HALF_THERE.len()..];
+    }
+    out + rest
+}
+
 /// Files of one batch on their way at the same time,
 const AT_ONCE: usize = 3;
 /// and when none of them is bigger than `SMALL`. (A browser talks to one server over six connections at most:
@@ -428,7 +443,7 @@ impl Chain {
             s.stop();
         }
         if let Some(id) = self.plan.id.clone().or_else(|| self.last_id.clone()) {
-            forget(&id);
+            forget(&id, &self.later);
         }
     }
 
@@ -438,13 +453,19 @@ impl Chain {
     }
 }
 
-/// Tells the server to forget an upload in pieces (Cancel).
-fn forget(id: &str) {
+/// Tells the server to forget an upload in pieces (Cancel). It may answer with something to be said: half a
+/// file a stopped send left behind.
+fn forget(id: &str, later: &Later) {
     #[cfg(test)]
     FORGOTTEN.with(|f| f.borrow_mut().push(id.to_string()));
     let url = net::url("/api/upload/drop", &[("id", id)]);
+    let later = later.clone();
     net::spawn(async move {
-        let _ = net::fetch("POST", &url, Body::Empty).await;
+        if let Ok((200, bytes)) = net::fetch("POST", &url, Body::Empty).await {
+            if let Ok(Some(left)) = serde_json::from_slice::<Option<String>>(&bytes) {
+                later(Box::new(move |app: &mut FileflopApp| app.toast(in_my_words(&left))));
+            }
+        }
     });
 }
 
@@ -601,7 +622,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
         // (Cancelled while `start` was on its way: what the server made for it goes too.)
         if let (Asked::Start, Ok((200, b))) = (asked, &answer) {
             if let Ok(h) = serde_json::from_slice::<Held>(b) {
-                forget(&h.id);
+                forget(&h.id, &ch.later);
             }
         }
         return;
@@ -618,7 +639,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
     // A piece that added nothing: the file is shorter now than when it was chosen (changed on the computer).
     if let (Asked::Piece(at), Heard::Held(h)) = (asked, &what) {
         if h.have <= at {
-            forget(&h.id);
+            forget(&h.id, &ch.later);
             let done = ch.done.take();
             ch.now_is(None);
             drop(ch);
@@ -1290,6 +1311,7 @@ impl FileflopApp {
         // (409 is also what the page says itself of a file it can't read any more.)
         let refused = matches!(answer, Ok((400..=408 | 410..=428 | 430..=499 | 507, _)));
         let (signed_out, result) = crate::app::answer_of(answer);
+        let result = result.map_err(|why| in_my_words(&why));
         let Some(b) = self.uploads.find(id) else { return };
         {
             let mut line = b.line.borrow_mut();
@@ -1334,9 +1356,9 @@ impl FileflopApp {
                 let counts = b.after != After::Remote;
                 let mut left = None;
                 if one {
-                    b.said = said;
+                    b.said = said.map(|text| in_my_words(&text));
                 } else {
-                    left = said.filter(|text| text.contains(LEFT_THERE));
+                    left = said.filter(|text| text.contains(LEFT_THERE) || text.contains(HALF_THERE)).map(|text| in_my_words(&text));
                 }
                 if counts {
                     self.uploads.arrived += 1;
@@ -1433,12 +1455,16 @@ impl FileflopApp {
     pub fn dismiss_upload(&mut self, id: u64) {
         let Some(at) = self.uploads.batches.iter().position(|b| b.id == id) else { return };
         let gone = self.uploads.batches.remove(at);
+        let later: Later = {
+            let l = self.later();
+            Rc::new(move |job| l(job))
+        };
         for its in &gone.unfinished {
             let sent_again = self.uploads.batches.iter().any(|b| {
                 b.line.borrow().chains.iter().any(|(_, c)| c.borrow().plan.id.as_deref() == Some(its) || c.borrow().last_id.as_deref() == Some(its))
             });
             if !sent_again {
-                forget(its);
+                forget(its, &later);
             }
         }
     }
@@ -2668,6 +2694,20 @@ mod tests {
         FORGOTTEN.with(|f| f.borrow_mut().clear());
         app.dismiss_upload(1);
         assert!(FORGOTTEN.with(|f| f.borrow().is_empty()));
+    }
+
+    #[test]
+    fn a_name_that_may_hold_half_of_an_upload_is_said() {
+        let text = "Sent \"a (2)\" to the server. A file \"a\" is there; it may be half of this upload. A file \"b\" is there; it may be half of this upload.";
+        assert_eq!(in_my_words(text), text, "English as the server says it");
+        let mut app = signed_in();
+        let mut b = batch(&[10, 20]);
+        b.states = vec![State::Sending, State::Sending];
+        let id = b.id;
+        app.uploads.batches.push(b);
+        let said = serde_json::to_vec(&fileflop_shared::api::OpResult { text: text.into(), problems: Vec::new(), select: Vec::new(), meta: Default::default() }).unwrap();
+        app.upload_done(id, 0, Ok((200, said)));
+        assert!(app.toasts.iter().any(|t| t.text == text), "also in a batch of several");
     }
 
     #[test]

@@ -320,6 +320,36 @@ fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File, took: &mut dyn Fn
 
 /// Removes what a send left. True: nothing is there (any more); false: the server won't remove it; an error:
 /// it couldn't be asked.
+/// How big the file of that path is; None when there is none. An error: the server couldn't be reached or asked.
+/// (A folder that is gone holds no file.)
+pub fn size_of(target: &Target, path: &str) -> Result<Option<u64>, String> {
+    let item = item_path(target, path)?;
+    session(target, |ftp| {
+        let no = said_no("The FTP server could not say how big that file is.");
+        match ftp.size(&item) {
+            Ok(size) => Ok(Some(size as u64)),
+            Err(FtpError::UnexpectedResponse(_)) => {
+                if !taken(ftp, &item)? {
+                    return Ok(None);
+                }
+                // (A server without SIZE, or a folder of that name.)
+                let (folder, name) = item.rsplit_once('/').map(|(f, n)| (if f.is_empty() { "/" } else { f }, n)).unwrap_or((".", item.as_str()));
+                let home = ftp.pwd().map_err(&no)?;
+                let size = read_folder(ftp, folder)?.iter().find(|l| l.name == name && !l.is_dir).map(|l| l.size);
+                ftp.cwd(home.as_str()).map_err(&no)?;
+                Ok(size)
+            }
+            Err(error) => Err(no(error)),
+        }
+    })
+}
+
+/// Whether there is a file or folder of that path.
+pub fn there(target: &Target, path: &str) -> Result<bool, String> {
+    let item = item_path(target, path)?;
+    session(target, |ftp| taken(ftp, &item))
+}
+
 pub fn discard(target: &Target, path: &str) -> Result<bool, String> {
     discard_item(target, &item_path(target, path)?)
 }
@@ -826,6 +856,13 @@ pub(crate) mod tests {
         pub(crate) fn start() -> StandIn {
             StandIn(Server::start(Setup::new(Feat::Mlsd)))
         }
+        /// One that renames, loses the answer and then can't be reached, until the flag is cleared.
+        pub(crate) fn rename_answer_lost() -> (StandIn, Arc<AtomicBool>) {
+            let mut setup = Setup::new(Feat::Mlsd);
+            (setup.lose_rename, setup.then_away) = (true, true);
+            let away = setup.away.clone();
+            (StandIn(Server::start(setup)), away)
+        }
         /// One whose first rename fails.
         pub(crate) fn naming_fails_once() -> StandIn {
             let setup = Setup::new(Feat::Mlsd);
@@ -948,6 +985,9 @@ pub(crate) mod tests {
         /// One RNFR is refused; with `vanish` the file is taken away just then.
         refuse_once: Arc<AtomicBool>,
         vanish: bool,
+        /// With `lose_rename`: after it, connections are closed at once for as long as `away` says so.
+        then_away: bool,
+        away: Arc<AtomicBool>,
         /// One RNFR or RNTO is refused for the moment.
         busy_once: Arc<AtomicBool>,
         /// A STOR to a name that isn't a temporary one: refused just as something else puts a file there, or
@@ -958,7 +998,7 @@ pub(crate) mod tests {
 
     impl Setup {
         fn new(feat: Feat) -> Setup {
-            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false, refuse_once: Default::default(), vanish: false, busy_once: Default::default(), refuse_direct: false, break_direct: false }
+            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false, refuse_once: Default::default(), vanish: false, then_away: false, away: Default::default(), busy_once: Default::default(), refuse_direct: false, break_direct: false }
         }
     }
 
@@ -990,6 +1030,9 @@ pub(crate) mod tests {
                             break;
                         }
                         let Ok(control) = control else { continue };
+                        if setup.away.load(Ordering::SeqCst) {
+                            continue;
+                        }
                         let session = Session {
                             control,
                             root: root.clone(),
@@ -1210,6 +1253,7 @@ pub(crate) mod tests {
                         if !parts.is_empty() && fs::rename(&from, &to).is_ok() =>
                     {
                         if self.setup.lose_rename {
+                            self.setup.away.store(self.setup.then_away, std::sync::atomic::Ordering::SeqCst);
                             return false;
                         }
                         self.say("250 Renamed")

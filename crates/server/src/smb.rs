@@ -289,6 +289,12 @@ fn renamed(t: &Target, temp: &str, item: &str) -> bool {
     Conn::open(t).is_ok_and(|c| c.there(temp) == Ok(false) && c.there(item) == Ok(true))
 }
 
+/// Whether there is a file or folder of that path; false also where its folder is gone.
+pub fn there(t: &Target, path: &str) -> Result<bool, String> {
+    let item = item_path(t, path)?;
+    Conn::open(t)?.there(&item)
+}
+
 /// Removes what a send left under a temporary name. True: nothing is there (any more); false: the server won't
 /// remove it; an error: it couldn't be asked.
 pub fn discard(t: &Target, path: &str) -> Result<bool, String> {
