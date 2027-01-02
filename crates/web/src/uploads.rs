@@ -42,11 +42,16 @@ const HALF_THERE: &str = "\" is there; it may be half of this upload.";
 
 /// The server's words with that sentence in the person's language.
 fn in_my_words(text: &str) -> String {
+    half_said(text, |name| tf("A file \"{name}\" is there; it may be half of this upload.", &[("name", &name)]))
+}
+
+/// `text` with each of those sentences replaced by what `say` gives for its name.
+fn half_said(text: &str, say: impl Fn(&str) -> String) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(end) = rest.find(HALF_THERE) {
         let Some(start) = rest[..end].rfind("A file \"") else { break };
         out.push_str(&rest[..start]);
-        out.push_str(&tf("A file \"{name}\" is there; it may be half of this upload.", &[("name", &&rest[start + "A file \"".len()..end])]));
+        out.push_str(&say(&rest[start + "A file \"".len()..end]));
         rest = &rest[end + HALF_THERE.len()..];
     }
     out + rest
@@ -2139,6 +2144,13 @@ mod tests {
     fn a_name_that_may_hold_half_of_an_upload_is_said() {
         let text = "Sent \"a (2)\" to the server. A file \"a\" is there; it may be half of this upload. A file \"b\" is there; it may be half of this upload.";
         assert_eq!(in_my_words(text), text, "English as the server says it");
+        // (German by the table, not by the page's language, which all tests share.)
+        let table = crate::lang::table();
+        let german = half_said(text, |name| {
+            let words = fileflop_shared::words::translate(&table, 2, "A file \"{name}\" is there; it may be half of this upload.").unwrap();
+            words.replace("{name}", name)
+        });
+        assert_eq!(german, "Sent \"a (2)\" to the server. Eine Datei „a“ ist vorhanden; sie kann die Hälfte dieses Uploads sein. Eine Datei „b“ ist vorhanden; sie kann die Hälfte dieses Uploads sein.");
         let mut app = signed_in();
         let mut b = batch(&[10, 20]);
         b.states = vec![State::Sending, State::Sending];
