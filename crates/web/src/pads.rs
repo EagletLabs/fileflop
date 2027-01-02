@@ -68,6 +68,7 @@ pub enum PasteTrouble {
 
 /// The selection that was last copied by being selected: a right-click inside it, with that same text on
 /// the clipboard, changes nothing (pasting it into its own middle would only double it).
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 struct Copied {
     pad: String,
     mark: u64,
