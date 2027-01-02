@@ -70,7 +70,7 @@
       "type": "boolean"
      },
      "style": {
-      "description": "Table style name (default GridTable1Light)",
+      "description": "Table style name (GridTable1Light if present, otherwise the standard insert-table style)",
       "type": "string"
      },
      "values": {

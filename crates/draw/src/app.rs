@@ -34,6 +34,8 @@ use std::sync::Arc;
 pub enum Out {
     Save,
     Close,
+    /// The logo: close and go to where the file is.
+    Home,
     /// Choose a picture; it comes back with `insert_picture`.
     PickImage,
     /// Read the clipboard; its text comes back with `paste`.
@@ -54,6 +56,8 @@ pub enum Dialog {
 /// What the bar at the top says, as the page knows it.
 #[derive(Default, Clone)]
 pub struct Bar {
+    /// Who the drawing is in: the logo, the name beside it, and what the button says to a screen reader.
+    pub home: Option<(egui::TextureId, String, String)>,
     pub name: String,
     /// "Saving…", "Not saved", "Can view" or a refusal.
     pub state: String,
@@ -63,6 +67,8 @@ pub struct Bar {
     /// The page is asking something: no key or click is for the drawing.
     pub blocked: bool,
     pub may_save: bool,
+    /// Save does something also when nothing changed (a new file without a name yet).
+    pub unnamed: bool,
     pub saving: bool,
     pub save: String,
     pub close: String,

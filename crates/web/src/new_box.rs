@@ -3,7 +3,7 @@
 
 use crate::app::{Action, Dialog, FileflopApp};
 use crate::icons::{self, Icon};
-use crate::lang::{look, t, tl};
+use crate::lang::{look, t, tf, tl};
 use crate::model::{self, Kind};
 use crate::theme::{self, display, font, Pal};
 use crate::widgets::*;
@@ -15,20 +15,18 @@ pub struct NewKind {
     word: &'static str,
     /// Its line in a menu, which is also its icon's tip.
     row: &'static str,
-    /// The name the name box starts with, before the ending.
-    stem: &'static str,
     pub ending: &'static str,
     /// Changed in one of the editors: offered only where that editor is.
     in_editor: bool,
 }
 
-const TEXT: NewKind = NewKind { word: tl("Text"), row: tl("New text file"), stem: "", ending: ".txt", in_editor: false };
-const MARKDOWN: NewKind = NewKind { word: "", row: tl("New Markdown file"), stem: "", ending: ".md", in_editor: false };
-const DOCUMENT: NewKind = NewKind { word: tl("Document"), row: tl("New document"), stem: tl("New document"), ending: ".docx", in_editor: true };
-const SPREADSHEET: NewKind = NewKind { word: tl("Spreadsheet"), row: tl("New spreadsheet"), stem: tl("New spreadsheet"), ending: ".xlsx", in_editor: true };
-const PRESENTATION: NewKind = NewKind { word: tl("Presentation"), row: tl("New presentation"), stem: tl("New presentation"), ending: ".pptx", in_editor: true };
-const PDF: NewKind = NewKind { word: "PDF", row: tl("New PDF"), stem: tl("New PDF"), ending: ".pdf", in_editor: true };
-const DRAWING: NewKind = NewKind { word: tl("Drawing"), row: tl("New drawing"), stem: tl("New drawing"), ending: ".excalidraw", in_editor: false };
+const TEXT: NewKind = NewKind { word: tl("Text"), row: tl("New text file"), ending: ".txt", in_editor: false };
+const MARKDOWN: NewKind = NewKind { word: "", row: tl("New Markdown file"), ending: ".md", in_editor: false };
+const DOCUMENT: NewKind = NewKind { word: tl("Document"), row: tl("New document"), ending: ".docx", in_editor: true };
+const SPREADSHEET: NewKind = NewKind { word: tl("Spreadsheet"), row: tl("New spreadsheet"), ending: ".xlsx", in_editor: true };
+const PRESENTATION: NewKind = NewKind { word: tl("Presentation"), row: tl("New presentation"), ending: ".pptx", in_editor: true };
+const PDF: NewKind = NewKind { word: "PDF", row: tl("New PDF"), ending: ".pdf", in_editor: true };
+const DRAWING: NewKind = NewKind { word: tl("Drawing"), row: tl("New drawing"), ending: ".excalidraw", in_editor: false };
 
 /// The icons of the box, three to a line.
 const TILES: [NewKind; 6] = [DOCUMENT, SPREADSHEET, PRESENTATION, PDF, TEXT, DRAWING];
@@ -39,17 +37,6 @@ const TILE_HEIGHT: f32 = 56.0;
 const LOW_TILE_HEIGHT: f32 = 34.0;
 /// The width of its popups.
 const MENU_WIDTH: f32 = 214.0;
-
-impl NewKind {
-    /// What the name box starts with.
-    pub fn suggested(&self) -> String {
-        match self.ending {
-            ".txt" => t("New file.txt").into(),
-            ".md" => t("New file.md").into(),
-            ending => format!("{}{ending}", look(self.stem)),
-        }
-    }
-}
 
 impl FileflopApp {
     /// Why nothing of this kind can be made in the folder shown, or None when it can.
@@ -65,14 +52,17 @@ impl FileflopApp {
         }
     }
 
-    fn editor_there(&self, ending: &str) -> bool {
+    pub(crate) fn editor_there(&self, ending: &str) -> bool {
         let ext = ending.trim_start_matches('.');
         self.features().editing && self.state.as_ref().is_some_and(|s| s.editors.iter().any(|e| e.found && e.endings.iter().any(|x| x == ext)))
     }
 
-    fn ask_new(&mut self, kind: &NewKind) {
+    /// A new file of this kind, open at once (drafts.rs).
+    fn begin_new(&mut self, kind: &NewKind) {
+        // (Held on, it would open one tab after another, or write lines into the editor that has just opened.)
+        crate::pages::spend_enter(&self.ctx);
         key_spent(&self.ctx);
-        self.dialog = Some(Dialog::NewFile { name: kind.suggested(), ending: kind.ending });
+        self.start_new(kind.ending.trim_start_matches('.'), kind.in_editor);
     }
 
     /// Asks for a new folder's name: every "New folder" of the box, its popup and a folder's menu.
@@ -149,13 +139,28 @@ impl FileflopApp {
                             let resp = tile(ui, kind, each, refused, low, &pal);
                             focused |= resp.has_focus();
                             if refused.is_none() && resp.clicked() {
-                                self.ask_new(kind);
+                                self.begin_new(kind);
                                 if in_menu {
                                     ui.close();
                                 }
                             }
                         }
                     });
+                }
+                let unsaved = self.drafts.list.len();
+                if unsaved > 0 {
+                    let words = tf("Unsaved ({count})", &[("count", &unsaved.to_string())]);
+                    let r = ui.add_sized([ui.available_width(), 26.0], egui::Button::new(egui::RichText::new(words).font(font(12.5)).color(pal.text)).frame(false));
+                    focused |= r.has_focus();
+                    if r.has_focus() {
+                        ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+                    }
+                    if r.on_hover_text(t("New files you haven't saved yet")).clicked() {
+                        self.ask(Dialog::Drafts { sure: None });
+                        if in_menu {
+                            ui.close();
+                        }
+                    }
                 }
                 if !writable && !low {
                     ui.vertical_centered(|ui| ui.label(egui::RichText::new(t("You can look, not change")).font(font(12.0)).color(pal.subtle)));
@@ -188,7 +193,7 @@ impl FileflopApp {
                 self.choose_folder_upload();
             }
             if menu_row(ui, Icon::File, t("New Markdown file"), &pal, false) {
-                self.ask_new(&MARKDOWN);
+                self.begin_new(&MARKDOWN);
             }
         }
         if may.pad && menu_row(ui, Icon::Pencil, t("New pad"), &pal, false) {
@@ -203,7 +208,7 @@ impl FileflopApp {
             match self.new_refused(kind) {
                 None => {
                     if menu_row(ui, Icon::File, look(kind.row), &pal, false) {
-                        self.ask_new(kind);
+                        self.begin_new(kind);
                     }
                 }
                 Some(why) => menu_row_off(ui, Icon::File, look(kind.row), why, &pal),
@@ -344,7 +349,7 @@ mod tests {
     #[test]
     fn every_kind_keeps_its_ending() {
         for kind in &ROWS {
-            assert!(kind.suggested().ends_with(kind.ending), "{}", kind.ending);
+            assert!(fileflop_shared::api::DRAFT_ENDINGS.contains(&kind.ending.trim_start_matches('.')), "{}", kind.ending);
             let typed = crate::app::new_file_name("plan", kind.ending);
             assert_eq!(typed, format!("plan{}", kind.ending));
         }

@@ -81,7 +81,10 @@ impl FileflopApp {
         let mut copies: Vec<(&str, &str, Vec<&str>)> = Vec::new();
         for ext in &ways.editor {
             let x = endings::of_ext(ext);
-            let (Some(folder), Handed::Named(to) | Handed::Made(to)) = (x.editor, x.handed) else { continue };
+            let (Some(folder), Handed::Named(to) | Handed::Made(to) | Handed::Remade(to)) = (x.editor, x.handed) else { continue };
+            if matches!(x.handed, Handed::Remade(_)) && !libreoffice {
+                continue;
+            }
             if !editors.iter().any(|e| e.folder == folder && e.found) {
                 continue;
             }
@@ -94,6 +97,12 @@ impl FileflopApp {
             let name = editors.iter().find(|e| e.folder == folder).map(|e| e.name.as_str()).unwrap_or(folder);
             ui.add_space(6.0);
             small(ui, &tf("{editor} opens {kinds} files as a copy: saving writes a .{to} beside the original, which stays as it is.", &[("editor", &name), ("kinds", &endings::listed(&kinds)), ("to", &to)]), &pal);
+        }
+        // Without LibreOffice the old PowerPoint files still open, and what is saved is the editor's own kind.
+        let old: Vec<&str> = ways.editor.iter().copied().filter(|ext| !libreoffice && matches!(endings::of_ext(ext).handed, Handed::Remade(_))).collect();
+        if !old.is_empty() && editors.iter().any(|e| e.folder == "deckcraft" && e.found) {
+            ui.add_space(6.0);
+            small(ui, &tf("Without LibreOffice, saving a {kinds} file writes a .deckcraft beside it, not a .pptx.", &[("kinds", &endings::either(&old))]), &pal);
         }
         if !ways.as_pdf.is_empty() {
             ui.add_space(6.0);

@@ -162,7 +162,8 @@ docker build --build-arg WITH_OFFICE=0 -t fileflop .       # without LibreOffice
 
 The Rust build runs on the build computer's own platform and makes the server for amd64 and arm64 with
 cargo-zigbuild, so building both on a Mac needs no emulation for Rust. The page is built once (it is the same for
-both). The image is Debian (slim) with the helper programs Fileflop uses for thumbnails, and runs as uid 10001 with
+both). A plain `docker build` keeps its layer of Debian packages until the base or the build cache changes; add
+`--pull --no-cache` for fresh packages (`scripts/release.sh` asks Debian on every run). The image is Debian (slim) with the helper programs Fileflop uses for thumbnails, and runs as uid 10001 with
 `/data` as its volume.
 
 ## Making a release
@@ -178,6 +179,100 @@ registry of your own, and the release copies exactly that image to `ghcr.io/eagl
 `:latest`, makes the tag `v<version>` and the GitHub release with `docs/releases/<version>.md`. The version is the
 one in `Cargo.toml` (raise it first). The release asks before it pushes, and stops when `--lab` wasn't run on the
 commit being released. GitHub Actions only run the tests (`.github/workflows/ci.yml`).
+
+## The never-publish list
+
+`scripts/release.sh` stops when a word of `plans/never-publish.txt` is in something about to be published, and the
+pre-push hook below stops a push. The file is each person's own, in a folder git ignores: it is never committed. The
+check looks for it in the main checkout first, so one list there guards every worktree; without one there, the
+checkout's own is used. The second file below is taken from the same folder.
+
+```text
+# One word or phrase per line. A line starting with # is a comment; empty lines are ignored.
+bluefalcon
+Green Otter
+otter@example.com
+
+# "heron" stops a build, except where it stands inside "sheronda".
+heron => sheronda
+```
+
+- A word is found anywhere, also inside a longer word. Capitals don't count (for the letters A to Z only: write an
+  accented word once for each way it may appear). There are no patterns.
+- A phrase (a line with spaces) is also found across a line end (also between commented or quoted lines), with
+  several spaces, a hard space, `-`, `_` or `%20` between its words (not across a blank line). It is not found when the words are written
+  together (`greenotter`) or joined by something else (`.`, `+`, `/`): list those too, or list the telling word alone.
+- Spaces at the ends are dropped; Windows line ends and a byte order mark are fine. The file is UTF-8.
+- Refused too: a file that isn't valid UTF-8 (saved as Latin-1, say).
+- Refused, because the line would silently never match: a tab or other control character, and characters that can't
+  be seen or only look like a space (hard space, zero-width space, soft hyphen and the like).
+- Warned about, by line number: quotes around a word, words separated by commas, a note at the end, a list mark.
+- A word shorter than 4 characters is refused: shorter ones turn up by chance in programs and compressed files.
+- A comment has a line of its own; `word # why` is refused.
+- `word => harmless text` allows that word, and no other, where it lies wholly inside that text. The text has to
+  hold the word and be longer than it, capitals don't count, and a word may have several such lines. Every other
+  word still searches the text as it is, so an allowance can't hide it. An allowance hides everything its text
+  matches, so keep it long. To drop a word, comment out all its lines.
+- Such allowances may also stand in a second file, `plans/never-publish-allow.txt`, so that the list itself stays
+  only words. It takes `word => harmless text` lines and comments, nothing else; a line for a word the list doesn't
+  have does nothing.
+
+**Searched by the release and by builds:** the files tracked at the commit and their names; everything in the commits
+since the last release (each file as it was in any of them, also one removed again, the names, the messages with
+author and committer); the release notes; both platforms' programs and page programs; Fileflop's own text files in
+the image; the image's settings, labels and build record. The release also checks the name and e-mail its tag will
+carry, looks at the image by its digest and copies that digest, and tags the commit it checked. A build also searches
+the files not yet committed. "Last release" means a `v` tag that `origin` has and the commit comes after; when
+`origin` can't be asked, every commit is searched.
+
+**Not searched:** anything compressed (`.br`, `.gz`, zips, most of the editors, text inside PDFs or office files),
+pictures and videos as pictures, text stored as UTF-16 or encoded (base64, `&#64;`), the editors' and crafts'
+programs, Debian's own packages, what is inside a submodule, and what is written on GitHub itself (pull requests,
+issues, release texts of earlier releases).
+
+Without a list, `--build-only` and `--lab` warn and go on; the release stops unless it is run with `--no-list`.
+A build also stops when a program or the build record holds a path of your home folder.
+
+### Before every push: the hook
+
+The repository is public, and the release needs `main` to be pushed already: for files and messages the release
+check comes too late. `scripts/hooks/pre-push` runs the check on exactly what a push would make public (the new
+commits, the names of branches and tags, tag messages), for any branch, and stops the push on a hit or when there
+is no list. Switch it on once, after the main checkout holds this script and its `plans/` holds the list:
+
+```sh
+sh scripts/hooks/install.sh
+```
+
+It writes `.git/hooks/pre-push`, which all worktrees share and no branch can take away:
+
+```sh
+#!/bin/sh
+h='<main checkout>/scripts/hooks/pre-push'
+[ -f "$h" ] && [ -x "$h" ] || { echo "never-publish: $h is not there or not executable; nothing pushed" >&2; exit 1; }
+exec "$h" "$@"
+```
+
+So while the main checkout is on a branch without the hook, or the hook lost its executable bit, every push stops.
+The install script doesn't overwrite another hook, and refuses when `core.hooksPath` is set. Don't set that to
+`scripts/hooks` instead: git runs nothing, without a word, when the folder isn't in the checkout.
+
+**The hook does not cover:**
+
+- titles and texts of pull requests and issues, and edits or merges made on GitHub;
+- pushes from other computers or other clones that haven't run the install script;
+- `git push --no-verify`, or a tool that sets `core.hooksPath` itself (as `core.hooksPath=/dev/null`). Never do
+  either to get a push through.
+
+What is "new" is judged from the remote's branches as last fetched: after changing the address of `origin`, run
+`git fetch --prune` before pushing.
+
+To run the check alone, or its tests:
+
+```sh
+scripts/never-publish.sh --require-list --commit HEAD   # the tracked files and the commits since the last release
+bash scripts/tests/never-publish.sh                     # its tests (made-up words; `cargo test` runs them too)
+```
 
 ## How a request is kept safe
 
@@ -242,6 +337,7 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 | `crates/shared/src/pad.rs` | The Scratchpad's messages, and how a page keeps its text in step (tested here, without a browser) |
 | `crates/web/src/select.rs` | Selecting words to copy where text is shown to read (Markdown formatted, the compare view, a zip's names, the audit log's lines, locked values): pieces numbered in reading order, a drag across them, a double click for a word, a triple click for a piece, Ctrl/Cmd+C, Ctrl/Cmd+A, a right click's "Copy"; what is copied is made from the viewer's own text (`markdown::bits`: "- " before items, tabs between cells). Plain text, code and read-only pads are read-only `TextEdit`s; single values are egui labels with `.selectable(true)` |
 | `crates/web/src/find.rs` | Finding words in a text file, for the viewer and the text editor: the matcher (in characters, capitals or not), the bar, the marks behind the text, the keys (`start.js` keeps the browser's own find shut while it is there) |
+| `crates/shared/src/pad_undo.rs` | Undo and redo in a pad: steps kept as edits, fitted over what arrives from elsewhere |
 | `crates/web/src/pads.rs` | The Scratchpad's page: the list, removed pads, the editor with line numbers and find, the history |
 | `crates/server/src/pad_share.rs`, `crates/web/src/pad_share.rs` | Sharing a pad with people and groups: who may reach a pad (`access`, at every pad request: its owner, or a share to them or to a group they are in now; anyone else is told it isn't there), who hears its edits, the shares (kept in the accounts, `pad_shares`), leaving one; the share dialog and the marks on the page |
 | `crates/web/src/pad_paste.rs` | A picture pasted or a file dropped into a pad: uploaded into "Scratchpad" of the person's own files (`/api/upload?into=scratchpad`), its place put in the pad at the cursor; the paste is caught in `static/start.js` |
@@ -258,7 +354,7 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 | `crates/server/src/converted.rs`, `crates/web/src/as_pdf.rs` | What LibreOffice makes of a file (plan 054): a PDF of all the pages of an Apple file (`GET /api/as-pdf`, `&ask=1` for where it is; in `api.rs`) and a `.pptx` of an `.odp` for DeckCraft (`GET /api/edit/made`, in `editors.rs`). Made in the background, two at a time, sources up to 200 MB, two minutes at most; kept in `<data>/cache/made` under a SHA-256 of the file's place, time, size and kind, sealed with a key, the oldest used going above 200 files or 1 GB, and forgotten with the file (`thumbs::forget`). The page's viewer asks for the PDF and offers "Open all pages" once it is there. Tests: `converted.rs` (a stand-in `soffice` script) and `crates/server/tests/as_pdf.rs` (the server program with that stand-in on its `PATH`) |
 | `crates/server/src/thumbs.rs` | Thumbnails and previews (the Previews and editors page), with the helper programs; the picture an office file carries of itself (`carried_picture`) when LibreOffice can't draw it |
 | `crates/server/src/share.rs` | Sharing links (`/s/...`) |
-| `crates/server/src/upload_pieces.rs`, `crates/shared/src/pieces.rs` | Uploads in pieces (plan 051): files bigger than 32 MB go up in pieces of 16 MB (`/api/upload/start`, `piece`, `finish`, `drop`) and go on where they stopped. The bytes wait in `<data>/parts/<person>/<id>` with a note beside it, outside every place; checked like an upload at the start and again at the finish; one piece at a time per upload (`Turn`); encrypted only when whole; cleaned up after three days untouched. `Pieces` (shared) is what the page sends next, tested without a browser |
+| `crates/server/src/upload_pieces.rs`, `crates/shared/src/pieces.rs` | Uploads in pieces (plan 051): files bigger than 32 MB go up in pieces of 16 MB (`/api/upload/start`, `piece`, `finish`, `drop`) and go on where they stopped. The bytes wait in `<data>/parts/<person>/<id>` with a note beside it, outside every place; checked like an upload at the start and again at the finish; one piece at a time per upload (`Turn`); encrypted only when whole; cleaned up after three days untouched. Onto external storage (`root` = `mount:<id>` in the note) the finish starts a thread (`Job`, `pass_on`) that sends the whole file with `remote::upload_noting`, reports through `remote::Watch` and notes the names before a rename, so a stopped server does not send it twice. `Pieces` (shared) is what the page sends next, tested without a browser |
 | `crates/web/src/media.rs`, `crates/web/static/start.js` ("fileflopMedia…") | Videos, sound and PDFs in the viewer (plan 055): the browser's `<video>`, `<audio>` or `<iframe>` laid over the canvas where the viewer's content is. The viewer claims the place each frame; `media_frame` puts the element there (`place`: hidden under dialogs, menus and files dragged in, smaller for toasts and cards), removes it when nothing claims it, and takes the browser's news (can't play, ended, Esc). Subtitles beside a video are read as text and given as cues (`parse_subtitles`). `show_pdf(url)` shows any PDF of Fileflop's own routes. The picture program draws what is around it with `FILEFLOP_SHOT_MEDIA` |
 | `crates/server/src/playable.rs`, `crates/shared/src/playable.rs` | Playable copies (plan 055): `/api/playable` (GET how it stands, POST make it) and `/api/playable/file`, checked like every file route; ffmpeg makes an MP4 in `<data>/cache/playable`, named from the original's real path, time and size; one at a time, `SOURCE_MOST`, `TIME_MOST`, `KEEP_MOST`. A PDF answer (`api::send_inline_from`) may be framed by the page itself (`X-Frame-Options: SAMEORIGIN`, `frame-ancestors 'self'`); every other answer says `DENY` (`http::hardened`) |
 | `crates/server/src/parts.rs` | Files on their way out: their length, the part asked for (`Range`, with an `ETag` so a part always fits the rest), and the connection ended when a file turns out shorter than said. A download in parts is written in the log, and counted, once |
@@ -290,7 +386,8 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 | `crates/server/src/mount_edit.rs`, `crates/web/src/panel/mount_form.rs` | The form of external storage (plan 048), new and edited: `connection` checks where it is for adding (`AdminOp::AddMount`), editing (`AdminOp::EditMount`, which keeps the id, who sees it, the kind and encryption; an empty password or secret key keeps the kept one; homes put in a folder that moves follow it, `homes::settle`) and "Try it" (`POST /api/mount-try`, which lists the top folder and changes nothing; a member's try connects only outside the network). `may_edit`: not the environment's; an admin storage for everyone or groups and their own, someone's own only they (a member while members may add storage); only then does `MountView::form` (never a secret) go to the page. Whole-server test: `external_storage_is_changed_in_place` (against the FTP stand-in of `ftp.rs`'s tests, `ftp::tests::StandIn`) |
 | `crates/server/src/sealed.rs` | Files encrypted by Fileflop itself (plan 030; for people: `docs/ENCRYPTION.md`): the key from `FILEFLOP_ENCRYPTION_KEY_FILE` (in `App::keys`, never in the data folder; its mark in `config/encryption.json`), the format, sealing while a body arrives and opening while a file is sent, `fileflop --decrypt`. Used by FTP, S3 and SMB storage where `Mount::encrypt` is on: `remote.rs` shows a stored `name.ffenc` as `name` and finds it again; sealed files are only opened where an admin or the environment switched it on (`Mount::sealed`). A test holds the format's bytes, made by another program too: it changes only when the format does Folders on the disk (step 2): `model::set_sealed_roots` (said by `Accounts::sync_sealed_roots`) names the folders where sealed files are known; `model::is_sealed_name`/`shown_name`/`rel`/`Entry::from_path` and `share::inside` map names in one spot each; content goes through `sealed::open_any` (read, seekable) and `sealed::target`/`create`/`write` (write); `ops.rs` seals or opens files on their way between places (`arriving_name`, `sealed::copy_one`). What Fileflop keeps itself (step 3): `sealed::own_read`/`own_text`/`own_bytes`/`own_write`, told apart by how a file starts, used by `store.rs`, `accounts.rs` (`load_checked`), `comments.rs`, `collections.rs`, `pads.rs`, `search.rs`, `thumbs.rs`, and by `Meta` through `meta::set_own_io`. Tests: `sealed_tests.rs`. |
 | `crates/server/src/usage.rs`, `crates/web/src/charts.rs` | What takes the room (plan 047): one thread counts people's own files (Fileflop's own storage and mounted folders of this computer, not network folders or remote storage), the shared sections and their trash, by kind (`UsageKind::of_name`), person and place, 20 s after the start, every 6 hours and on "Count again"; each place within `MOST_NAMES` and `PLACE_TIME` (else `cut`); kept in memory and handed out by `GET /api/admin/usage`, `POST /api/admin/usage/count` (admins, not keys). The page's donut with its legend, the slices' maths (`fold`, `sweeps`, `percents`) and theme-only colours (`series`); drawn on the Overview (`panel/overview.rs`, `usage_card`). `FILEFLOP_SHOT_USAGE` gives made-up figures |
-| `crates/server/src/room.rs` | Storage quotas (plan 038): what a place holds (`used`), counted on the request within the old limits, else in a thread of its own with no limit (`queue`), kept up by `came_in`/`went_out`/`changed` and counted again now and then; while a big place isn't counted, nothing is refused. The disk of a place, asked with a time limit and kept 30 s (`disk`). The quotas themselves: `api::quota_of` (`Accounts::space_of`, `Section::quota_mb`), checked by `api::room_left`, `room_for_upload`, `fits`, `fits_paths` at every way in; `GET /api/room` (`api::room`). Whole-server tests: `room_tests.rs` |
+| `crates/server/src/remote.rs` (sending) | An upload to FTP or SMB goes to a temporary name noted in `<data>/parts/.sending` first, then is renamed to the first free name; `clean_left` removes what notes are left (young ones only when this run knows the send ended), at the start and every hour. An FTP account that may not rename is remembered in `parts/.sending/cannot.rename` (for a day, or 30 days when the temporary file could not be removed) and sent to directly. Against a real share: `cargo test -- --ignored a_real_share` with `FILEFLOP_TEST_SMB…` set (`smb.rs`) |
+| `crates/server/src/room.rs` | Storage quotas (plan 038): what a place holds (`used`), counted on the request within the old limits, else in a thread of its own with no limit (`queue`), kept up by `came_in`/`went_out`/`changed` and counted again now and then; while a big place isn't counted, nothing is refused. The disk of a place, asked with a time limit and kept 30 s (`disk`). The quotas themselves: `api::quota_of` (`Accounts::space_of`, `Section::quota_mb`), checked by `api::room_left`, `room_for_upload`, `fits`, `fits_paths` at every way in; an upload claims its room before its bytes are taken (`hold`, in memory, given back when it ends or brings nothing for 60 s); `GET /api/room` (`api::room`). Whole-server tests: `room_tests.rs` |
 | `crates/server/src/convert.rs` | Encryption for what is already there (plan 030, step 4): the check of every place, "Encrypt what is here now", "Decrypt everything here" and the move to a new key, one piece of work at a time in its own thread; the Encryption page's `GET /api/encryption` and `AdminOp::Encryption`. Types: `crates/shared/src/encryption.rs`; page: `crates/web/src/panel/encryption.rs`. |
 | `crates/server/src/demo.rs` | The sample files offered on the first start |
 | `crates/server/src/editors.rs`, `crates/server/src/editor_names.rs`, `crates/server/edit/`, `crates/web/src/editors.rs`, `crates/web/src/panel/editors.rs` | "Edit in …": the editors Fileflop knows (`editor_names.rs`, the one table of their names and endings, tested against `fileflop_shared::endings`), serving `/editors/<name>/`, the page `/edit` (`edit/edit.html`, `.js`, `.css`: the bar, the messages with the editor in its frame, the questions when saving), `GET /api/edit` and `POST /api/edit/save`; the menu row and the details button; the editors' cards of the control panel's Previews and editors page; `editors.lock` and `scripts/editors.sh`: the four editors put in the image (plan 026). Tested with a stand-in editor (`crates/server/tests/editor/samplecraft`, known only to debug builds and tests) |
@@ -312,7 +409,7 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 | `crates/web/src/measure.rs` | Measuring the page natively (ignored tests, run by hand in release mode): how long a frame takes with 10,000 and 20,000 files, and which requests and bytes opening a folder, starring a file and coming back to the tab cost against a running Fileflop |
 | `crates/web/src/net.rs` | Requests to the server, downloads, choosing files (in the browser; and plainly, for pictures) |
 | `crates/web/src/address.rs` | Every place's address after `#` (plan 052): `to_address`/`from_address` (read strictly: unknown shapes, `..`, bad `%` codes and over-long ones lead to the top), which moves push and which replace (`step`), the page telling the browser once a frame (`address_frame`), back and forward (`popstate` in `static/start.js`, which also keeps the address in `sessionStorage` through a provider's sign-in), the tab's title, "Copy address". Switched off on the Features page or by `FILEFLOP_ADDRESSES=0` (`ServerSettings::addresses`, `control::addresses_on`; told to the page in `/api/state`, also before signing in): nothing is told the browser and an address opened is ignored. An address gives no right: the server checks as always |
-| `crates/web/src/uploads.rs` | Uploads, a few files at a time with an XMLHttpRequest (`fileflopSend` in `start.js`) for their progress, and the card that shows it. What sends them (`Line`) lives outside the frames, so the next file starts as one arrives, also in a background tab; a folder dropped comes in parts as `start.js` reads it (`folder_drop_came`); the folder shown is read again every few seconds while files arrive. A big file goes in pieces (`Chain`, `step`, `heard`): it waits and goes on after a failure, and keeps its place in `Line` until it is finished |
+| `crates/web/src/uploads.rs` | Uploads, a few files at a time with an XMLHttpRequest (`fileflopSend` in `start.js`) for their progress, and the card that shows it. What sends them (`Line`) lives outside the frames, so the next file starts as one arrives, also in a background tab; a folder dropped comes in parts as `start.js` reads it (`folder_drop_came`); the folder shown is read again every few seconds while files arrive. A big file goes in pieces (`Chain`, `step`, `heard`): it waits and goes on after a failure, and keeps its place in `Line` until it is finished. A file sent whole is sent again with the same `once=` name after a drop (`Whole`), and the server's receipt for that name keeps it from being stored twice (`upload_pieces::sent`) |
 | `crates/web/src/picture.rs` | Draws the page in a window and saves it as a PNG (`--screenshot`) |
 | `crates/web/src/room.rs` | The foot of the side list: a drawn ring and one line for how full the place shown is (its quota, else its disk) and a drawn lock for whether new files there are encrypted, from `GET /api/room`, asked when the place changes and a moment after files changed. `FILEFLOP_SHOT_ROOM` makes up figures for pictures |
 | `crates/web/src/panel/quota.rs` | The quota cards of the control panel: everyone's own files (Users) and a shared section's (its page) |
@@ -334,6 +431,7 @@ commit being released. GitHub Actions only run the tests (`.github/workflows/ci.
 | `crates/web/src/widgets.rs`, `theme.rs`, `themes.rs`, `icons.rs` | Drawing: controls, colours and sizes, the 15 extra themes, icons. The control panel's tables: `fit_table` (which columns fit, the rest go under the name), `table_head`, `list_row`, `row_action` and `revoke_step`; a view of one thing: `view_head` (back link, title, pencil, line) and `view_end` (its Remove) |
 | `crates/web/static/` | `index.html` and `start.js`, which load the page (and send uploads, ask before leaving during one, and read pictures with the browser's decoder) |
 | `Dockerfile`, `scripts/release.sh`, `scripts/web.sh` | The image, its release, the page for local runs |
+| `scripts/never-publish.sh`, `scripts/hooks/pre-push`, `scripts/release-publish.sh` | The check for names that must not be published, the hook that runs it before a push, and the release's publishing steps; tests: `scripts/tests/never-publish.sh` |
 | `deploy/` | Examples: Docker Compose and Kubernetes |
 
 ## The page on GitHub Pages

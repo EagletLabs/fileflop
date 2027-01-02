@@ -52,6 +52,33 @@ fn find(names: &[&str], extra_dirs: &[&str]) -> Option<PathBuf> {
     None
 }
 
+/// LibreOffice's argument for a profile of its own in `dir`. It is an address, so the path is percent-encoded:
+/// LibreOffice crashes on a raw space.
+pub(crate) fn profile_arg(dir: &Path) -> String {
+    let path = dir.join("profile").to_string_lossy().replace('\\', "/");
+    let mut address = String::from("-env:UserInstallation=file://");
+    if !path.starts_with('/') {
+        address.push('/');
+    }
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            address.push(b as char);
+        } else {
+            address.push_str(&format!("%{b:02X}"));
+        }
+    }
+    address
+}
+
+#[cfg(test)]
+mod profile_tests {
+    #[test]
+    fn a_temp_folder_with_a_space_is_written_as_an_address() {
+        let arg = super::profile_arg(std::path::Path::new("/tmp/my tmp/50%#é"));
+        assert_eq!(arg, "-env:UserInstallation=file:///tmp/my%20tmp/50%25%23%C3%A9/profile");
+    }
+}
+
 impl Helpers {
     pub fn detect() -> Helpers {
         Helpers {
@@ -71,7 +98,7 @@ impl Helpers {
             ("vips", "vips", "Pictures of HEIC, AVIF, SVG, JPEG 2000 and EXR files", self.vips.as_ref()),
             ("magick", "ImageMagick", "Pictures of PSD and camera raw files, and others vips can't read", self.magick.as_ref()),
             ("ffmpeg", "FFmpeg", "A still of each video", self.ffmpeg.as_ref()),
-            ("soffice", "LibreOffice", "Pictures of office files, all pages of Apple's, .odp slides for DeckCraft, and the words of old ones for search", self.soffice.as_ref()),
+            ("soffice", "LibreOffice", "Pictures of office files, all pages of Apple's, .odp and old .ppt slides for DeckCraft, and the words of old ones for search", self.soffice.as_ref()),
             ("gs", "Ghostscript", "Pictures of PDFs, and their words for search", self.gs.as_ref()),
         ];
         if cfg!(target_os = "macos") {
@@ -108,21 +135,95 @@ pub(crate) enum Ran {
     TooLong,
 }
 
-/// Runs a helper program quietly (its own arguments, no shell); stops it after `limit`.
+/// Runs a helper program quietly (its own arguments, no shell); stops it after `limit`, with everything it
+/// started.
 pub(crate) fn run_within(cmd: &mut Command, limit: Duration) -> Ran {
+    // A process group of its own, so that all of it can be ended: LibreOffice is a script that starts the
+    // real program.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
     let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return Ran::Failed };
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return if status.success() { Ran::Done } else { Ran::Failed },
             Ok(None) if start.elapsed() > limit => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 return Ran::TooLong;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(30)),
-            Err(_) => return Ran::Failed,
+            Err(_) => {
+                end(&mut child);
+                return Ran::Failed;
+            }
         }
+    }
+}
+
+/// Ends a helper `run_within` started, and the processes below it: its group, nobody else's.
+fn end(child: &mut std::process::Child) {
+    // (Not waited for yet, so the number is still this child's own, and names the group made for it.)
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(all(test, unix))]
+mod run_tests {
+    use super::{run_within, Ran};
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// A shell that starts a program of its own and waits for it; the program's number is written to `pid`, and
+    /// `pid` with ".done" when the program ran to its end.
+    fn script(pid: &Path, seconds: u32) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep \"$1\" & echo $! > \"$0\"; wait $! && : > \"$0.done\""]).arg(pid).arg(seconds.to_string());
+        c
+    }
+
+    fn number(pid: &Path) -> i32 {
+        std::fs::read_to_string(pid).unwrap().trim().parse().unwrap()
+    }
+
+    fn alive(pid: i32) -> bool {
+        // (One that has ended and waits to be collected still answers; Linux says which those are.)
+        if cfg!(target_os = "linux") && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, t)| t.trim_start().starts_with('Z'))) {
+            return false;
+        }
+        // (Signal 0: only asks whether it is there.)
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn past_the_limit_what_the_helper_started_ends_too_and_nothing_else_does() {
+        let dir = super::scratch_dir();
+        let (slow, other) = (dir.join("slow"), dir.join("other"));
+        // Another helper, running at the same time, which is left alone.
+        let beside = std::thread::spawn({
+            let other = other.clone();
+            move || run_within(&mut script(&other, 5), Duration::from_secs(60))
+        });
+        let until = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&other).unwrap_or_default().trim().is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(run_within(&mut script(&slow, 600), Duration::from_secs(1)), Ran::TooLong);
+        let child = number(&slow);
+        // (It is gone once whoever took it over has collected it.)
+        let until = Instant::now() + Duration::from_secs(10);
+        while alive(child) {
+            assert!(Instant::now() < until, "process {child} is still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(beside.join().unwrap(), Ran::Done);
+        assert!(dir.join("other.done").is_file(), "the other helper's program was ended");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -133,6 +234,20 @@ pub(crate) fn scratch_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!("fileflop-work-{name}"));
     let _ = std::fs::create_dir_all(&d);
     d
+}
+
+/// Removes the scratch folders in `temp` that a server left when it was stopped in the middle of its work: they
+/// can hold a readable copy of a file. Only folders named as `scratch_dir` names them, never what a link points
+/// to. For the start of a server, before it has made any of its own.
+pub(crate) fn clear_left_scratch(temp: &Path) {
+    let Ok(rd) = std::fs::read_dir(temp) else { return };
+    for item in rd.flatten() {
+        let ours = item.file_name().to_str().and_then(|n| n.strip_prefix("fileflop-work-")).is_some_and(|n| n.len() == 12 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        // (The type of the entry itself: a link is not a folder here.)
+        if ours && item.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(item.path());
+        }
+    }
 }
 
 fn first_png(dir: &Path) -> Option<image::DynamicImage> {
@@ -213,8 +328,9 @@ fn helper_picture(path: &Path, kind: Kind, edge: u32, h: &Helpers) -> Option<ima
             }
             if !done(&result) {
                 if let Some(soffice) = &h.soffice {
-                    // LibreOffice draws the first page as a picture.
-                    if run(Command::new(soffice).args(["--headless", "--norestore", "--convert-to", "png", "--outdir"]).arg(&dir).arg(path)) {
+                    // LibreOffice draws the first page as a picture. A profile of its own: several pictures are made
+                    // at once, and two LibreOffices can't use one profile.
+                    if run(Command::new(soffice).arg(profile_arg(&dir)).args(["--headless", "--norestore", "--convert-to", "png", "--outdir"]).arg(&dir).arg(path)) {
                         result = first_png(&dir);
                     }
                 }
@@ -601,6 +717,29 @@ pub fn photo_details(path: &Path) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod helper_tests {
+    #[test]
+    fn only_scratch_folders_left_behind_are_removed() {
+        let temp = std::env::temp_dir().join(format!("fileflop-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let folder = |name: &str| {
+            std::fs::create_dir_all(temp.join(name).join("profile")).unwrap();
+            std::fs::write(temp.join(name).join("profile/a"), "a").unwrap();
+        };
+        let kept = ["fileflop-work-0123456789a", "fileflop-work-0123456789abc", "fileflop-work-0123456789aZ", "fileflop-open-0123456789ab", "other"];
+        folder("fileflop-work-0123456789ab");
+        kept.iter().for_each(|n| folder(n));
+        std::fs::write(temp.join("fileflop-work-ffffffffffff"), "a file").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(temp.join("other"), temp.join("fileflop-work-eeeeeeeeeeee")).unwrap();
+        super::clear_left_scratch(&temp);
+        assert!(!temp.join("fileflop-work-0123456789ab").exists());
+        assert!(kept.iter().all(|n| temp.join(n).join("profile/a").is_file()));
+        assert!(temp.join("fileflop-work-ffffffffffff").is_file());
+        #[cfg(unix)]
+        assert!(temp.join("fileflop-work-eeeeeeeeeeee/profile/a").is_file());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     use super::*;
 
     /// A zip file with the parts given, like an office file.

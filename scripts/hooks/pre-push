@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stops a push that would make a word of the never-publish list public (docs/DEVELOPING.md). The list is needed.
+# Switch it on, for the main checkout and all its worktrees (not with core.hooksPath: docs/DEVELOPING.md says why):
+#   sh scripts/hooks/install.sh
+exec "$(dirname "$0")/../never-publish.sh" --require-list --push "$1"

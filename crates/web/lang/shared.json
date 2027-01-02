@@ -269,6 +269,12 @@
     "fr": "{list} et {last}",
     "es": "{list} y {last}"
   },
+  "{list} or {last}": {
+    "nl": "{list} of {last}",
+    "de": "{list} oder {last}",
+    "fr": "{list} ou {last}",
+    "es": "{list} o {last}"
+  },
   "Set by the environment: {name}": {
     "nl": "Ingesteld door de omgeving: {name}",
     "de": "Durch die Umgebung festgelegt: {name}",

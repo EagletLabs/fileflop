@@ -1,0 +1,14 @@
+{
+  "Passing it on to the storage… {n} %": {
+    "nl": "Wordt doorgegeven aan de opslag… {n} %",
+    "de": "Wird an den Speicher weitergegeben… {n} %",
+    "fr": "Transmission vers le stockage… {n} %",
+    "es": "Pasando al almacenamiento… {n} %"
+  },
+  "A file \"{name}\" is there; it may be half of this upload.": {
+    "nl": "Er staat een bestand \"{name}\"; het kan de helft van deze upload zijn.",
+    "de": "Eine Datei „{name}“ ist vorhanden; sie kann die Hälfte dieses Uploads sein.",
+    "fr": "Un fichier « {name} » s'y trouve ; il peut s'agir de la moitié de cet envoi.",
+    "es": "Hay un archivo «{name}»; puede ser la mitad de esta subida."
+  }
+}

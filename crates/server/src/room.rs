@@ -69,6 +69,119 @@ fn count(base: &Path, time: Duration, items: usize) -> Option<u64> {
     own.complete.then_some(files.bytes + own.bytes)
 }
 
+// ───────────────────────── room taken by files on their way ─────────────────────────
+
+/// A claim whose upload brought nothing for this long stops counting (a connection that broke without the server
+/// hearing of it); the upload is asked again whether it fits before its file is put in place.
+#[cfg(not(test))]
+const STALE: Duration = Duration::from_secs(60);
+#[cfg(test)]
+pub(crate) const STALE: Duration = Duration::from_millis(1500);
+
+/// Room of a place with a quota taken by one file on its way. Kept in memory only: after a restart nothing is
+/// on its way, so nothing stays taken.
+struct Claim {
+    base: PathBuf,
+    /// Which upload: one of the same name takes the place of the claim before (a file sent again).
+    key: String,
+    id: u64,
+    bytes: u64,
+    moved: Instant,
+    /// All of it is here and is being put in place: it counts however long that takes.
+    firm: bool,
+}
+
+impl Claim {
+    fn counts(&self) -> bool {
+        self.firm || self.moved.elapsed() < STALE
+    }
+}
+
+static CLAIMS: Mutex<Vec<Claim>> = Mutex::new(Vec::new());
+
+fn claims() -> std::sync::MutexGuard<'static, Vec<Claim>> {
+    CLAIMS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn taken_in(all: &[Claim], base: &Path, but: u64) -> u64 {
+    all.iter().filter(|c| c.id != but && c.base == base && c.counts()).fold(0u64, |sum, c| sum.saturating_add(c.bytes))
+}
+
+/// The bytes of a place that files on their way have taken.
+pub fn claimed(base: &Path) -> u64 {
+    taken_in(&claims(), base, 0)
+}
+
+/// Whether the upload named `key` has room taken now.
+pub fn has_claim(key: &str) -> bool {
+    claims().iter().any(|c| c.key == key && c.counts())
+}
+
+/// Room taken for one file; given back when dropped.
+pub struct Hold {
+    base: PathBuf,
+    id: u64,
+}
+
+/// Takes `bytes` of the place for the upload `key`, when they fit: `free` says how much is left without what is
+/// on its way (None: nothing is refused). Asked and taken in one step, so two uploads never get the same room.
+/// Err: what is left.
+pub fn hold(base: &Path, key: &str, bytes: u64, free: impl FnOnce() -> Option<u64>) -> Result<Hold, u64> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mut all = claims();
+    // (The same file sent again: what the try before took is not counted twice.)
+    all.retain(|c| c.key != key);
+    if let Some(free) = free() {
+        let left = free.saturating_sub(taken_in(&all, base, 0));
+        if bytes > left {
+            return Err(left);
+        }
+    }
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    all.push(Claim { base: base.to_owned(), key: key.to_owned(), id, bytes, moved: Instant::now(), firm: false });
+    Ok(Hold { base: base.to_owned(), id })
+}
+
+impl Hold {
+    /// More of the file came: `bytes` so far. Asks again when that is more than was taken, or when the claim had
+    /// stopped counting. Err: what is left.
+    pub fn cover(&self, bytes: u64, free: impl FnOnce() -> Option<u64>) -> Result<(), u64> {
+        let mut all = claims();
+        let Some(i) = all.iter().position(|c| c.id == self.id) else { return Err(0) };
+        if bytes > all[i].bytes || !all[i].counts() {
+            if let Some(free) = free() {
+                let left = free.saturating_sub(taken_in(&all, &self.base, self.id));
+                if bytes > left {
+                    return Err(left);
+                }
+            }
+            all[i].bytes = all[i].bytes.max(bytes);
+        }
+        all[i].moved = Instant::now();
+        Ok(())
+    }
+
+    /// All of the file is here.
+    pub fn firm(&self) {
+        if let Some(c) = claims().iter_mut().find(|c| c.id == self.id) {
+            c.firm = true;
+        }
+    }
+
+    /// The file is in its place: its bytes are the place's now, in one step with giving the claim back.
+    pub fn commit(self, bytes: u64) {
+        let mut all = claims();
+        came_in(&self.base, bytes);
+        all.retain(|c| c.id != self.id);
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        claims().retain(|c| c.id != self.id);
+    }
+}
+
 /// What `base` holds. A figure younger than `fresh` (and not dirty) is used as it is; else it is counted here
 /// when that can be done within the limits, and otherwise in the background: then the last figure is used, or
 /// `NotYet` when there is none.

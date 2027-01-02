@@ -111,12 +111,16 @@ fn slides_of_other_kinds_are_handed_to_deckcraft_as_pptx() {
     crate::store::TEST_IMAGE_EDITORS.with(|r| *r.borrow_mut() = Some(image.clone()));
     std::fs::create_dir_all(image.join("deckcraft")).unwrap();
     std::fs::write(image.join("deckcraft/index.html"), b"DECK").unwrap();
-    assert_eq!(handed_name("Talk.pptm"), "Talk.pptx");
-    assert_eq!(handed_name("Old talk.ODP"), "Old talk.pptx");
-    assert_eq!(handed_name("Talk.pptx"), "Talk.pptx");
-    assert_eq!(handed_name("a.b.pptm"), "a.b.pptx");
-    assert!(handed_note("Talk.pptm").contains("Macros") && handed_note("Talk.pptx").is_empty());
-    assert!(handed_note("Talk.odp").contains(".pptx beside"));
+    assert_eq!(handed_name("Talk.pptm", true), "Talk.pptx");
+    assert_eq!(handed_name("Old talk.ODP", true), "Old talk.pptx");
+    assert_eq!(handed_name("Talk.pptx", true), "Talk.pptx");
+    assert_eq!(handed_name("a.b.pptm", true), "a.b.pptx");
+    assert!(handed_note("Talk.pptm", true).contains("Macros") && handed_note("Talk.pptx", true).is_empty());
+    assert!(handed_note("Talk.odp", true).contains(".pptx beside"));
+    // An old .ppt is a made .pptx only with LibreOffice; without it, itself, and the note says what is saved.
+    assert!(is_made("Talk.ppt", true) && !is_made("Talk.ppt", false));
+    assert_eq!((handed_name("Talk.ppt", true), handed_name("Talk.ppt", false)), ("Talk.pptx".to_string(), "Talk.ppt".to_string()));
+    assert!(handed_note("Talk.ppt", true).contains(".pptx beside") && handed_note("Talk.ppt", false).contains(".deckcraft"));
     for lo in [true, false] {
         assert_eq!(for_name("Talk.pptm", lo).map(|e| e.folder), Some("deckcraft"), "{lo}");
         assert_eq!(for_name("Talk.pptx", lo).map(|e| e.folder), Some("deckcraft"), "{lo}");
@@ -731,4 +735,14 @@ pub(crate) fn text_editing_holds(port: u16, root: &Path, home: &str, session: &s
     assert_eq!(std::fs::read_to_string(&drawing).unwrap(), fileflop_shared::api::EMPTY_DRAWING, "unchanged");
     assert!(!disk.join("Writing/mine.excalidraw").exists());
     assert_eq!(ask(port, "POST", "/api/share", &with, format!(r#"{{"End":{{"id":"{id}"}}}}"#).as_bytes()).0, 200);
+}
+
+#[test]
+fn the_edit_page_has_a_logo_for_every_theme() {
+    let night = logo_tile("fileflop-night", false);
+    for theme in themes::THEMES.iter().map(|t| t.id).chain(["fileflop-day"]) {
+        assert_ne!(logo_tile(theme, false), night, "{theme} has no tile of its own");
+    }
+    assert_eq!(logo_tile("auto", false), logo_tile("sand", false));
+    assert_eq!(logo_tile("", true), logo_tile("ember", false));
 }

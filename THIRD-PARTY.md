@@ -51,7 +51,8 @@ server and page were written anew for it.
 ## Programs in the image
 
 The image is based on Debian and holds these programs from Debian's own packages, unchanged, which Fileflop starts
-to make thumbnails. Their licences are in the image under `/usr/share/doc/<package>/copyright`.
+to make thumbnails. Of the Mesa and LLVM
+packages that come with them (with z3) the files are left out, as nothing here draws with OpenGL. Their licences are in the image under `/usr/share/doc/<package>/copyright`.
 
 | Program | Used for | Licence |
 |---|---|---|
@@ -70,9 +71,9 @@ files packed for sending and the sample web server settings left out. "Edit in â
 
 | Editor | Version | Opens | Licence |
 |---|---|---|---|
-| [WordCraft](https://github.com/storytold/wordcraft) | 0.21.0 | Word and OpenDocument texts | MIT or Apache-2.0 |
+| [WordCraft](https://github.com/storytold/wordcraft) | 0.22.0 | Word and OpenDocument texts | MIT or Apache-2.0 |
 | [GridCraft](https://github.com/storytold/gridcraft) | 0.20.0 | Spreadsheets | MIT or Apache-2.0 |
-| [DeckCraft](https://github.com/storytold/deckcraft) | 0.20.0 | Presentations | MIT or Apache-2.0 |
+| [DeckCraft](https://github.com/storytold/deckcraft) | 0.21.0 | Presentations | MIT or Apache-2.0 |
 | [PdfCraft](https://github.com/storytold/pdfcraft) | 0.23.2 | PDFs | MIT or Apache-2.0 |
 
 The image also carries the command-line programs of the same four, of the same versions (pinned by SHA-256 for each

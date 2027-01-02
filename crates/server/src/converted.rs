@@ -1,7 +1,8 @@
 //! Files LibreOffice makes of another (plan 054): a PDF of all the pages of an Apple Pages, Numbers or Keynote
-//! file, to look at (`GET /api/as-pdf`), and a `.pptx` of an OpenDocument slide file for DeckCraft, which
-//! doesn't read that kind (`GET /api/edit/made`). Which endings: the table of endings (`as_pdf`,
-//! `Handed::Made`); nothing else is ever converted here.
+//! file, to look at (`GET /api/as-pdf`), and a `.pptx` of an OpenDocument or old
+//! PowerPoint slide file for DeckCraft, which doesn't read the one and doesn't save the other as `.pptx`
+//! (`GET /api/edit/made`). Which endings: the table of endings (`as_pdf`, `Handed::Made`, `Handed::Remade`);
+//! nothing else is ever converted here.
 //!
 //! - Made in the background, never while a worker waits long: a request waits a moment (`ASK_WAIT`), then
 //!   is told "being made, ask again" (503 with `Retry-After`). At most `AT_ONCE` run at a time; a source
@@ -18,6 +19,7 @@
 //!   again and again.
 
 use crate::thumbs::{self, Ran};
+use fileflop_shared::endings::{self, Handed};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, LazyLock, Mutex};
@@ -124,7 +126,7 @@ pub(crate) fn ask_in(dir: &Path, path: &Path, to: To, soffice: Option<&Path>, wa
         return State::Failed(Why::Failed);
     }
     let kept = kept_at(dir, path, &md, to);
-    if kept.is_file() {
+    if let Some(kept) = found(&kept) {
         // (Used now: the last to go when the room is made.)
         let _ = std::fs::File::options().append(true).open(&kept).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         return State::Ready(kept);
@@ -143,12 +145,11 @@ pub(crate) fn ask_in(dir: &Path, path: &Path, to: To, soffice: Option<&Path>, wa
             if started {
                 return match w.failed.get(&kept) {
                     Some((_, why)) => State::Failed(*why),
-                    None if kept.is_file() => State::Ready(kept),
-                    None => State::Failed(Why::Failed),
+                    None => found(&kept).map(State::Ready).unwrap_or(State::Failed(Why::Failed)),
                 };
             }
             // (Made meanwhile by another request, or failed.)
-            if kept.is_file() {
+            if let Some(kept) = found(&kept) {
                 return State::Ready(kept);
             }
             if let Some((_, why)) = w.failed.get(&kept) {
@@ -183,23 +184,186 @@ pub(crate) fn ask_in(dir: &Path, path: &Path, to: To, soffice: Option<&Path>, wa
     }
 }
 
+/// What is kept under `kept`, when it is: the name itself, or the one that says a picture is missing from it.
+fn found(kept: &Path) -> Option<PathBuf> {
+    [kept.to_path_buf(), short_of_a_picture(kept)].into_iter().find(|p| p.is_file())
+}
+
+/// The name a copy is kept under when a picture couldn't be copied into it.
+fn short_of_a_picture(kept: &Path) -> PathBuf {
+    let ext = kept.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    kept.with_extension(format!("{LOST}.{ext}"))
+}
+
+const LOST: &str = "lost";
+
+/// A copy, as `ask` gives it, that a picture of the file is missing from.
+pub fn lost_a_picture(kept: &Path) -> bool {
+    kept.file_stem().is_some_and(|s| Path::new(s).extension().is_some_and(|e| e == LOST))
+}
+
+/// `xml` (flat OpenDocument) holds a picture LibreOffice couldn't read, which it leaves out when it reads the
+/// file again: a `draw:image` with content and no `draw:mime-type`, with no PNG of it beside it. (Its own
+/// drawing of a table, a "VCLMTF" file, has no type either and is made again. So is the one it writes after a
+/// chart or an embedded object: the object itself is in the copy.)
+fn holds_an_unread_picture(xml: &[u8]) -> bool {
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+    let mut rest = xml;
+    // (Images that follow each other are one picture in several forms.)
+    let (mut unread, mut png) = (false, false);
+    while let Some(at) = find(rest, b"<draw:image") {
+        let before = rest[..at].trim_ascii_end();
+        let stands_for_an_object = before.ends_with(b"</draw:object>") || before.ends_with(b"</draw:object-ole>");
+        if !before.is_empty() {
+            if unread && !png {
+                return true;
+            }
+            (unread, png) = (false, false);
+        }
+        let tag = &rest[at..];
+        let Some(open) = tag.iter().position(|b| *b == b'>') else { break };
+        let head = &tag[..open];
+        let end = if head.ends_with(b"/") { open + 1 } else { find(tag, b"</draw:image>").map_or(tag.len(), |e| e + b"</draw:image>".len()) };
+        png |= find(head, b"image/png").is_some();
+        if !stands_for_an_object && find(head, b"draw:mime-type").is_none() {
+            let body = &tag[open..end];
+            let data = find(body, b"<office:binary-data>").map(|d| body[d + b"<office:binary-data>".len()..].trim_ascii_start());
+            unread |= data.is_some_and(|d| !d.starts_with(b"VkNMTVRG"));
+        }
+        rest = &tag[end..];
+    }
+    unread && !png
+}
+
 /// Makes `to` of `path` with LibreOffice and keeps it at `kept`.
 fn convert(path: &Path, to: To, soffice: &Path, kept: &Path, dir: &Path) -> Result<(), Why> {
     let copy = crate::sealed::plain_copy(path).map_err(|_| Why::Failed)?;
     let work = thumbs::scratch_dir();
-    let out = work.join("out");
-    let _ = std::fs::create_dir_all(&out);
-    // A profile of its own, so it never waits for another LibreOffice, and nothing of one run is in the next.
-    let profile = format!("-env:UserInstallation=file://{}", work.join("profile").display());
-    let ran = thumbs::run_within(std::process::Command::new(soffice).arg(profile).args(["--headless", "--norestore", "--convert-to", to.ext(), "--outdir"]).arg(&out).arg(&copy.path), CONVERT_TIME);
-    let made = std::fs::read_dir(&out).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(to.ext()))));
-    let result = match (ran, made) {
-        (Ran::TooLong, _) => Err(Why::Slow),
-        (Ran::Done, Some(made)) => keep(&made, kept, dir),
-        _ => Err(Why::Failed),
+    // A profile of its own, so it never waits for another LibreOffice, and nothing of one file is in the next.
+    let profile = thumbs::profile_arg(&work);
+    let until = Instant::now() + CONVERT_TIME;
+    let run = |source: &Path, kind: &str| -> Result<PathBuf, Why> {
+        let out = work.join(kind);
+        let _ = std::fs::create_dir_all(&out);
+        let ran = thumbs::run_within(std::process::Command::new(soffice).arg(&profile).args(["--headless", "--norestore", "--convert-to", kind, "--outdir"]).arg(&out).arg(source), until.saturating_duration_since(Instant::now()));
+        let made = std::fs::read_dir(&out).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind))));
+        match (ran, made) {
+            (Ran::TooLong, _) => Err(Why::Slow),
+            (Ran::Done, Some(made)) => Ok(made),
+            _ => Err(Why::Failed),
+        }
     };
+    // An old PowerPoint file goes in two steps: made into .pptx at once, LibreOffice (26.8) names some of its
+    // colours after its own theme, and they come out green. Its flat XML has the true colour beside that name.
+    let old = to == To::Pptx && matches!(endings::of(&crate::model::shown_name(&copy.path)).handed, Handed::Remade(_));
+    let mut lost = false;
+    let result = if old {
+        run(&copy.path, "fodp").and_then(|flat| {
+            let xml = std::fs::read(&flat).map_err(|_| Why::Failed)?;
+            lost = holds_an_unread_picture(&xml);
+            std::fs::write(&flat, without_theme_colours(&xml)).map_err(|_| Why::Failed)?;
+            run(&flat, to.ext())
+        })
+    } else {
+        run(&copy.path, to.ext())
+    };
+    let result = result.and_then(|made| keep(&made, &if lost { short_of_a_picture(kept) } else { kept.to_path_buf() }, dir));
     let _ = std::fs::remove_dir_all(&work);
     result
+}
+
+/// `xml` (flat OpenDocument, as LibreOffice writes it) without its `loext:…complex-color` elements.
+fn without_theme_colours(xml: &[u8]) -> Vec<u8> {
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+    let mut out = Vec::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(at) = find(rest, b"<loext:") {
+        let tag = &rest[at..];
+        let name_end = tag.iter().position(|b| b" \t\r\n/>".contains(b)).unwrap_or(tag.len());
+        let name = &tag[1..name_end];
+        let end = tag.iter().position(|b| *b == b'>').and_then(|open| {
+            if !name.ends_with(b"complex-color") {
+                return None;
+            }
+            if tag[open - 1] == b'/' {
+                return Some(open + 1);
+            }
+            let close = [b"</", name, b">"].concat();
+            find(tag, &close).map(|c| c + close.len())
+        });
+        match end {
+            Some(end) => {
+                out.extend_from_slice(&rest[..at]);
+                rest = &tag[end..];
+            }
+            None => {
+                out.extend_from_slice(&rest[..at + 1]);
+                rest = &tag[1..];
+            }
+        }
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+/// What a binary PowerPoint file is, as far as DeckCraft goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OldSlides {
+    /// PowerPoint 97 or later: DeckCraft reads it.
+    Readable,
+    /// With a password: neither LibreOffice here nor DeckCraft opens it.
+    Locked,
+    /// Something else (PowerPoint 95, damaged, not PowerPoint).
+    Other,
+}
+
+/// `head` starts a compound file ([MS-CFB]) of `len` bytes whose directory and allocation tables are all there.
+fn is_whole(head: &[u8; 512], len: u64) -> bool {
+    let number = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let shift = u16::from_le_bytes([head[30], head[31]]);
+    if head[..8] != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] || !(shift == 9 || shift == 12) {
+        return false;
+    }
+    // (The first directory sector, and the allocation table's sectors that the header lists; 0xFFFFFFFF: none.)
+    std::iter::once(48).chain((76..512).step_by(4)).map(number).all(|n| n == u32::MAX || (u64::from(n) + 2) << shift <= len)
+}
+
+/// Looks for the file's "current user" record ([MS-PPT] 2.3.2), whose token says which of these it is.
+pub fn old_slides(path: &Path) -> OldSlides {
+    let Ok(copy) = crate::sealed::plain_copy(path) else { return OldSlides::Other };
+    let Ok(mut file) = std::fs::File::open(&copy.path) else { return OldSlides::Other };
+    let Ok(len) = file.metadata().map(|m| m.len()) else { return OldSlides::Other };
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut held = 0;
+    // (A file that was cut off has its tables beyond its end: DeckCraft can't read that one.)
+    let mut head = [0u8; 512];
+    if std::io::Read::read_exact(&mut file, &mut head).is_err() || std::io::Seek::rewind(&mut file).is_err() {
+        return OldSlides::Other;
+    }
+    let whole = is_whole(&head, len);
+    loop {
+        let Ok(n) = std::io::Read::read(&mut file, &mut buf[held..]) else { return OldSlides::Other };
+        if n == 0 {
+            return OldSlides::Other;
+        }
+        let have = held + n;
+        for w in buf[..have].windows(14) {
+            if w[..2] == [0xF6, 0x0F] && w[6..10] == [0x14, 0, 0, 0] {
+                match w[10..14] {
+                    [0x5F, 0xC0, 0x91, 0xE3] if whole => return OldSlides::Readable,
+                    [0xDF, 0xC4, 0xD1, 0xF3] => return OldSlides::Locked,
+                    _ => {}
+                }
+            }
+        }
+        // (A record across two reads.)
+        held = have.min(13);
+        buf.copy_within(have - held..have, 0);
+    }
 }
 
 /// Puts what was made in the cache (sealed when the server has a key), then makes room.
@@ -253,12 +417,68 @@ pub fn why_text(why: Why) -> &'static str {
 pub fn forget(path: &Path, md: &std::fs::Metadata) {
     let dir = dir();
     for to in [To::Pdf, To::Pptx] {
-        let _ = std::fs::remove_file(kept_at(&dir, path, md, to));
+        let kept = kept_at(&dir, path, md, to);
+        let _ = std::fs::remove_file(short_of_a_picture(&kept));
+        let _ = std::fs::remove_file(kept);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_libreoffice_could_not_read_is_noticed() {
+        let image = |mime: &str, data: &str| format!("<draw:image{mime}>\n <office:binary-data>{data}</office:binary-data>\n </draw:image>");
+        let frame = |images: &[String]| format!("<draw:frame>\n {}\n </draw:frame>", images.join("\n "));
+        let lost = |xml: String| super::holds_an_unread_picture(xml.as_bytes());
+        assert!(lost(frame(&[image("", "M6oAAA")])));
+        assert!(lost([frame(&[image(" draw:mime-type=\"image/png\"", "iVBOR")]), frame(&[image("", "M6oAAA")])].concat()));
+        // A PNG of it beside it, a kind it knows, its own drawing of a table, and a picture linked to.
+        assert!(!lost(frame(&[image("", "M6oAAA"), image(" draw:mime-type=\"image/png\"", "iVBOR")])));
+        assert!(!lost(frame(&[image(" draw:mime-type=\"image/x-wmf\"", "183GmgAA")])));
+        assert!(!lost(frame(&[image("", "VkNMTVRGAQAx")])));
+        assert!(!lost("<draw:frame><draw:image xlink:href=\"x\"/></draw:frame>".to_string()));
+        // The stand-in after a chart and after an embedded sheet; a lost picture in another frame still counts.
+        for object in ["<draw:object>\n <office:document/>\n </draw:object>", "<draw:object-ole>\n <office:binary-data>0M8R</office:binary-data>\n </draw:object-ole>"] {
+            let embedded = frame(&[object.to_string(), image("", "AQAAAGwA")]);
+            assert!(!lost(embedded.clone()));
+            assert!(lost([embedded.clone(), frame(&[image("", "M6oAAA")])].concat()));
+            assert!(lost([frame(&[image("", "M6oAAA")]), embedded].concat()));
+        }
+    }
+
+    #[test]
+    fn theme_colour_names_are_taken_out_and_nothing_else() {
+        let xml = br##"<a draw:fill-color="#5b9bd5"><loext:fill-complex-color loext:theme-type="accent1"/><loext:char-complex-color x="1"><loext:transformation/></loext:char-complex-color><loext:table x="y"/></a>"##;
+        assert_eq!(super::without_theme_colours(xml), br##"<a draw:fill-color="#5b9bd5"><loext:table x="y"/></a>"##.to_vec());
+    }
+
+    #[test]
+    fn an_old_powerpoint_file_is_told_apart_by_its_current_user_record() {
+        let dir = std::env::temp_dir().join(format!("fileflop-old-slides-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |name: &str, token: [u8; 4], before: usize, cut: bool| {
+            // A header whose tables are in sector 0 (or, for a cut file, far beyond the end).
+            let mut bytes = vec![0xFFu8; 512];
+            bytes[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+            bytes[30..32].copy_from_slice(&[9, 0]);
+            bytes[48..52].copy_from_slice(&[0, 0, 0, 0]);
+            bytes[76..80].copy_from_slice(&(if cut { 5000u32 } else { 0 }).to_le_bytes());
+            bytes.resize(1024 + before, 0);
+            bytes.extend([0, 0, 0xF6, 0x0F, 30, 0, 0, 0, 0x14, 0, 0, 0]);
+            bytes.extend(token);
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            super::old_slides(&path)
+        };
+        let readable = [0x5F, 0xC0, 0x91, 0xE3];
+        assert_eq!(of("a.ppt", readable, 0, false), super::OldSlides::Readable);
+        // (This one lies across two reads.)
+        assert_eq!(of("b.ppt", [0xDF, 0xC4, 0xD1, 0xF3], 64 * 1024 - 1024 - 7, false), super::OldSlides::Locked);
+        assert_eq!(of("c.ppt", [1, 2, 3, 4], 0, false), super::OldSlides::Other);
+        assert_eq!(of("d.ppt", readable, 0, true), super::OldSlides::Other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     /// A stand-in for LibreOffice (no real one on the computers this was made on): a script that writes

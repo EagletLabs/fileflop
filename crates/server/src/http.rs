@@ -52,6 +52,15 @@ impl<T> Lock<T> {
     }
 }
 
+/// Files that a stop left half sent on an FTP server or a share are removed, and multipart uploads left in a
+/// bucket aborted: now, every hour, and as soon as an upload is given up. On a thread of its own, as a server that doesn't answer takes its time.
+fn watch_unfinished(app: Arc<App>) {
+    let _ = std::thread::Builder::new().name("fileflop-sending".into()).spawn(move || loop {
+        crate::remote::clean_left(|id| app.accounts.lock().unwrap().mounts.iter().find(|m| m.id == id).cloned());
+        crate::remote::until_the_next_clean(std::time::Duration::from_secs(60 * 60));
+    });
+}
+
 pub struct App {
     pub accounts: Lock<Accounts>,
     pub settings: Lock<ServerSettings>,
@@ -110,13 +119,19 @@ pub fn serve() -> Result<(), String> {
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
         eprintln!("fileflop: something went wrong inside the server ({at})");
     }));
-    serve_with(crate::env::Env::of_process())
+    // Also clears what a stopped run left in the temporary folder.
+    run(crate::env::Env::of_process(), Some(&std::env::temp_dir()))
 }
 
 /// Serves with settings from `env` (sign-in, e-mail, sections, mounts, the first admin's password) instead
 /// of the process's own: the whole-server test gives a made-up one.
+#[cfg(test)]
 pub fn serve_with(env: crate::env::Env) -> Result<(), String> {
-    let (_, workers) = start(&address(), false, &env)?;
+    run(env, None)
+}
+
+fn run(env: crate::env::Env, temp: Option<&std::path::Path>) -> Result<(), String> {
+    let (_, workers) = start_clearing(&address(), false, &env, temp)?;
     for w in workers {
         let _ = w.join();
     }
@@ -129,6 +144,12 @@ pub fn serve_with(env: crate::env::Env) -> Result<(), String> {
 /// one people are told, and no account is made from the environment.
 /// `env`: the settings given by the environment (env.rs).
 pub fn start(addr: &str, alone: bool, env: &crate::env::Env) -> Result<(u16, Vec<std::thread::JoinHandle<()>>), String> {
+    start_clearing(addr, alone, env, None)
+}
+
+/// `temp`: the temporary folder to clear of scratch folders a stopped run left, once the port is ours and before
+/// any request is answered. None in tests: they run beside each other in one temporary folder.
+fn start_clearing(addr: &str, alone: bool, env: &crate::env::Env, temp: Option<&std::path::Path>) -> Result<(u16, Vec<std::thread::JoinHandle<()>>), String> {
     // Listen first: a start that fails (the port is taken) leaves no folders behind.
     let server = Arc::new(Server::http(addr).map_err(|e| format!("can't listen on {addr}: {e}"))?);
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
@@ -137,6 +158,9 @@ pub fn start(addr: &str, alone: bool, env: &crate::env::Env) -> Result<(u16, Vec
         std::fs::create_dir_all(&d).map_err(|e| format!("{} can't be made: {e}", d.display()))?;
     }
     // Scratch files of a run that ended badly.
+    if let Some(temp) = temp {
+        crate::thumbs::clear_left_scratch(temp);
+    }
     if let Ok(rd) = std::fs::read_dir(store::work_dir()) {
         for item in rd.flatten() {
             let _ = std::fs::remove_dir_all(item.path()).or_else(|_| std::fs::remove_file(item.path()));
@@ -238,6 +262,7 @@ pub fn start(addr: &str, alone: bool, env: &crate::env::Env) -> Result<(u16, Vec
         convert: Default::default(),
         keys,
     });
+    watch_unfinished(app.clone());
     // (The mail log's place is fixed now, on this thread.)
     app.mail.log_path();
     if !alone {
@@ -260,6 +285,7 @@ pub fn start(addr: &str, alone: bool, env: &crate::env::Env) -> Result<(u16, Vec
     crate::editors::pack_all();
     if !alone {
         crate::mail::watch(app.clone());
+        crate::drafts::watch(app.clone());
         crate::newer::watch(app.clone());
     }
     // One thread takes every request (door.rs): the health check is answered there; a request whose body is
@@ -720,7 +746,7 @@ pub(crate) fn handle(req: Request, app: &Arc<App>) {
         "/oidc/start" => provider_start(req, app),
         "/oidc/callback" => provider_back(req, app),
         // "Edit in …": the framing page and the editors' own files (editors.rs).
-        "/edit" | "/edit/edit.js" | "/edit/edit.css" | "/edit/theme.css" => crate::editors::page(req, app, &path),
+        "/edit" | "/edit/edit.js" | "/edit/edit.css" | "/edit/theme.css" | "/edit/logo.png" => crate::editors::page(req, app, &path),
         p if p.starts_with("/editors/") => crate::editors::serve(req, app),
         p => page_file(req, app, p.trim_start_matches('/')),
     }

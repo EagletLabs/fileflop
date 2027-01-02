@@ -1901,3 +1901,93 @@ pub struct DownloadReady {
 pub struct ZipPasswordSet {
     pub password: Option<String>,
 }
+
+/// The name a new file gets: what was typed, with `ending` when it has none. (What follows a dot counts as an
+/// ending only if it looks like one, so "notes 31.12" still gets it.) A Markdown file or drawing whose ending
+/// was typed as well as kept in the box gets it once.
+pub fn new_file_name(typed: &str, ending: &str) -> String {
+    let name = typed.trim();
+    let has_one = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| !e.contains(char::is_whitespace) && e.chars().any(char::is_alphabetic));
+    let mut name = if has_one { name.to_string() } else { format!("{}{ending}", name.trim_end_matches('.')) };
+    // (A text file's whole name is selected, so two ".txt" there were typed.)
+    let twice = ending.repeat(2);
+    while ending != ".txt" && name.len() >= twice.len() && name.as_bytes()[name.len() - twice.len()..].eq_ignore_ascii_case(twice.as_bytes()) {
+        name.truncate(name.len() - ending.len());
+    }
+    name
+}
+
+// ───────────────────────── new files not saved yet (server: drafts.rs) ─────────────────────────
+
+/// The kinds that can be started without a name.
+pub const DRAFT_ENDINGS: [&str; 7] = ["docx", "xlsx", "pptx", "pdf", "txt", "md", "excalidraw"];
+
+/// One unsaved file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DraftItem {
+    pub id: String,
+    pub ext: String,
+    /// When its content was last kept (seconds).
+    pub changed_at: u64,
+    pub size: u64,
+    /// Which content it is (a keeping says which one it was made from).
+    #[serde(default)]
+    pub stamp: String,
+    /// The first words of it.
+    #[serde(default)]
+    pub peek: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DraftPlace {
+    pub id: String,
+    pub name: String,
+}
+
+/// `GET /api/draft/info`: what an unsaved file is and where it is offered to be saved.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DraftWhere {
+    pub id: String,
+    pub ext: String,
+    pub root: String,
+    pub dir: String,
+    /// The folder it was started in can't take it any more: `root` and `dir` are another.
+    pub moved: bool,
+    /// The places the person may save in.
+    pub places: Vec<DraftPlace>,
+    pub may_save: bool,
+    pub why: String,
+    /// The person has connected folders they can write to, which aren't among the places: the box says so.
+    #[serde(default)]
+    pub remote: bool,
+    /// The editor it opens in (empty for text and drawings, which the page edits itself).
+    pub editor: String,
+    pub editor_name: String,
+    pub prefix: String,
+    pub author: String,
+    /// The language the person's pages are shown in.
+    pub lang: String,
+    /// Something was kept in it, ever.
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub stamp: String,
+    /// It is a file by now.
+    #[serde(default)]
+    pub saved: Option<DraftSaved>,
+}
+
+/// The file a draft became.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DraftSaved {
+    pub root: String,
+    pub path: String,
+    pub name: String,
+    pub stamp: String,
+    /// The draft holds newer work than what was saved (another tab's): it stays.
+    #[serde(default)]
+    pub other: bool,
+}

@@ -17,6 +17,7 @@ pub mod model;
 pub mod opening;
 pub mod order;
 pub mod pad;
+pub mod pad_undo;
 // Uploads in pieces that go on where they stopped (plan 051).
 pub mod pieces;
 // Playable copies of videos and sound the browser can't play (plan 055).

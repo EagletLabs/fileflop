@@ -52,17 +52,26 @@ ROOT=$(curl -s -H "Authorization: Bearer $KEY" "$FF/api/state" | jq -r '.roots[]
 **Upload a file** into a folder (`dir`). A name that is taken is never overwritten: the new file is then called
 `report (2).txt`. Write a space in `name` or `dir` as `%20`. `sub=Trip/Day%201` puts it into folders inside
 `dir`, made where they aren't there yet. The answer holds the notes of the place (`meta`); add `notes=no` when you
-send many files and don't read them.
+send many files and don't read them. With `once=` (a name of your own for this one upload: exactly 22 letters and digits) a
+request sent again after a lost answer gets the first answer and stores nothing twice, for 24 hours; while the first
+try is still arriving the answer is 503. The same `once=` with another place, folder, `sub`, name or size answers 409
+and stores nothing. At most 10,000 of these answers are kept for a person, the oldest going first; those younger than an hour are all
+kept.
 
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -H "X-Fileflop: 1" --data-binary @report.txt "$FF/api/upload?root=$ROOT&dir=/&name=report.txt" | jq -r .text
 ```
 
+**A big file onto FTP, S3 or SMB storage** goes the same way: `upload/start?mount=…&path=…&name=…&size=…&changed=…`,
+the pieces, then `finish`. The server holds the file and passes it on: `finish` answers 202 with `passed` and `size`
+while it does, and is asked again until it answers 200 or why not. It goes on without being asked.
+
 **A big file in pieces** that goes on where it stopped: `upload/start` (the same `root`, `dir`, `name`, `sub`, with
 `size` in bytes and any number as `changed`) answers `{"id":…,"have":…}`: the bytes the server has. Send the rest
 in pieces to `upload/piece?id=…&at=<have>` (each answers the new `have`; a piece at another offset gets 409 and
 `have`), then `upload/finish?id=…`. Asked again with the same name, size and `changed`, `start` gives the same
-upload, so a script that broke off goes on from `have`. `upload/drop?id=…` forgets it; unfinished ones go after
+upload, so a script that broke off goes on from `have`. `upload/drop?id=…` forgets it, and answers `null`, or a sentence
+when a stopped send to external storage may have left half of the file under a name there. Unfinished ones go after
 three days.
 
 ```sh

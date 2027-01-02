@@ -17,7 +17,7 @@ use std::time::Duration;
 use fileflop_shared::api::SmbForm;
 use smb::{Client, ClientConfig, ConnectionConfig, CreateOptions, Dialect, Directory, FileAccessMask, FileAttributes, FileCreateArgs, FileDispositionInformation, FileFullDirectoryInformation, FileRenameInformation, Resource, ResourceHandle, Status, UncPath};
 
-use crate::remote::{clean_name, part_path, path_parts, PartFile, RemoteEntry};
+use crate::remote::{clean_name, part_path, path_parts, Candidate, PartFile, RemoteEntry};
 
 pub const DEFAULT_PORT: u16 = 445;
 /// Connecting, signing in, and every answer.
@@ -228,13 +228,15 @@ pub fn download(t: &Target, path: &str, to: &Path) -> Result<u64, String> {
     fetched
 }
 
-/// Sends a local file, replacing a file of that name. A send that breaks off leaves no half file.
-pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
-    let item = item_path(t, path)?;
+/// Sends a local file to the share under the temporary name `temp`, then renames it to the first name of `next`
+/// that is free; the server refuses a name that is there, in one step with the rename. None: none was free.
+/// When it fails, what was written under `temp` may stay (a lost connection can't remove it): the caller does.
+pub fn upload(t: &Target, from: &Path, temp_path: &str, next: &mut dyn FnMut() -> Option<Candidate>) -> Result<Option<String>, String> {
+    let temp = item_path(t, temp_path)?;
     let mut local = fs::File::open(from).ok().filter(|f| f.metadata().map(|m| m.is_file()).unwrap_or(false)).ok_or_else(|| CANT_READ.to_string())?;
     let c = Conn::open(t)?;
     let no = "The SMB server did not take the file. You may not be allowed to put files there.";
-    let file = c.client.create_file(&c.at(&item), &FileCreateArgs::make_overwrite(FileAttributes::new(), CreateOptions::new().with_non_directory_file(true))).map_err(|e| said(e, no))?;
+    let file = c.client.create_file(&c.at(&temp), &FileCreateArgs::make_create_new(FileAttributes::new(), CreateOptions::new().with_non_directory_file(true))).map_err(|e| said(e, no))?;
     let Resource::File(file) = file else {
         let _ = handle(&file).close();
         return Err(no.into());
@@ -242,6 +244,7 @@ pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
     let sent = (|| {
         let mut buffer = vec![0u8; BLOCK];
         let mut bytes = 0u64;
+        crate::remote::from_the_start();
         loop {
             let count = match local.read(&mut buffer) {
                 Ok(0) => break,
@@ -258,14 +261,52 @@ pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
                 done += n;
             }
             bytes += count as u64;
+            crate::remote::went(count as u64);
         }
-        Ok(bytes)
+        while let Some(candidate) = next() {
+            let item = item_path(t, &candidate.path)?;
+            // (Asked first for the other spelling, and for a folder of that name, which is answered otherwise.)
+            let other = candidate.other.as_deref().map(|o| item_path(t, o)).transpose()?;
+            if c.there(&item)? || other.map(|o| c.there(&o)).transpose()? == Some(true) {
+                continue;
+            }
+            crate::remote::naming(temp_path, &candidate.path);
+            match file.set_info(FileRenameInformation { replace_if_exists: false.into(), root_directory: 0, file_name: item.as_str().into() }) {
+                Ok(()) => return Ok(Some(candidate.shown)),
+                Err(e) if status_of(&e) == Some(NAME_COLLISION) => {}
+                // (The answer may have been lost with the connection: asked on a new one whether it was done.)
+                Err(e) => return if renamed(t, &temp, &item) { Ok(Some(candidate.shown)) } else { Err(said(e, no)) },
+            }
+        }
+        Ok(None)
     })();
-    if sent.is_err() {
-        let _ = file.set_info(FileDispositionInformation::default());
-    }
     let _ = file.close();
     sent
+}
+
+/// Whether the temporary file has gone to `item`, asked over a new connection.
+fn renamed(t: &Target, temp: &str, item: &str) -> bool {
+    Conn::open(t).is_ok_and(|c| c.there(temp) == Ok(false) && c.there(item) == Ok(true))
+}
+
+/// Whether there is a file or folder of that path; false also where its folder is gone.
+pub fn there(t: &Target, path: &str) -> Result<bool, String> {
+    let item = item_path(t, path)?;
+    Conn::open(t)?.there(&item)
+}
+
+/// Removes what a send left under a temporary name. True: nothing is there (any more); false: the server won't
+/// remove it; an error: it couldn't be asked.
+pub fn discard(t: &Target, path: &str) -> Result<bool, String> {
+    let item = item_path(t, path)?;
+    let c = Conn::open(t)?;
+    if !c.there(&item)? {
+        return Ok(true);
+    }
+    match remove(t, path, false) {
+        Ok(()) => Ok(true),
+        Err(_) => c.there(&item).map(|there| !there),
+    }
 }
 
 pub fn make_dir(t: &Target, path: &str) -> Result<(), String> {
@@ -377,11 +418,29 @@ impl Conn {
     }
 }
 
+impl Conn {
+    /// Whether there is a file or folder of that path.
+    fn there(&self, item: &str) -> Result<bool, String> {
+        match self.client.create_file(&self.at(item), &FileCreateArgs::make_open_existing(FileAccessMask::new().with_file_read_attributes(true))) {
+            Ok(r) => {
+                let _ = handle(&r).close();
+                Ok(true)
+            }
+            Err(e) if matches!(status_of(&e), Some(NAME_NOT_FOUND | PATH_NOT_FOUND)) => Ok(false),
+            Err(e) => Err(said(e, "The SMB server could not say whether that name is there already.")),
+        }
+    }
+}
+
 impl Drop for Conn {
     fn drop(&mut self) {
         let _ = self.client.close();
     }
 }
+
+const NAME_COLLISION: u32 = 0xC000_0035;
+const NAME_NOT_FOUND: u32 = 0xC000_0034;
+const PATH_NOT_FOUND: u32 = 0xC000_003A;
 
 fn status_of(e: &smb::Error) -> Option<u32> {
     match e {
@@ -544,5 +603,96 @@ mod tests {
         let e = list(&t, "").unwrap_err();
         assert!(e == CANT_REACH || e == LOST, "{e}");
         assert!(!e.contains("made-up-password"));
+    }
+
+    /// Against a real server, as the repository has no stand-in for SMB: run with `cargo test -- --ignored smb`
+    /// and `FILEFLOP_TEST_SMB=127.0.0.1:445`, `_SMB_SHARE`, `_SMB_USER`, `_SMB_PASSWORD` of a share that may be
+    /// written to (its files are named `test-…` and removed again).
+    #[test]
+    #[ignore = "needs an SMB server"]
+    fn a_real_share_never_replaces_and_holds_nothing_half() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        let var = |n: &str| std::env::var(format!("FILEFLOP_TEST_SMB{n}")).expect("the server's settings");
+        let (host, port) = var("").rsplit_once(':').map(|(h, p)| (h.to_string(), p.to_string())).unwrap();
+        let target = |port: String| Target::from_form(&SmbForm { server: host.clone(), port, share: var("_SHARE"), user: var("_USER"), password: var("_PASSWORD"), ..form() }).unwrap();
+        let mount = |id: &str, smb: Target| Mount { id: id.into(), name: "Share".into(), kind: MountKind::Smb, folder: Default::default(), nfs_source: String::new(), ftp: Default::default(), s3: Default::default(), smb, encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+        let mut t = target(port.clone());
+        t.outside_only = false;
+        let m = mount("smb-real", t.clone());
+        let dir = std::env::temp_dir().join(format!("fileflop-smb-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, back) = (dir.join("new"), dir.join("back"));
+        let tag = format!("test-{}", std::process::id());
+        let name = format!("{tag}.bin");
+        let raw = |t: &Target| list(t, "").unwrap().into_iter().map(|e| e.name).filter(|n| n.starts_with(&tag) || remote::is_temporary(n)).collect::<Vec<_>>();
+        let read = |t: &Target, n: &str| {
+            let _ = std::fs::remove_file(&back);
+            download(t, n, &back).unwrap();
+            std::fs::read(&back).unwrap()
+        };
+
+        std::fs::write(&from, b"first").unwrap();
+        assert_eq!(remote::upload(&m, &from, "", &name).unwrap(), name);
+        std::fs::write(&from, b"second").unwrap();
+        assert_eq!(remote::upload(&m, &from, "", &name).unwrap(), format!("{tag} (2).bin"));
+        assert_eq!(read(&t, &name), b"first");
+        // A folder of that name takes it too.
+        make_dir(&t, &format!("{tag}-box")).unwrap();
+        assert_eq!(remote::upload(&m, &from, "", &format!("{tag}-box")).unwrap(), format!("{tag}-box (2)"));
+        // Several at once.
+        let mut names: Vec<String> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..4).map(|_| s.spawn(|| remote::upload(&m, &from, "", &name).unwrap())).collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        names.sort();
+        assert_eq!(names.len(), 4);
+        assert!(!names.contains(&name), "{names:?}");
+        assert_eq!(read(&t, &name), b"first");
+        for n in raw(&t) {
+            remove(&t, &n, n == format!("{tag}-box")).unwrap();
+        }
+
+        // The connection breaks in the middle: a way to the server that passes on only so much.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let through = listener.local_addr().unwrap().port();
+        let to = format!("{host}:{port}");
+        std::thread::spawn(move || {
+            let mut cut = true;
+            for client in listener.incoming().flatten() {
+                let server = TcpStream::connect(&to).unwrap();
+                let most = if std::mem::take(&mut cut) { 1_500_000 } else { usize::MAX };
+                let (mut c2, mut s2) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut s2, &mut c2);
+                });
+                let (mut client, mut server) = (client, server);
+                std::thread::spawn(move || {
+                    let (mut buffer, mut passed) = (vec![0; 65536], 0);
+                    while let Ok(n @ 1..) = client.read(&mut buffer) {
+                        passed += n;
+                        if passed > most || server.write_all(&buffer[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = client.shutdown(Shutdown::Both);
+                    let _ = server.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        let mut broken = target(through.to_string());
+        broken.outside_only = false;
+        std::fs::write(&from, vec![b'x'; 5_000_000]).unwrap();
+        let m2 = mount("smb-broken", broken);
+        assert!(remote::upload(&m2, &from, "", &name).is_err());
+        assert!(!raw(&t).contains(&name), "nothing half under the real name: {:?}", raw(&t));
+        // (Removed at once over a new connection; else by the cleaning up later.)
+        remote::clean_left(|id| (id == m2.id).then(|| m2.clone()));
+        assert_eq!(raw(&t), Vec::<String>::new());
+        assert_eq!(remote::upload(&m, &from, "", &name).unwrap(), name);
+        remove(&t, &name, false).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

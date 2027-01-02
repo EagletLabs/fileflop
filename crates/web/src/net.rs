@@ -4,6 +4,7 @@
 //! Outside the browser (the picture program, `picture.rs`) the same requests go to a server on this
 //! computer, one after the other, and the browser-only things do nothing.
 
+#[derive(Clone)]
 pub enum Body {
     Empty,
     Json(String),
@@ -339,6 +340,35 @@ mod browser {
         }
     }
 
+    /// A tab opened by the person's click or key, before its address is known (`fileflopWaitTab` in
+    /// static/start.js). It is closed when dropped without being sent anywhere.
+    pub struct WaitTab(Option<web_sys::Window>);
+
+    impl WaitTab {
+        /// None when the browser blocks the tab. `paper` and `ink` are CSS colours.
+        pub fn open(words: &str, paper: &str, ink: &str) -> Option<WaitTab> {
+            let w = window()?;
+            let open = js_sys::Reflect::get(&w, &JsValue::from_str("fileflopWaitTab")).ok()?.dyn_into::<js_sys::Function>().ok()?;
+            let tab = open.call3(&JsValue::NULL, &JsValue::from_str(words), &JsValue::from_str(paper), &JsValue::from_str(ink)).ok()?;
+            // (Another window's objects don't pass a checked cast.)
+            (!tab.is_null() && !tab.is_undefined()).then(|| WaitTab(Some(tab.unchecked_into())))
+        }
+
+        /// Sends the tab to an address; false when the person has closed it meanwhile.
+        pub fn go(mut self, address: &str) -> bool {
+            let Some(tab) = self.0.take() else { return false };
+            !tab.closed().unwrap_or(true) && tab.location().replace(address).is_ok()
+        }
+    }
+
+    impl Drop for WaitTab {
+        fn drop(&mut self) {
+            if let Some(tab) = self.0.take() {
+                let _ = tab.close();
+            }
+        }
+    }
+
     /// The clipboard is promised now, during a click, for a text that comes later (`copy_now`): `fileflopCopySoon`
     /// in static/start.js. False when the browser can't: then the text is copied the usual way when it comes.
     pub fn copy_soon() -> bool {
@@ -533,6 +563,11 @@ mod browser {
         if let Some(w) = window() {
             let _ = js_sys::Reflect::set(&w.into(), &JsValue::from_str("fileflopUploading"), &JsValue::from_bool(on));
         }
+    }
+
+    /// The browser has a line, as far as it knows.
+    pub fn online() -> bool {
+        window().is_none_or(|w| w.navigator().on_line())
     }
 
     /// Leaving or reloading the page asks first while a drawing has changes that aren't saved (start.js listens).
@@ -767,10 +802,22 @@ mod local {
     pub fn tab_icon(_mark: &str, _png: bool) {}
     pub fn download_text(_name: &str, _text: &str) {}
     pub fn unsaved_asks(_on: bool) {}
+    pub fn online() -> bool {
+        true
+    }
     pub fn pick_picture(_chosen: impl FnOnce(String, Vec<u8>) + 'static) {}
     pub fn read_clipboard(_done: impl FnOnce(Option<String>) + 'static) {}
     pub fn download_bytes(_name: &str, _mime: &str, _bytes: &[u8]) {}
     pub fn open_tab(_address: &str) {}
+    pub struct WaitTab;
+    impl WaitTab {
+        pub fn open(_words: &str, _paper: &str, _ink: &str) -> Option<WaitTab> {
+            None
+        }
+        pub fn go(self, _address: &str) -> bool {
+            false
+        }
+    }
     pub fn copy_soon() -> bool {
         false
     }

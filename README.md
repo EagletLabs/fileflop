@@ -186,12 +186,14 @@ FILEFLOP_EMBEDDINGS_QUERY_PREFIX=query:
 FILEFLOP_EMBEDDINGS_TEXT_PREFIX=passage:
 ```
 
-**Editing office files and PDFs in the browser.** The image comes with four web editors: WordCraft 0.21.0 (`.docx`,
+**Editing office files and PDFs in the browser.** The image comes with four web editors: WordCraft 0.22.0 (`.docx`,
 `.docm`, `.dotx`, `.dotm`, `.doc`, `.odt`, `.ott`, `.fodt`, `.rtf`), GridCraft 0.20.0 (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`,
-`.csv`, `.tsv`), DeckCraft 0.20.0 (`.pptx`, `.potx`, `.ppsx`, `.ppt`, `.pot`, `.pps`, `.pptm`, and `.odp` when LibreOffice
+`.csv`, `.tsv`), DeckCraft 0.21.0 (`.pptx`, `.potx`, `.ppsx`, `.ppt`, `.pot`, `.pps`, `.pptm`, and `.odp` when LibreOffice
 is there) and PdfCraft 0.23.2 (`.pdf`). DeckCraft is handed a `.pptm` as a `.pptx` (its macros don't run and aren't kept)
-and an `.odp` as a `.pptx` that LibreOffice makes first; what it saves is a `.pptx` beside the file, which stays as it
-was. Apple's `.pages`, `.numbers` and `.key` aren't edited: looked at, they show the picture of their first page and
+and an `.odp`, `.ppt`, `.pot` or `.pps` as a `.pptx` that LibreOffice makes first;
+what it saves is a `.pptx` beside the file, which stays as it was. (Without LibreOffice `.odp` isn't edited, and an old `.ppt`,
+`.pot` or `.pps` opens as it is and is saved as a `.deckcraft` beside it. The same happens when LibreOffice can't
+make the copy of a file DeckCraft reads itself; one with a password isn't opened, and the page says so.) Apple's `.pages`, `.numbers` and `.key` aren't edited: looked at, they show the picture of their first page and
 "Open all pages", a PDF that LibreOffice makes of the whole file (made once, kept in Fileflop's own cache, at most two
 at a time, for files up to 200 MB; without LibreOffice only the picture). An old `.doc`, `.xls` or `.ppt` saved
 from an editor as the newer kind is kept as a `.docx`, `.xlsx` or `.pptx` beside it, and the old file stays as it was. Each as its own release publishes it and under its own licences (MIT or Apache 2.0, with the notices of
@@ -339,7 +341,8 @@ every browser; "Put back in the usual order" is in the same menu and in My setti
 as they are on disk, by name.
 
 One image for linux/amd64 and linux/arm64: a server (Rust) that holds the files, and the page it serves, drawn with
-egui in WebAssembly. Every release is on ghcr.io as `ghcr.io/eagletlabs/fileflop`.
+egui in WebAssembly. Every release is on ghcr.io as `ghcr.io/eagletlabs/fileflop`. Pulling it needs Docker Engine
+23 or containerd 1.5, or newer (an older one stops with an error such as "invalid tar header").
 
 ## Run it
 
@@ -682,21 +685,48 @@ Search includes collapsed folders. Select a destination and confirm with "Move h
 Things are moved by dragging: files and folders onto a folder in the list, in the path at the top or in the side
 list (hold one over a folder for a moment and it opens), onto the trash, or onto another place (which copies).
 Holding Alt copies instead of moving; a move can be taken back for a few seconds. A name that is already taken is
-never overwritten: both are kept. Files dragged in from your computer land in the folder they are dropped on.
+never overwritten: both are kept, on FTP, S3 and SMB storage too. (FTP has no way to create a file only when the
+name is free, so something else writing to the same server in that very moment can still be replaced.) On FTP
+and SMB storage a file arrives under a temporary name (`fileflop-unfinished-….part`, not shown in Fileflop) and gets
+its own name only when it is whole. An FTP account that may not rename gets files sent straight to their own name
+(asked again after a day, or 30 days where a try leaves a file behind),
+so there a send that breaks off can leave half a file if the account may not remove it either; Fileflop says so, and
+names a temporary file it could not remove. Where a send straight to its own name was stopped, the next try never
+removes or replaces what is under that name: it may be someone else's. The file goes up beside it, and Fileflop says
+that the other may be half of it. What a stop or a lost connection leaves under a temporary name is removed
+at once when possible, else by a later hourly clean-up once it is a few hours old. Names of the temporary form are
+refused for uploads and renames. A big file goes to an S3 bucket in parts; what a stopped server left of such an
+upload is aborted by the same clean-up (at once when the upload is cancelled, given up or sent again). A server
+stopped in the very moment an upload is begun can't note it, so a bucket rule that expires unfinished multipart
+uploads after some days is a good extra. The key should have `s3:AbortMultipartUpload`: without it files still go
+up, but the parts of a send that was stopped or failed stay in the bucket until that rule removes them. Files dragged in from your computer land in the folder they are dropped on.
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
-time left, and Cancel (a file cut off is not kept); leaving the page while one runs asks first. Files bigger than
-32 MB use resumable uploads. The browser first reads the file in small slices to calculate SHA-256,
+time left, and Cancel (a file cut off is not kept, except on an FTP account as above; where all or nearly all of it had gone, the card says it
+may have arrived); leaving the page while one runs asks first. For more than one file, "Show files" on the card lists
+each with its size, how far it is and why it was refused, with Cancel for one, Try again for one that failed and Show
+for one that arrived; finished files are counted until you ask for them. Files bigger than
+32 MB use resumable uploads. A smaller file is
+sent again whole when the connection drops, and is not stored twice if only the answer was lost. The browser first reads the file in small slices to calculate SHA-256,
 which the server checks before publishing. Pieces vary from 1 to 16 MB, with fewer simultaneous files on
 slow connections. When the connection drops, the card says "Waiting for
 the connection…" and the upload goes on by itself once it is back; after a reload, choose or drop the same file into
-the same folder again and it goes on from where it was. A completion receipt kept for one hour lets a
+the same folder again and it goes on from where it was. A completion receipt kept for 24 hours lets a
 retry recover after a server restart. Across volumes the server copies to a hidden staging file and
 publishes it only when complete. The destination must support exclusive rename or hard links.
+Big files to FTP, S3 and SMB storage go in pieces too: they wait whole in
+`/data/parts`, and the server then passes the file on, the card saying how far that is. That goes on when the page is
+closed; the disk of `/data` needs room for the big files on their way (twice their size where the storage is
+encrypted), and Cancel no longer stops one once the server has it all. A server stopped meanwhile sends it again when
+the page asks or the same file is chosen again; with the browser closed nothing is sent by itself after a restart, and
+what waits is removed after three days. A file of at most 160 GB goes to S3; to FTP and SMB the server's disk is the limit.
 What has arrived of an unfinished file waits in
 `/data/parts`, outside everyone's files, counts towards the quota of the place it goes to, and is removed after
-three days untouched (Cancel removes it at once; at most 20 unfinished files per person). When you upload several files to the same place at once, each
+three days untouched (Cancel, or "Dismiss" on a failed one, removes it at once; at most 20 unfinished files per
+person). The disk is shared: an upload starts only when it fits beside what the other uploads in progress still need
+(one left alone for ten minutes holds no room until it goes on), and pieces never take the last 5 % (at least 2 GB,
+at most 10 GB, and never more than a tenth of a small disk). When you upload several files to the same place at once, each
 piece reserves room while it arrives. After an interruption only the bytes received count. A folder dropped
 on the page starts going while it is still being read (the card counts the files found), files keep going while
 the tab is in the background, and the folder shown fills in every few seconds as they arrive.
@@ -734,12 +764,15 @@ editor is taken from [Excalidraw RS](crates/draw/UPSTREAM.md).
 The **Scratchpad** (the big button in the sidebar) holds pads of plain text. It can also sit beside your files: pull
 its left edge to the right, or press "Beside your files"; the pad then stays while you browse, with one small mark per
 pad at the right. Right-click a pad card to give it a colour. Right-click in editable pad text to paste plain text at that spot.
-The browser may ask permission or show a Paste button first; when it refuses, Ctrl+V (Cmd+V on a Mac) still pastes. Shift + right-click opens the browser menu. A pad has two ways out: "Download"
+The browser may ask permission or show a Paste button first; when it refuses, Ctrl+V (Cmd+V on a Mac) still pastes. Shift + right-click opens the browser menu. With "Copy text when I select it in a pad" on (My settings; off at first), selecting pad text with the mouse also copies it, as in a Linux terminal. A pad has two ways out: "Download"
 hands the text to your browser as a file, without keeping it in Fileflop; "Save a copy in your files" makes a file of
 it in the folder your files were showing last, or at the top of "My files" if you may only look there (without files of your own: of a place you may write in); the box names it. What you type is kept by itself and
 shows at once in every browser you have a pad open in; two browsers can type at the same time. A pad keeps its
-history (a version a few minutes after you stop typing; all of the last day, then one an hour for a month, then one
-a day) and any version can be looked at, brought back or copied to a new pad. A pad's text can be saved as a file in
+history: a version a few minutes after you stop typing, and also before much is taken out of it (at once or bit by bit),
+before more than a typo of what another wrote is taken out (an agent: anything a person wrote, or before it puts something into their lines), or when someone else (a person or an agent) takes over; all of the last day, then one an hour for a month, then one a day, at most 20 MB
+and 500 versions a pad (beside the storage quota, not counted in it). Each version says who had changed it; a key that can see pads can also see their earlier texts; any can be
+looked at, brought back or copied to a new pad. Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y (Cmd on a Mac), and the two arrows
+under the text, undo and redo what you did on this page; what others or agents wrote stays. A pad's text can be saved as a file in
 a folder, and a text file can be opened as a new pad. The editor has line numbers and find (Ctrl+F); an older version shows which
 of its lines are no longer in the pad. The eye button in a pad's top line chooses whether long lines wrap, how
 big the text is, and whether the text is shown as Markdown beside it (in a narrow window, instead of it). A line
@@ -762,7 +795,7 @@ this each page keeps one connection to the server open (`/api/events`). A proxy 
 that answer on as it comes (no buffering) and not cut it within half a minute; if it can't, the page looks again
 by itself every half minute. Fileflop runs as one server: two copies behind one address wouldn't tell each other.
 Uploads are big requests: a proxy must let `/api/upload`, `/api/upload/piece` (pieces up to 16 MB), `/api/remote/upload`,
-`/api/edit/save` and `/api/text/save` (a drawing with pictures) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
+`/api/edit/save`, `/api/text/save` (a drawing with pictures) and `/mcp/upload` (agents) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
 
 **Audit log access.** Only Admins have access by default. In Control panel → Users or Groups, an Admin can
 turn on “Allow viewing the audit log” for a person or group. A direct grant or any group grant is enough.

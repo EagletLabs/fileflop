@@ -509,12 +509,6 @@
     "fr": "Historique",
     "es": "Historial"
   },
-  "A version is kept a few minutes after you stop typing. All of the last day stay, then one an hour for a month, then one a day.": {
-    "nl": "Een versie wordt een paar minuten nadat je stopt met typen bewaard. Van de laatste dag blijven ze allemaal, daarna een per uur voor een maand, dan een per dag.",
-    "de": "Eine Version wird einige Minuten nach dem letzten Tippen gespeichert. Vom letzten Tag bleiben alle, danach eine pro Stunde für einen Monat, dann eine pro Tag.",
-    "fr": "Une version est conservée quelques minutes après l'arrêt de la frappe. Toutes celles du dernier jour restent, puis une par heure pendant un mois, puis une par jour.",
-    "es": "Se guarda una versión unos minutos después de dejar de escribir. Se conservan todas las del último día, luego una por hora durante un mes y después una por día."
-  },
   "Reading…": {
     "nl": "Lezen…",
     "de": "Wird gelesen…",
@@ -1540,5 +1534,36 @@
     "de": "Diesen Ordner gibt es nicht mehr.",
     "fr": "Ce dossier n’existe plus.",
     "es": "Esa carpeta ya no existe."
+  },
+  "A version is kept a few minutes after you stop typing, and before much is taken out or someone else takes over. All of the last day stay, then one an hour for a month, then one a day.": {"nl": "Een versie wordt bewaard enkele minuten nadat je stopt met typen, en voordat er veel wordt weggehaald of iemand anders het overneemt. Alles van de laatste dag blijft, daarna één per uur gedurende een maand, daarna één per dag.", "de": "Eine Version wird einige Minuten nach dem Tippen behalten, und bevor viel entfernt wird oder jemand anderes übernimmt. Alle vom letzten Tag bleiben, dann eine pro Stunde für einen Monat, dann eine pro Tag.", "fr": "Une version est gardée quelques minutes après la dernière frappe, et avant qu’une grande partie soit retirée ou qu’une autre personne prenne la suite. Toutes celles du dernier jour restent, puis une par heure pendant un mois, puis une par jour.", "es": "Se guarda una versión unos minutos después de dejar de escribir, y antes de que se quite mucho texto o de que otra persona tome el relevo. Se conservan todas las del último día, luego una por hora durante un mes y después una por día."},
+  "Undo ({keys})": {"nl": "Ongedaan maken ({keys})", "de": "Rückgängig ({keys})", "fr": "Annuler ({keys})", "es": "Deshacer ({keys})"},
+  "Redo ({keys})": {"nl": "Opnieuw ({keys})", "de": "Wiederholen ({keys})", "fr": "Rétablir ({keys})", "es": "Rehacer ({keys})"},
+  "You": {"nl": "Jij", "de": "Du", "fr": "Vous", "es": "Tú"},
+  "Agent {agent}": {"nl": "Agent {agent}", "de": "Agent {agent}", "fr": "Agent {agent}", "es": "Agente {agent}"},
+  "{name}, agent {agent}": {"nl": "{name}, agent {agent}", "de": "{name}, Agent {agent}", "fr": "{name}, agent {agent}", "es": "{name}, agente {agent}"},
+  "Before a change by {who}": {"nl": "Vóór een wijziging door {who}", "de": "Vor einer Änderung durch {who}", "fr": "Avant une modification par {who}", "es": "Antes de un cambio de {who}"},
+  "Someone who was removed": {
+    "nl": "Iemand die is verwijderd",
+    "de": "Jemand, der entfernt wurde",
+    "fr": "Une personne supprimée",
+    "es": "Alguien que fue eliminado"
+  },
+  "A key that can see pads can also see their earlier texts.": {
+    "nl": "Een sleutel die notities kan zien, kan ook hun eerdere teksten zien.",
+    "de": "Ein Schlüssel, der Notizen sehen kann, kann auch ihre früheren Texte sehen.",
+    "fr": "Une clé qui peut voir les notes peut aussi voir leurs anciens textes.",
+    "es": "Una clave que puede ver las notas también puede ver sus textos anteriores."
+  },
+  "Copy text when I select it in a pad": {
+    "nl": "Tekst kopiëren als ik die in een notitie selecteer",
+    "de": "Text kopieren, wenn ich ihn in einer Notiz markiere",
+    "fr": "Copier le texte quand je le sélectionne dans une note",
+    "es": "Copiar el texto al seleccionarlo en una nota"
+  },
+  "With the mouse, as in a Linux terminal: select to copy, right-click to paste.": {
+    "nl": "Met de muis, zoals in een Linux-terminal: selecteren kopieert, rechtsklikken plakt.",
+    "de": "Mit der Maus, wie in einem Linux-Terminal: Markieren kopiert, Rechtsklick fügt ein.",
+    "fr": "À la souris, comme dans un terminal Linux : sélectionner copie, clic droit colle.",
+    "es": "Con el ratón, como en una terminal de Linux: seleccionar copia, clic derecho pega."
   }
 }

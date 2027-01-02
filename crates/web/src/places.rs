@@ -388,7 +388,7 @@ impl FileflopApp {
             let hideable = matches!(what[k], What::View(_));
             if rows.len() > 1 || hideable {
                 resp.context_menu(|ui| {
-                    ui.set_width(230.0);
+                    ui.set_width(crate::views::SIDE_MENU_WIDTH);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     if rows.len() > 1 {
                         self.order_menu(ui, Group::Main, &rows, k);
@@ -436,7 +436,7 @@ impl FileflopApp {
                 self.side.moving = Some((Group::Parts, at));
             }
             resp.context_menu(|ui| {
-                ui.set_width(230.0);
+                ui.set_width(crate::views::SIDE_MENU_WIDTH);
                 ui.spacing_mut().item_spacing.y = 1.0;
                 if rows.len() > 1 {
                     self.order_menu(ui, Group::Parts, &rows, k);
@@ -472,7 +472,7 @@ impl FileflopApp {
             self.drop_spot(ui, resp.rect, if i == self.root { DropAt::Folder(self.home.clone()) } else { DropAt::Root(i) });
             if rows.len() > 1 {
                 resp.context_menu(|ui| {
-                    ui.set_width(230.0);
+                    ui.set_width(crate::views::SIDE_MENU_WIDTH);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     self.order_menu(ui, Group::SharedWithMe, &rows, k);
                 });

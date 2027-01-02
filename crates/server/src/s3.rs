@@ -33,6 +33,8 @@ pub const MOST_COPY: u64 = 5 * 1024 * 1024 * 1024;
 pub const MOST_FOLDER_KEYS: usize = 5000;
 /// An upload has at most this many parts (S3's own limit).
 const MOST_PARTS: u64 = 10_000;
+/// The biggest file a bucket takes.
+pub const MOST: u64 = MOST_PARTS * PART as u64;
 
 /// Which store, which bucket, which keys, and the prefix inside the bucket that is the top of the mount.
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -69,7 +71,7 @@ const BAD_KEYS: &str = "The access key or secret key has a character that can't 
 const BAD_PREFIX: &str = "The folder in the bucket can't be used: no \"..\" or \".\" parts, no backslashes.";
 
 const REFUSED_KEYS: &str = "The S3 store refused the access key or the secret key.";
-const NOT_ALLOWED: &str = "The S3 store says this key is not allowed to do that.";
+pub(crate) const NOT_ALLOWED: &str = "The S3 store says this key is not allowed to do that.";
 const NO_SUCH_BUCKET: &str = "The S3 store has no bucket of that name.";
 const WRONG_REGION: &str = "The S3 store says the bucket is in another region, or the address is wrong. Check the region and the address.";
 const GONE: &str = "That file or folder isn't there any more.";
@@ -86,9 +88,10 @@ const NO_NAME: &str = "No file or folder was named.";
 const NOT_EMPTY: &str = "That folder isn't empty.";
 const TAKEN: &str = "There is a file or folder of that name already.";
 const INTO_ITSELF: &str = "A folder can't be moved into itself.";
+const NO_CONDITION: &str = "The store does not know that request.";
 const TOO_BIG_TO_COPY: &str = "Files over 5 GB can't be renamed or moved in an S3 bucket here. Use another S3 tool for those.";
 const TOO_MANY: &str = "That folder holds more than 5000 files. Rename or move it with another S3 tool.";
-const TOO_BIG: &str = "That file is too big to send to an S3 store (at most 160 GB).";
+pub const TOO_BIG: &str = "That file is too big to send to an S3 store (at most 160 GB).";
 const CANT_SAVE: &str = "Could not save the file on this computer.";
 const CANT_READ: &str = "Could not read the file on this computer.";
 
@@ -243,30 +246,44 @@ pub fn download(t: &Target, path: &str, to: &Path) -> Result<u64, String> {
     Ok(bytes)
 }
 
-/// Sends a local file, replacing a file of that name: in one request up to `PART`, else in parts.
-pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
+/// Sends a local file as a new object. False: `path` (or `other`) is there already, and nothing was changed.
+/// The store is also told to take it only if it is new (`If-None-Match: *`), for what came meanwhile; a store
+/// that doesn't know that header is only asked beforehand.
+pub fn upload(t: &Target, mount: &str, from: &Path, path: &str, other: Option<&str>) -> Result<bool, String> {
     let key = item_key(t, path)?;
+    let other = other.map(|o| item_key(t, o)).transpose()?;
     let mut file = fs::File::open(from).ok().filter(|f| f.metadata().map(|m| m.is_file()).unwrap_or(false)).ok_or_else(|| CANT_READ.to_string())?;
     let size = file.metadata().map(|m| m.len()).map_err(|_| CANT_READ.to_string())?;
     let s = Session::new(t);
+    if s.exists(&key)?.is_some() || other.map(|o| s.exists(&o)).transpose()?.flatten().is_some() {
+        return Ok(false);
+    }
     if size <= PART as u64 {
         let mut body = Vec::with_capacity(size as usize);
         file.read_to_end(&mut body).map_err(|_| CANT_READ.to_string())?;
-        s.send("PUT", &key, &[], &[], Some(&body))?;
-        return Ok(body.len() as u64);
+        return s.put_new("PUT", &key, &[], &body).map(|answer| answer.is_some());
     }
     if size.div_ceil(PART as u64) > MOST_PARTS {
         return Err(TOO_BIG.into());
     }
     // Multipart: started, the parts, then completed; given up (and the parts thrown away) on any failure.
-    let started = s.send("POST", &key, &[("uploads", "")], &[], Some(&[]))?;
+    // (The object carries a mark of this upload, by which a send stopped at its end is known to have arrived.)
+    let mark = crate::share::new_token();
+    let started = s.send("POST", &key, &[("uploads", "")], &[(MARK, &mark)], Some(&[]))?;
     let text = read_text(started)?;
     let id = xml_field(&text, "UploadId").ok_or_else(|| STRANGE.to_string())?;
+    let note = match crate::remote::Multipart::new(mount, path, &id) {
+        Ok(note) => note,
+        Err(why) => {
+            let _ = s.abort(&key, &id);
+            return Err(why);
+        }
+    };
     let sent = (|| {
         let mut tags = Vec::new();
         let mut buffer = vec![0u8; PART];
         let mut number = 1u32;
-        let mut bytes = 0u64;
+        crate::remote::from_the_start();
         loop {
             let filled = fill(&mut file, &mut buffer).map_err(|_| CANT_READ.to_string())?;
             if filled == 0 {
@@ -276,7 +293,7 @@ pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
             let answer = s.send("PUT", &key, &[("partNumber", &n), ("uploadId", &id)], &[], Some(&buffer[..filled]))?;
             let tag = answer.header("etag").map(str::to_string).ok_or_else(|| STRANGE.to_string())?;
             tags.push((number, tag));
-            bytes += filled as u64;
+            crate::remote::went(filled as u64);
             number += 1;
         }
         let mut xml = String::from("<CompleteMultipartUpload>");
@@ -284,18 +301,35 @@ pub fn upload(t: &Target, from: &Path, path: &str) -> Result<u64, String> {
             xml.push_str(&format!("<Part><PartNumber>{n}</PartNumber><ETag>{}</ETag></Part>", xml_escape(tag)));
         }
         xml.push_str("</CompleteMultipartUpload>");
-        let done = s.send("POST", &key, &[("uploadId", &id)], &[], Some(xml.as_bytes()))?;
+        crate::remote::naming(&mark, path);
+        let Some(done) = s.put_new("POST", &key, &[("uploadId", &id)], xml.as_bytes())? else { return Ok(false) };
         // (An error can come with status 200, in the body.)
         let text = read_text(done)?;
         if let Some(code) = error_code(&text) {
             return Err(by_code(0, &code).to_string());
         }
-        Ok(bytes)
+        Ok(true)
     })();
-    if sent.is_err() {
-        let _ = s.send("DELETE", &key, &[("uploadId", &id)], &[], None);
-    }
+    note.ended(matches!(sent, Ok(true)) || s.abort(&key, &id).is_ok());
     sent
+}
+
+/// The header (and the object's metadata) that holds an upload's mark.
+const MARK: &str = "x-amz-meta-fileflop-send";
+
+/// Aborts a multipart upload of the file `path`, so that its parts go. Ok also when there is none.
+pub fn abort(t: &Target, path: &str, upload: &str) -> Result<(), String> {
+    Session::new(t).abort(&item_key(t, path)?, upload)
+}
+
+/// Whether the object at `path` is the one the upload of that mark made.
+pub fn arrived(t: &Target, path: &str, mark: &str, size: u64) -> Result<bool, String> {
+    let key = item_key(t, path)?;
+    match Session::new(t).send("HEAD", &key, &[], &[], None) {
+        Ok(answer) => Ok(answer.header(MARK) == Some(mark) && answer.header("content-length").and_then(|v| v.parse().ok()) == Some(size)),
+        Err(e) if e == GONE => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Makes an empty folder: the zero-byte object "name/".
@@ -474,6 +508,16 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// The request that makes an object, on the condition that there is none; None: there is one.
+    fn put_new(&self, method: &str, key: &str, query: &[(&str, &str)], body: &[u8]) -> Result<Option<ureq::Response>, String> {
+        match self.send(method, key, query, &[("if-none-match", "*")], Some(body)) {
+            Ok(answer) => Ok(Some(answer)),
+            Err(e) if e == TAKEN => Ok(None),
+            Err(e) if e == NO_CONDITION => self.send(method, key, query, &[], Some(body)).map(Some),
+            Err(e) => Err(e),
+        }
+    }
+
     /// A file's size, None when there is no object of that key.
     fn head(&self, key: &str) -> Result<Option<u64>, String> {
         match self.send("HEAD", key, &[], &[], None) {
@@ -503,6 +547,15 @@ impl<'a> Session<'a> {
         }
         let answer = self.send("GET", "", &query, &[], None)?;
         parse_list(&read_text(answer)?)
+    }
+
+    fn abort(&self, key: &str, upload: &str) -> Result<(), String> {
+        match self.send("DELETE", key, &[("uploadId", upload)], &[], None) {
+            Ok(_) => Ok(()),
+            // (NoSuchUpload: completed or aborted already.)
+            Err(e) if e == GONE => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Copies one object to another key of the same bucket (CopyObject).
@@ -550,6 +603,8 @@ fn by_code(status: u16, code: &str) -> &'static str {
         "SlowDown" | "ServiceUnavailable" | "RequestTimeout" => return BUSY,
         "InternalError" => return BROKEN,
         "EntityTooLarge" => return TOO_BIG,
+        "PreconditionFailed" | "ConditionalRequestConflict" => return TAKEN,
+        "NotImplemented" => return NO_CONDITION,
         _ => {}
     }
     match status {
@@ -558,7 +613,8 @@ fn by_code(status: u16, code: &str) -> &'static str {
         401 => REFUSED_KEYS,
         403 => NOT_ALLOWED,
         404 => GONE,
-        409 => TAKEN,
+        409 | 412 => TAKEN,
+        501 => NO_CONDITION,
         503 => BUSY,
         500..=599 => BROKEN,
         _ => REFUSED,
@@ -721,6 +777,88 @@ mod tests {
     }
 
     const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    /// What a stopped server left of an upload in parts is aborted; one that is being sent never is.
+    #[test]
+    fn only_a_left_upload_in_parts_is_aborted() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        use crate::s3_stand_in::Store;
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("fileflop-s3-parts-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("big");
+        std::fs::write(&from, vec![7u8; PART + 1]).unwrap();
+        let store = Store::start(Default::default());
+        let s3 = Target { endpoint: store.endpoint(), region: "us-east-1".into(), bucket: "files".into(), prefix: String::new(), access_key: "AKIAEXAMPLE".into(), secret_key: "made-up".into(), path_style: true, outside_only: false };
+        let m = Mount { id: "s3-parts".into(), name: "Bucket".into(), kind: MountKind::S3, folder: Default::default(), nfs_source: String::new(), ftp: Default::default(), s3, smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+        let clean = || remote::clean_left(|id| (id == m.id).then(|| m.clone()));
+        let open = || store.unfinished.lock().unwrap().len();
+        let age = || remote::test_uploads_noted(&m.id).iter().for_each(|n| remote::test_age(n));
+
+        // Being sent, however old its note: left alone.
+        store.hold.store(true, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            let sending = s.spawn(|| remote::upload(&m, &from, "", "a.bin"));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while open() == 0 || remote::test_uploads_noted(&m.id).is_empty() {
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            age();
+            clean();
+            assert_eq!(open(), 1);
+            store.hold.store(false, Ordering::SeqCst);
+            assert_eq!(sending.join().unwrap().unwrap(), "a.bin");
+        });
+        assert_eq!((open(), remote::test_uploads_noted(&m.id).len()), (0, 0));
+
+        // A note that stayed behind, as of a stopped server: aborted once it is old, or given up.
+        for given_up in [false, true] {
+            let session = Session::new(&m.s3);
+            let started = read_text(session.send("POST", "left.bin", &[("uploads", "")], &[], Some(&[])).unwrap()).unwrap();
+            let id = xml_field(&started, "UploadId").unwrap();
+            // (Dropped without an end: nobody is sending it.)
+            drop(remote::Multipart::new(&m.id, "left.bin", &id).unwrap());
+            clean();
+            assert_eq!(open(), 1, "a young one may still be another's");
+            if given_up {
+                remote::give_up(&remote::test_uploads_noted(&m.id)[0]);
+            } else {
+                age();
+            }
+            clean();
+            assert_eq!((open(), remote::test_uploads_noted(&m.id).len()), (0, 0), "{given_up}");
+        }
+    }
+
+    /// A taken name is never replaced: on a store that refuses it by itself, on one that doesn't know how, and
+    /// when the object arrives between the question and the sending.
+    #[test]
+    fn a_taken_name_gets_a_number_and_nothing_is_replaced() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        use crate::s3_stand_in::{Store, Ways};
+        let dir = std::env::temp_dir().join(format!("fileflop-s3-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("new");
+        std::fs::write(&from, b"second").unwrap();
+        for (case, ways) in [("plain", Ways::default()), ("no condition", Ways { no_condition: true, ..Default::default() }), ("head misses", Ways { head_misses: true, ..Default::default() })] {
+            let store = Store::start(ways);
+            let s3 = Target { endpoint: store.endpoint(), region: "us-east-1".into(), bucket: "files".into(), prefix: String::new(), access_key: "AKIAEXAMPLE".into(), secret_key: "made-up".into(), path_style: true, outside_only: false };
+            let m = Mount { id: format!("s3-{case}"), name: "Bucket".into(), kind: MountKind::S3, folder: Default::default(), nfs_source: String::new(), ftp: Default::default(), s3, smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+            store.objects.lock().unwrap().insert("a.txt".into(), b"first".to_vec());
+            assert_eq!(remote::upload(&m, &from, "", "a.txt").unwrap(), "a (2).txt", "{case}");
+            let mut names: Vec<String> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4).map(|_| s.spawn(|| remote::upload(&m, &from, "", "many.bin").unwrap())).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            names.sort();
+            assert_eq!(names, ["many (2).bin", "many (3).bin", "many (4).bin", "many.bin"], "{case}");
+            assert_eq!(store.objects.lock().unwrap()["a.txt"], b"first", "{case}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn hmac_matches_rfc_4231() {

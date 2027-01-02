@@ -11,6 +11,7 @@ use crate::widgets::*;
 use eframe::egui::{self, Align, Align2, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 use fileflop_shared::api::{OpResult, RootInfo, RootKind};
 use fileflop_shared::pad::*;
+use fileflop_shared::pad_undo::{Made, PadUndo};
 use std::path::{Path, PathBuf};
 use web_time::{Duration, Instant};
 
@@ -18,6 +19,12 @@ const LIST_WIDTH: f32 = 250.0;
 /// From this width the Markdown preview is beside the text; below it, instead of it.
 const BOTH_FROM: f32 = 620.0;
 const HISTORY_WIDTH: f32 = 250.0;
+/// A history that is shown is asked for again this long after the last time, when others changed the pad.
+const HISTORY_AGAIN: Duration = Duration::from_secs(5);
+/// Below this width a narrow pad has two top lines.
+const STACK_UNDER: f32 = 520.0;
+/// The line under the text: undo and redo, and the count of words.
+const FOOT: f32 = 32.0;
 /// An edit the server didn't confirm within this time is asked after.
 const ASK_AFTER: Duration = Duration::from_secs(4);
 /// And asked again when no answer came within this time.
@@ -29,7 +36,7 @@ struct Text {
     text: String,
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) struct PadHit {
     area: Rect,
     layer: egui::LayerId,
@@ -44,6 +51,8 @@ pub struct PadClick {
     pad: String,
     mark: u64,
     at: usize,
+    /// The letter the pointer is on; None in empty space.
+    on: Option<usize>,
 }
 
 /// Why a right-click in a pad hasn't put text there, as start.js sees it.
@@ -59,9 +68,68 @@ pub enum PasteTrouble {
     Unavailable,
 }
 
+/// How far the pointer may move with the button down and still be a click (egui's own distance).
+const SLIP: f32 = 6.0;
+
+/// The letter under a point of the text (counted in characters), if there is one there.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn letter_at(galley: &egui::Galley, point: egui::Vec2) -> Option<usize> {
+    let mut first = 0;
+    for row in &galley.rows {
+        if point.y >= row.min_y() && point.y < row.max_y() {
+            let x = point.x - row.pos.x;
+            return row.glyphs.iter().position(|g| x >= g.pos.x && x < g.max_x()).map(|i| first + i);
+        }
+        first += row.glyphs.len() + usize::from(row.ends_with_newline);
+    }
+    None
+}
+
+/// The selection that was last copied by being selected: a right-click inside it, with that same text on
+/// the clipboard, changes nothing (pasting it into its own middle would only double it).
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+struct Copied {
+    pad: String,
+    mark: u64,
+    range: std::ops::Range<usize>,
+    /// The words selected.
+    text: String,
+}
+
+impl Copied {
+    /// Whether a right-click there is on the highlight. Between its ends the place in the text says so; at an
+    /// end, only a letter under the pointer does (empty space counts as the nearest place in the text too).
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn under(&self, at: usize, on: Option<usize>) -> bool {
+        let start = self.range.start;
+        // (Line breaks at the end of the selection have no letters to click on.)
+        let end = start + self.text.trim_end_matches('\n').chars().count();
+        start < at && at < end || (at == start || at == end) && on.is_some_and(|i| self.range.contains(&i))
+    }
+
+    /// Follows edits made elsewhere, as the highlight does. None: the words selected changed.
+    fn moved(self, ops: &[OperationSeq], text: &str) -> Option<Copied> {
+        let follow = |i| ops.iter().fold(i, |i, op| moved(op, i));
+        // (By the last letter, so that words put right after the selection don't count as part of it.)
+        let (start, end) = (follow(self.range.start), follow(self.range.end - 1) + 1);
+        let same = end >= start && text.chars().skip(start).take(end - start).eq(self.text.chars());
+        same.then(|| Copied { mark: mark_of(text), range: start..end, ..self })
+    }
+}
+
 #[derive(Default)]
 pub struct PadsState {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+    copied: Option<Copied>,
+    /// Where in the text the button being held went down (from the text's own corner, which scrolls), and
+    /// whether that press selected something by itself (a second or third one, or with Shift).
+    pressed_at: Option<egui::Vec2>,
+    press_selected: bool,
+    /// The press being held comes from a finger: selecting by touch copies nothing.
+    touching: bool,
+    /// For pads left open before on this page: their text's mark and what could be taken back.
+    steps: std::collections::HashMap<String, (u64, PadUndo)>,
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) hit: Option<PadHit>,
     /// What was last said about a paste, to take it away again.
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -270,6 +338,20 @@ fn keys_said(ctx: &egui::Context) -> (&'static str, &'static str) {
     }
 }
 
+/// Who had changed a version, in a few words. `me`: the person looking.
+fn who_changed(by: Option<&PadAuthor>, me: &str) -> String {
+    match by {
+        None => t("Not known").to_string(),
+        Some(b) if b.user == me && b.agent.is_empty() => t("You").to_string(),
+        Some(b) if b.user == me => tf("Agent {agent}", &[("agent", &b.agent)]),
+        // (A person who was removed has no name any more.)
+        Some(b) if b.name.is_empty() && b.agent.is_empty() => t("Someone who was removed").to_string(),
+        Some(b) if b.name.is_empty() => tf("{name}, agent {agent}", &[("name", &t("Someone who was removed")), ("agent", &b.agent)]),
+        Some(b) if b.agent.is_empty() => b.name.clone(),
+        Some(b) => tf("{name}, agent {agent}", &[("name", &b.name), ("agent", &b.agent)]),
+    }
+}
+
 fn mark_of(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -279,6 +361,16 @@ fn mark_of(text: &str) -> u64 {
 
 pub struct OpenPad {
     pub client: PadClient,
+    /// What was done here and can be taken back (pad_undo.rs).
+    steps: PadUndo,
+    /// The cursor is to be scrolled to (after a step was taken back or done again).
+    show_cursor: bool,
+    /// Where the cursor was when the mouse was last left alone, if the text had it: a click on a button or
+    /// a box takes it away (or moves it) before the click is known, and it is given back.
+    had_cursor: Option<Option<egui::text::CCursorRange>>,
+    history_asked: Option<Instant>,
+    /// Others changed the pad since the history that is shown was asked for.
+    history_stale: bool,
     /// Whose it is and who may do what (pad_share.rs), as the list says.
     pub info: PadInfo,
     /// What the editor holds.
@@ -318,6 +410,11 @@ impl OpenPad {
     fn new(open: &PadOpen, created: bool) -> OpenPad {
         OpenPad {
             client: PadClient::new(open, &net::page_name()),
+            steps: PadUndo::default(),
+            show_cursor: false,
+            had_cursor: None,
+            history_asked: None,
+            history_stale: false,
             info: open.info.clone(),
             editor: open.text.clone(),
             title: open.info.title.clone(),
@@ -349,11 +446,33 @@ impl OpenPad {
         self.looking.is_some()
     }
 
+    /// The editor's text changed by something done on this page: it goes to the server, and can be
+    /// taken back.
+    fn edited(&mut self, made: Made, when: f64, cursor: Option<usize>) {
+        self.steps.did_at(&self.client.text, &self.editor, cursor, made, when);
+        self.client.typed(&self.editor);
+    }
+
+    /// Takes the last step back (`undo`), or does it again. `focus`: the text keeps or takes the cursor.
+    fn take_step(&mut self, ctx: &egui::Context, undo: bool, focus: bool) {
+        let step = if undo { self.steps.undo(&self.editor, MOST_TEXT) } else { self.steps.redo(&self.editor, MOST_TEXT) };
+        let Some((text, at)) = step else { return };
+        self.editor = text;
+        self.client.typed(&self.editor);
+        let id = egui::Id::unique(("pad-editor", self.id()));
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        state.store(ctx, id);
+        self.focus |= focus;
+        self.show_cursor = true;
+    }
+
     /// An edit the server took.
     fn took(&mut self, edit: &PadEdit) -> Took {
         let took = self.client.server(edit);
         match &took {
             Took::Theirs(op) => {
+                self.steps.theirs(op);
                 self.editor = self.client.text.clone();
                 self.cursor_moves.push(op.clone());
             }
@@ -436,7 +555,17 @@ impl FileflopApp {
             app.pads.opening = None;
             match r {
                 Ok(open) => {
-                    app.pads.open = Some(OpenPad::new(&open, created));
+                    // What was done in a pad left meanwhile can still be taken back, while its text is as it was.
+                    if let Some(old) = app.pads.open.take() {
+                        app.pads.steps.insert(old.id().to_string(), (mark_of(&old.editor), old.steps));
+                    }
+                    let mut pad = OpenPad::new(&open, created);
+                    if let Some((mark, steps)) = app.pads.steps.remove(&open.info.id) {
+                        if mark == mark_of(&open.text) {
+                            pad.steps = steps;
+                        }
+                    }
+                    app.pads.open = Some(pad);
                     app.pads.show_list = false;
                 }
                 Err(e) => {
@@ -637,7 +766,10 @@ impl FileflopApp {
     /// News of an edit, from the connection the server keeps open.
     pub fn pad_news(&mut self, edit: PadEdit) {
         let Some(p) = self.pads.open.as_mut().filter(|p| p.id() == edit.pad) else { return };
-        if p.took(&edit) == Took::Gap {
+        let took = p.took(&edit);
+        // The history that is shown follows what others do (`pad_pump` asks again, not too often).
+        p.history_stale |= p.history_open && matches!(took, Took::Theirs(_));
+        if took == Took::Gap {
             self.pad_ask();
         }
     }
@@ -665,7 +797,12 @@ impl FileflopApp {
                     // After a restart of the server what wasn't confirmed is typed again on top; a page
                     // that only fell far behind takes what the server has.
                     let restarted = open.epoch != p.client.epoch;
+                    let was = p.client.text.clone();
                     p.client.anew(&open, restarted);
+                    // (What came in between isn't known edit by edit: old steps can't be fitted to it.)
+                    if p.client.text != was {
+                        p.steps.clear();
+                    }
                     p.editor = p.client.text.clone();
                     p.sent_at = None;
                 }
@@ -724,6 +861,14 @@ impl FileflopApp {
             self.pads = PadsState::default();
             return;
         }
+        if p.history_stale && p.history_open {
+            let left = p.history_asked.map_or(Duration::ZERO, |t| HISTORY_AGAIN.saturating_sub(t.elapsed()));
+            if left.is_zero() {
+                self.pad_history();
+                return;
+            }
+            ctx.request_repaint_after(left);
+        }
         if let Some(send) = p.client.to_send() {
             self.pad_send(send);
             return;
@@ -737,7 +882,7 @@ impl FileflopApp {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn pad_click(&self, css: Pos2) -> Option<PadClick> {
         let hit = self.pads.hit.as_ref()?;
         let p = self.pads.open.as_ref()?;
@@ -747,7 +892,8 @@ impl FileflopApp {
             return None;
         }
         let at = hit.galley.cursor_from_pos(pos - hit.origin).index.0;
-        Some(PadClick { pad: p.id().to_owned(), mark: mark_of(hit.galley.text()), at })
+        let on = letter_at(&hit.galley, pos - hit.origin);
+        Some(PadClick { pad: p.id().to_owned(), mark: mark_of(hit.galley.text()), at, on })
     }
 
     /// The keys that paste in this browser whatever it thinks of the right-click.
@@ -789,7 +935,6 @@ impl FileflopApp {
 
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn pad_paste(&mut self, click: PadClick, text: Option<String>) {
-        use egui::text::{CCursor, CCursorRange};
         // (The read has ended: "allow the clipboard" has had its use.)
         self.paste_unsay();
         let Some(text) = text else {
@@ -811,25 +956,28 @@ impl FileflopApp {
             return;
         };
         let text = text.replace("\r\n", "\n");
+        // A right-click inside what selecting it has just copied: the text stays, and stays selected.
+        if let Some(c) = self.pads.copied.as_ref().filter(|c| self.settings.pads_copy_select && c.pad == click.pad
+            && c.mark == click.mark && c.under(click.at, click.on) && c.text == text) {
+            let id = egui::Id::unique(("pad-editor", p.id()));
+            let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
+            let at = |i: usize| egui::text::CCursor::new(i);
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(c.range.start), at(c.range.end))));
+            state.store(&self.ctx, id);
+            p.focus = true;
+            return;
+        }
         if p.editor.len() + text.len() > MOST_TEXT {
             self.oops(tf("a pad holds at most {kb} KB", &[("kb", &(MOST_TEXT / 1024))]));
             return;
         }
         let id = egui::Id::unique(("pad-editor", p.id()));
         let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
-        let mut undo = state.undoer();
-        let cursor = |at| CCursorRange::one(CCursor::new(at));
-        undo.add_undo(&(cursor(click.at), p.editor.clone()));
         let byte = p.editor.char_indices().nth(click.at).map_or(p.editor.len(), |(b, _)| b);
         p.editor.insert_str(byte, &text);
-        p.client.typed(&p.editor);
-        let end = cursor(click.at + text.chars().count());
-        let pasted = (end, p.editor.clone());
-        // Feed the change first to clear redo entries from the old text.
-        undo.feed_state(self.ctx.input(|i| i.time), &pasted);
-        undo.add_undo(&pasted);
-        state.set_undoer(undo);
-        state.cursor.set_char_range(Some(end));
+        p.edited(Made::Whole, self.ctx.input(|i| i.time), None);
+        let end = egui::text::CCursor::new(click.at + text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
         state.store(&self.ctx, id);
         p.focus = true;
     }
@@ -852,7 +1000,7 @@ impl FileflopApp {
             return false;
         }
         p.editor = text;
-        p.client.typed(&p.editor);
+        p.edited(Made::Whole, ctx.input(|i| i.time), None);
         // The cursor goes to the end of the line put in.
         let end = egui::text::CCursor::new(at + before.len() + line.chars().count());
         let mut state = state.unwrap_or_default();
@@ -867,6 +1015,10 @@ impl FileflopApp {
     fn pad_history(&mut self) {
         let Some(p) = &self.pads.open else { return };
         let id = p.id().to_string();
+        if let Some(p) = &mut self.pads.open {
+            p.history_asked = Some(Instant::now());
+            p.history_stale = false;
+        }
         self.get(net::url("/api/pad/versions", &[("pad", &id)]), move |app, r: Result<Vec<PadVersion>, String>| {
             let Some(p) = app.pads.open.as_mut().filter(|p| p.id() == id) else { return };
             match r {
@@ -1331,6 +1483,7 @@ impl FileflopApp {
     }
 
     fn pad_view(&mut self, ui: &mut Ui) {
+        let me = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         let may_upload = self.may().upload;
         let may_share = self.may().share;
         let pal = self.pal;
@@ -1338,6 +1491,9 @@ impl FileflopApp {
         let split = self.pads.split_now;
         let narrow = self.narrow || split;
         let can_split = !self.narrow && !split;
+        // Too little room for one top line (beside the files, or on a phone): what is done with the pad gets
+        // a line of its own above the title. (One line would push the text off the screen's left edge.)
+        let stacked = split || (narrow && ui.available_width() < STACK_UNDER);
         let (mut to_split, mut to_full, mut hide) = (false, false, false);
         let may_download = self.may().download;
         let mut download = false;
@@ -1369,16 +1525,17 @@ impl FileflopApp {
         if !split && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             pad.find.focus = true;
         }
-        // Beside the files the room is small: what is done with the pad has a line of its own above the title.
-        if split {
+        if stacked {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(RichText::new(t("Scratchpad")).font(font(12.5)).color(pal.faint));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    hide = icon_button(ui, Icon::Close, t("Close the Scratchpad here (the button in the side list opens it)"), &pal, false, true).clicked();
-                    to_full = icon_button(ui, Icon::Open, t("The whole view for the Scratchpad"), &pal, false, true).clicked();
-                    ui.add_space(6.0);
+                    if split {
+                        hide = icon_button(ui, Icon::Close, t("Close the Scratchpad here (the button in the side list opens it)"), &pal, false, true).clicked();
+                        to_full = icon_button(ui, Icon::Open, t("The whole view for the Scratchpad"), &pal, false, true).clicked();
+                        ui.add_space(6.0);
+                    }
                     if owner {
                         remove = icon_button(ui, Icon::Trash, t("Remove this pad"), &pal, false, true).clicked();
                         share = may_share && icon_button(ui, Icon::People, t("Share with people…"), &pal, !info.shared_with.is_empty(), true).clicked();
@@ -1399,7 +1556,7 @@ impl FileflopApp {
             if narrow && !split && icon_button(ui, Icon::Left, t("All pads"), &pal, false, true).clicked() {
                 back = true;
             }
-            let buttons = if split {
+            let buttons = if stacked {
                 // (The eye and the copy; the rest is in the line above.)
                 2.0 * 36.0 + 48.0
             } else {
@@ -1454,7 +1611,7 @@ impl FileflopApp {
                     ui.ctx().copy_text(pad.editor.clone());
                     copied = true;
                 }
-                if !split {
+                if !stacked {
                     if owner {
                         remove = icon_button(ui, Icon::Trash, t("Remove this pad"), &pal, false, true).clicked();
                         share = may_share && icon_button(ui, Icon::People, t("Share with people…"), &pal, !info.shared_with.is_empty(), true).clicked();
@@ -1560,11 +1717,12 @@ impl FileflopApp {
         let mut look = None;
         let (mut bring_back, mut copy, mut leave) = (false, false, false);
         let body = ui.available_rect_before_wrap();
-        let history_width = if !pad.history_open { 0.0 } else if narrow { body.width() } else { HISTORY_WIDTH };
+        // (Where the history takes the whole width, a version that is looked at takes its place.)
+        let history_width = if !pad.history_open || (narrow && pad.looking.is_some()) { 0.0 } else if narrow { body.width() } else { HISTORY_WIDTH };
         let text_rect = Rect::from_min_max(body.min, Pos2::new(body.max.x - if history_width > 0.0 { history_width + 12.0 } else { 0.0 }, body.max.y));
         // A quiet line under the text with its count of words (always there, so nothing moves when it changes).
-        let foot = (pad.looking.is_none() && text_rect.width() > 60.0).then(|| Rect::from_min_max(Pos2::new(text_rect.min.x, text_rect.max.y - 16.0), text_rect.max));
-        let text_rect = if foot.is_some() { Rect::from_min_max(text_rect.min, Pos2::new(text_rect.max.x, text_rect.max.y - 22.0)) } else { text_rect };
+        let foot = (pad.looking.is_none() && text_rect.width() > 60.0).then(|| Rect::from_min_max(Pos2::new(text_rect.min.x, text_rect.max.y - FOOT), text_rect.max));
+        let text_rect = if foot.is_some() { Rect::from_min_max(text_rect.min, Pos2::new(text_rect.max.x, text_rect.max.y - FOOT - 4.0)) } else { text_rect };
         // What is selected in the text: its words and characters.
         let mut selected: Option<(usize, usize)> = None;
         // The Markdown preview: on the right half, or in place of the text when there is no room for both.
@@ -1578,6 +1736,11 @@ impl FileflopApp {
         } else {
             (text_rect, None)
         };
+        if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            let id = egui::Id::unique(("pad-editor", pad.client.pad.as_str()));
+            let range = || egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
+            pad.had_cursor = ui.memory(|m| m.has_focus(id)).then(range);
+        }
         // A box of a check line that was clicked (in the text or in the preview): where its "[" is, in characters.
         let mut tick: Option<usize> = None;
         if let Some(rect) = preview_rect {
@@ -1674,7 +1837,25 @@ impl FileflopApp {
                             egui::TextEdit::store_state(ui.ctx(), id, state);
                         }
                     }
+                    if let Some(c) = self.pads.copied.take() {
+                        self.pads.copied = if c.pad == pad.client.pad { c.moved(&pad.cursor_moves, &pad.editor) } else { Some(c) };
+                    }
                     pad.cursor_moves.clear();
+                }
+                // Undo and redo, before the text area sees the keys (its own would put back a whole old
+                // text, over what came from elsewhere).
+                if !read_only && ui.memory(|m| m.has_focus(id)) {
+                    let (redo, undo) = ui.input_mut(|i| {
+                        // (The one with Shift first: Cmd+Z would match it too.)
+                        let redo = i.count_and_consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) + i.count_and_consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                        (redo, i.count_and_consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+                    });
+                    for _ in 0..undo {
+                        pad.take_step(ui.ctx(), true, false);
+                    }
+                    for _ in 0..redo {
+                        pad.take_step(ui.ctx(), false, false);
+                    }
                 }
                 // Room on the left for the line numbers: as wide as the highest one.
                 let lines = pad.editor.bytes().filter(|b| *b == b'\n').count() + 1;
@@ -1716,11 +1897,50 @@ impl FileflopApp {
                     }
                     follow_selection(ui, &out, !wrap, gutter);
                     let r = &out.response;
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(any(test, target_arch = "wasm32"))]
                     if !read_only && r.enabled() {
                         let mut area = r.interact_rect.intersect(edit_rect);
                         area.min.x = area.min.x.max(left + gutter);
                         self.pads.hit = Some(PadHit { area, layer: r.layer_id, origin: out.galley_pos, galley: out.galley.clone() });
+                    }
+                    // Selecting with the mouse copies, when the person chose that (My settings). Keys and fingers don't.
+                    let (pressed, released, keys, touch) = ui.input(|i| (
+                        i.pointer.primary_pressed(),
+                        i.pointer.primary_released(),
+                        // (The keys that copy leave the selection what it was, and so do Shift, Ctrl, Alt and Cmd
+                        // themselves, which the browser reports as keys before the letter.)
+                        i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                            if !(modifiers.command && matches!(key, egui::Key::C | egui::Key::Insert))
+                                && !matches!(key, egui::Key::ShiftLeft | egui::Key::ShiftRight | egui::Key::ControlLeft | egui::Key::ControlRight
+                                    | egui::Key::AltLeft | egui::Key::AltRight | egui::Key::SuperLeft | egui::Key::SuperRight))),
+                        i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })),
+                    ));
+                    if pressed {
+                        self.pads.pressed_at = ui.input(|i| i.pointer.press_origin()).map(|p| p - out.galley_pos);
+                        // (What the press did is in the stored state; `out` has the selection from before it.)
+                        self.pads.press_selected = r.is_pointer_button_down_on() && egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()).is_some_and(|c| !c.is_empty());
+                        self.pads.touching = false;
+                    }
+                    self.pads.touching |= touch;
+                    if pressed || keys {
+                        self.pads.copied = None;
+                    }
+                    // A plain click copies nothing, also one that slips a few points and selects a letter by accident,
+                    // however long the button was held. So a plain drag counts from farther than that, over the
+                    // text: what scrolled under a still mouse counts too.
+                    let far = || self.pads.pressed_at.zip(ui.input(|i| i.pointer.interact_pos())).is_none_or(|(a, b)| (a - (b - out.galley_pos)).length() > SLIP);
+                    // A press on the text that selected by itself (a second or third one, or with Shift) always counts:
+                    // egui calls it a click, a drag or, when held long with nothing drawn meanwhile, neither.
+                    let meant = r.double_clicked() || r.triple_clicked() || self.pads.press_selected
+                        || r.drag_stopped_by(egui::PointerButton::Primary) && far();
+                    if self.settings.pads_copy_select && released && !self.pads.touching && meant {
+                        if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
+                            let span = range.as_sorted_char_range();
+                            let range = span.start.0..span.end.0;
+                            let part: String = pad.editor.chars().skip(range.start).take(range.len()).collect();
+                            ui.ctx().copy_text(part.clone());
+                            self.pads.copied = Some(Copied { pad: pad.id().to_owned(), mark: mark_of(&pad.editor), range, text: part });
+                        }
                     }
                     // (A cursor range is only given while the text has the cursor.)
                     if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
@@ -1732,13 +1952,20 @@ impl FileflopApp {
                         pad.focus = false;
                         r.request_focus();
                     }
+                    if std::mem::take(&mut pad.show_cursor) {
+                        if let Some(range) = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()) {
+                            let at = out.galley.pos_from_cursor(range.primary).translate(out.galley_pos.to_vec2());
+                            ui.scroll_to_rect(at.expand2(egui::vec2(20.0, 20.0)), None);
+                        }
+                    }
                     if r.changed() && !read_only {
                         if pad.editor.len() > MOST_TEXT {
                             // More than a pad holds: what was typed last isn't taken.
                             pad.editor = pad.client.text.clone();
                             pad.problem = Some(tf("a pad holds at most {kb} KB", &[("kb", &(MOST_TEXT / 1024))]));
                         } else {
-                            pad.client.typed(&pad.editor);
+                            let (now, whole) = ui.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::Cut))));
+                            pad.edited(if whole { Made::Whole } else { Made::Keys }, now, out.cursor_range.map(|c| c.primary.index.0));
                         }
                     }
                     // Beside the rows that can be seen: the number of each line (a line that goes on over
@@ -1820,7 +2047,16 @@ impl FileflopApp {
         // A box ticked or unticked: an edit like typing, so it reaches the server, the history and other browsers.
         if let Some(new) = tick.filter(|_| !read_only).and_then(|at| toggle_box(&pad.editor, at)) {
             pad.editor = new;
-            pad.client.typed(&pad.editor);
+            pad.edited(Made::Whole, ui.input(|i| i.time), None);
+            // (A box is ticked in place: the cursor stays where it was.)
+            if let Some(range) = pad.had_cursor {
+                let id = egui::Id::unique(("pad-editor", pad.client.pad.as_str()));
+                let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                state.cursor.set_char_range(range);
+                state.store(ui.ctx(), id);
+                pad.focus = true;
+            }
+            ui.ctx().request_repaint();
         }
         if let Some(foot) = foot {
             let mark = mark_of(&pad.editor);
@@ -1834,7 +2070,29 @@ impl FileflopApp {
                 (None, Some((_, (w, c)))) => counts_words(w, c),
                 (None, None) => String::new(),
             };
-            let g = elided(ui.painter(), &words, font(11.5), pal.faint, foot.width());
+            // Undo and redo, where a finger finds them too (a phone has no keys for them).
+            let mut left = foot.width();
+            if !read_only {
+                let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+                let (undo_keys, redo_keys) = if mac { ("Cmd+Z", "Cmd+Shift+Z") } else { ("Ctrl+Z", "Ctrl+Shift+Z") };
+                let (can_undo, can_redo) = (pad.steps.can_undo(), pad.steps.can_redo());
+                let (mut undo, mut redo) = (false, false);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        undo = icon_button(ui, Icon::Undo, &tf("Undo ({keys})", &[("keys", &undo_keys)]), &pal, false, can_undo).clicked();
+                        redo = icon_button(ui, Icon::Redo, &tf("Redo ({keys})", &[("keys", &redo_keys)]), &pal, false, can_redo).clicked();
+                    });
+                });
+                if undo || redo {
+                    // (The text gets the cursor back if it had it; on a phone the keyboard doesn't come up otherwise.)
+                    pad.take_step(ui.ctx(), undo, false);
+                    pad.focus |= pad.had_cursor.is_some();
+                    ui.ctx().request_repaint();
+                }
+                left -= 90.0;
+            }
+            let g = elided(ui.painter(), &words, font(11.5), pal.faint, left.max(10.0));
             ui.painter().galley(Pos2::new(foot.max.x - g.size().x, foot.center().y - g.size().y / 2.0), g, pal.faint);
         }
         if history_width > 0.0 {
@@ -1842,7 +2100,7 @@ impl FileflopApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 caption(ui, t("History"), &pal);
                 ui.add_space(4.0);
-                ui.label(RichText::new(t("A version is kept a few minutes after you stop typing. All of the last day stay, then one an hour for a month, then one a day.")).font(font(12.0)).color(pal.faint));
+                ui.label(RichText::new(t("A version is kept a few minutes after you stop typing, and before much is taken out or someone else takes over. All of the last day stay, then one an hour for a month, then one a day.")).font(font(12.0)).color(pal.faint));
                 ui.add_space(8.0);
                 match &pad.history {
                     None => {
@@ -1866,7 +2124,13 @@ impl FileflopApp {
                                 }
                                 p.text(rect.min + egui::vec2(10.0, 14.0), Align2::LEFT_CENTER, model::full_time(v.at), font(13.5), pal.text);
                                 let lines = tn(v.lines, "1 line", "{n} lines");
-                                p.text(rect.min + egui::vec2(10.0, 31.0), Align2::LEFT_CENTER, format!("{lines} · {}", model::human_size(v.size)), font(11.5), pal.faint);
+                                // (Kept because someone else was about to change it: that is what one looks for.)
+                                let about = match v.before.as_ref().filter(|b| b.user != me || !b.agent.is_empty()) {
+                                    Some(b) => format!("{} · {lines}", tf("Before a change by {who}", &[("who", &who_changed(Some(b), &me))])),
+                                    None => format!("{} · {lines} · {}", who_changed(v.by.as_ref(), &me), model::human_size(v.size)),
+                                };
+                                let g = elided(p, &about, font(11.5), pal.faint, rect.width() - 20.0);
+                                p.galley(rect.min + egui::vec2(10.0, 31.0 - g.size().y / 2.0), g, pal.faint);
                                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     look = Some(v.clone());
                                 }
@@ -2017,6 +2281,14 @@ mod tab {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_version_by_someone_who_was_removed_says_so() {
+        let by = |user: &str, agent: &str, name: &str| PadAuthor { user: user.into(), agent: agent.into(), name: name.into() };
+        assert_eq!(who_changed(Some(&by("u2", "", "")), "u1"), "Someone who was removed");
+        assert_eq!(who_changed(Some(&by("u2", "Helper", "")), "u1"), "Someone who was removed, agent Helper");
+        assert_eq!(who_changed(Some(&by("u2", "", "Riley")), "u1"), "Riley");
+    }
+
     /// alice with her own files, a section she may write in and a folder she may only look at, a pad open.
     fn with_places() -> FileflopApp {
         use fileflop_shared::api::Me;
@@ -2147,15 +2419,17 @@ mod tests {
         let mut open = PadOpen { text: "é🐟z".into(), ..Default::default() };
         open.info.id = "note".into();
         app.pads.open = Some(OpenPad::new(&open, false));
-        let click = || PadClick { pad: "note".into(), mark: mark_of(&open.text), at: 2 };
+        let click = || PadClick { pad: "note".into(), mark: mark_of(&open.text), at: 2, on: None };
         app.pad_paste(click(), Some("ä\r\nb".into()));
         let p = app.pads.open.as_mut().unwrap();
         assert_eq!(p.editor, "é🐟ä\nbz");
         assert_eq!(p.client.to_send().unwrap().op.apply(&open.text).unwrap(), p.editor);
         let state = egui::TextEdit::load_state(&ctx, egui::Id::unique(("pad-editor", "note"))).unwrap();
-        let range = state.cursor.char_range().unwrap();
-        assert_eq!(range.primary.index.0, 5);
-        assert_eq!(state.undoer().undo(&(range, p.editor.clone())).unwrap().1, open.text);
+        assert_eq!(state.cursor.char_range().unwrap().primary.index.0, 5);
+        p.take_step(&ctx, true, false);
+        assert_eq!(p.editor, open.text);
+        p.take_step(&ctx, false, false);
+        assert_eq!(p.editor, "é🐟ä\nbz");
         // A second answer to the old click must not overwrite an intervening edit.
         app.pad_paste(click(), Some("late".into()));
         assert_eq!(app.pads.open.unwrap().editor, "é🐟ä\nbz");
@@ -2169,11 +2443,11 @@ mod tests {
         for why in [PasteTrouble::Waiting, PasteTrouble::Blocked, PasteTrouble::Unavailable] {
             app.pad_trouble(why);
         }
-        app.pad_paste(PadClick { pad: "note".into(), mark: 0, at: 0 }, None);
+        app.pad_paste(PadClick { pad: "note".into(), mark: 0, at: 0, on: None }, None);
         let said: Vec<&str> = app.toasts.iter().map(|s| s.text.as_str()).collect();
         // One at a time, the last.
         assert_eq!(said, ["No text pasted. Press Ctrl+V to paste."]);
-        app.pad_paste(PadClick { pad: "note".into(), mark: 0, at: 0 }, Some(String::new()));
+        app.pad_paste(PadClick { pad: "note".into(), mark: 0, at: 0, on: None }, Some(String::new()));
         let said: Vec<&str> = app.toasts.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(said, ["The clipboard has no text. Copy something first."]);
     }
@@ -2187,7 +2461,7 @@ mod tests {
         app.toast("something else");
         app.pad_trouble(PasteTrouble::Waiting);
         assert!(!app.pad_unsaved());
-        app.pad_paste(PadClick { pad: "note".into(), mark: mark_of("x"), at: 1 }, Some("y".into()));
+        app.pad_paste(PadClick { pad: "note".into(), mark: mark_of("x"), at: 1, on: None }, Some("y".into()));
         assert_eq!(app.toasts.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["something else"]);
         assert!(app.pad_unsaved(), "not yet at the server");
     }
@@ -2198,7 +2472,7 @@ mod tests {
         let mut open = PadOpen { text: "x".into(), ..Default::default() };
         open.info.read_only = true;
         app.pads.open = Some(OpenPad::new(&open, false));
-        let click = || PadClick { pad: open.info.id.clone(), mark: mark_of(&open.text), at: 0 };
+        let click = || PadClick { pad: open.info.id.clone(), mark: mark_of(&open.text), at: 0, on: None };
         app.pad_paste(click(), Some("no".into()));
         app.pads.open.as_mut().unwrap().info.read_only = false;
         app.pad_paste(click(), Some("a".repeat(MOST_TEXT)));
@@ -2206,6 +2480,342 @@ mod tests {
         let mut p = app.pads.open.unwrap();
         assert_eq!(p.editor, "x");
         assert!(p.client.to_send().is_none());
+    }
+
+    /// A pad of two lines, drawn, with the setting as given; and a clock for the events.
+    struct Page {
+        ctx: egui::Context,
+        app: FileflopApp,
+        now: f64,
+    }
+
+    impl Page {
+        fn new(setting: bool, read_only: bool) -> Page {
+            let ctx = egui::Context::default();
+            let mut app = FileflopApp::new(&ctx);
+            app.place = Place::Pads;
+            app.settings.pads_copy_select = setting;
+            let mut open = PadOpen { text: "alpha beta\ngamma delta".into(), ..Default::default() };
+            open.info.id = "note".into();
+            open.info.read_only = read_only;
+            app.pads.open = Some(OpenPad::new(&open, false));
+            app.pads.loaded = true;
+            let mut page = Page { ctx, app, now: 0.0 };
+            page.frame(vec![]);
+            page.frame(vec![]);
+            page
+        }
+
+        /// One frame with these events; what it put on the clipboard.
+        fn frame(&mut self, mut events: Vec<egui::Event>) -> Vec<String> {
+            self.now += 0.05;
+            let modifiers = events.iter().find_map(|e| match e {
+                egui::Event::PointerButton { modifiers, .. } | egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            });
+            events.insert(0, egui::Event::ModifiersChanged(modifiers.unwrap_or_default()));
+            let input = egui::RawInput { time: Some(self.now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), events, ..Default::default() };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.pads_page(ui));
+            out.textures_delta.clear();
+            out.platform_output.commands.into_iter().filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            }).collect()
+        }
+
+        /// A point in the text: so far right of its start, on this line.
+        fn at(&self, x: f32, line: usize) -> Pos2 {
+            let rect = self.ctx.read_response(egui::Id::unique(("pad-editor", "note"))).unwrap().rect;
+            rect.min + egui::vec2(x, 10.0 + 18.0 * line as f32)
+        }
+
+        /// How wide a letter of the text is.
+        fn letter(&self) -> f32 {
+            self.app.pads.hit.as_ref().unwrap().galley.rows[0].glyphs[0].advance_width
+        }
+
+        fn right_click(&mut self, pos: Pos2) {
+            let none = egui::Modifiers::NONE;
+            self.frame(vec![egui::Event::PointerMoved(pos), Self::button(pos, true, egui::PointerButton::Secondary, none)]);
+            assert!(self.frame(vec![Self::button(pos, false, egui::PointerButton::Secondary, none)]).is_empty());
+        }
+
+        fn button(pos: Pos2, pressed: bool, button: egui::PointerButton, modifiers: egui::Modifiers) -> egui::Event {
+            egui::Event::PointerButton { pos, button, pressed, modifiers }
+        }
+
+        fn press(&mut self, pos: Pos2, modifiers: egui::Modifiers) -> Vec<String> {
+            self.frame(vec![egui::Event::PointerMoved(pos), Self::button(pos, true, egui::PointerButton::Primary, modifiers)])
+        }
+
+        fn release(&mut self, pos: Pos2, modifiers: egui::Modifiers) -> Vec<String> {
+            self.frame(vec![Self::button(pos, false, egui::PointerButton::Primary, modifiers)])
+        }
+
+        fn click(&mut self, pos: Pos2, modifiers: egui::Modifiers) -> Vec<String> {
+            let mut copied = self.press(pos, modifiers);
+            copied.extend(self.release(pos, modifiers));
+            copied
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2) -> Vec<String> {
+            let mut copied = self.press(from, egui::Modifiers::NONE);
+            copied.extend(self.frame(vec![egui::Event::PointerMoved(to)]));
+            copied.extend(self.release(to, egui::Modifiers::NONE));
+            copied
+        }
+
+        /// Long enough that the next click counts as a first one.
+        fn rest(&mut self) {
+            self.now += 5.0;
+        }
+    }
+
+    #[test]
+    fn selecting_with_the_mouse_copies_when_chosen() {
+        let none = egui::Modifiers::NONE;
+        for read_only in [false, true] {
+            let mut page = Page::new(true, read_only);
+            // A click selects nothing and leaves the clipboard alone.
+            assert!(page.click(page.at(12.0, 0), none).is_empty());
+            page.rest();
+            assert_eq!(page.drag(page.at(0.0, 0), page.at(600.0, 0)), ["alpha beta"], "a drag");
+            page.rest();
+            assert!(page.click(page.at(12.0, 1), none).is_empty());
+            // The second click picks the word, the third the line.
+            assert_eq!(page.click(page.at(12.0, 1), none), ["gamma"], "a double click");
+            assert_eq!(page.click(page.at(12.0, 1), none).len(), 1, "a triple click");
+            page.rest();
+            page.click(page.at(0.0, 0), none);
+            page.rest();
+            assert_eq!(page.click(page.at(600.0, 0), egui::Modifiers::SHIFT), ["alpha beta"], "Shift + click");
+        }
+    }
+
+    #[test]
+    fn nothing_is_copied_when_off_or_without_the_mouse() {
+        let mut page = Page::new(false, false);
+        assert!(page.drag(page.at(0.0, 0), page.at(600.0, 0)).is_empty(), "off");
+        let mut page = Page::new(true, false);
+        page.click(page.at(12.0, 0), egui::Modifiers::NONE);
+        page.rest();
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        assert!(page.frame(vec![key(egui::Key::ArrowRight, egui::Modifiers::SHIFT)]).is_empty(), "Shift + arrow");
+        assert!(page.frame(vec![key(egui::Key::A, egui::Modifiers::COMMAND)]).is_empty(), "select all");
+        // A finger: the browser's pointer events, then its touch.
+        let mut page = Page::new(true, false);
+        let (from, to) = (page.at(0.0, 0), page.at(600.0, 0));
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos, force: None };
+        page.press(from, egui::Modifiers::NONE);
+        page.frame(vec![touch(egui::TouchPhase::Start, from)]);
+        page.frame(vec![egui::Event::PointerMoved(to), touch(egui::TouchPhase::Move, to)]);
+        assert!(page.release(to, egui::Modifiers::NONE).is_empty(), "touch");
+        page.frame(vec![touch(egui::TouchPhase::End, to)]);
+        page.rest();
+        assert_eq!(page.drag(from, to), ["alpha beta"], "and the mouse again afterwards");
+    }
+
+    #[test]
+    fn a_right_click_inside_what_was_just_copied_changes_nothing() {
+        let mut page = Page::new(true, false);
+        let (from, to) = (page.at(0.0, 0), page.at(600.0, 0));
+        assert_eq!(page.drag(from, to), ["alpha beta"]);
+        page.rest();
+        // The right press puts the cursor there; the browser's menu event then asks for the paste.
+        let inside = page.at(20.0, 0);
+        page.frame(vec![egui::Event::PointerMoved(inside), Page::button(inside, true, egui::PointerButton::Secondary, egui::Modifiers::NONE)]);
+        assert!(page.frame(vec![Page::button(inside, false, egui::PointerButton::Secondary, egui::Modifiers::NONE)]).is_empty());
+        let mark = mark_of("alpha beta\ngamma delta");
+        page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 2, on: Some(2) }, Some("alpha beta".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alpha beta\ngamma delta");
+        assert!(!page.app.pad_unsaved(), "no edit, so no undo step");
+        let state = egui::TextEdit::load_state(&page.ctx, egui::Id::unique(("pad-editor", "note"))).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().as_sorted_char_range(), egui::text::CharIndex(0)..egui::text::CharIndex(10), "still selected");
+        // Something else on the clipboard is pasted where clicked, as before.
+        page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 2, on: Some(2) }, Some("X".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alXpha beta\ngamma delta");
+        // After another press, the same words go in where clicked: this is no longer that selection.
+        let mut page = Page::new(true, false);
+        page.drag(page.at(0.0, 0), page.at(600.0, 0));
+        page.rest();
+        page.click(page.at(12.0, 1), egui::Modifiers::NONE);
+        page.app.pad_paste(PadClick { pad: "note".into(), mark, at: 2, on: Some(2) }, Some("alpha beta".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alalpha betapha beta\ngamma delta");
+    }
+
+    /// Selects by dragging, then right-clicks at a place of the pad as the page does, with the copied words
+    /// on the clipboard. The text afterwards.
+    fn right_click_after_drag(from: (f32, usize), to: (f32, usize), click: (f32, usize)) -> String {
+        let mut page = Page::new(true, false);
+        let copied = page.drag(page.at(from.0, from.1), page.at(to.0, to.1)).remove(0);
+        page.rest();
+        let pos = page.at(click.0, click.1);
+        page.right_click(pos);
+        let click = page.app.pad_click(pos).unwrap();
+        page.app.pad_paste(click, Some(copied));
+        page.app.pads.open.as_ref().unwrap().editor.clone()
+    }
+
+    #[test]
+    fn a_right_click_at_the_ends_of_the_highlight_goes_by_where_the_mouse_is() {
+        let all = "alpha beta\ngamma delta";
+        let after = "alpha beta\ngamma deltagamma delta";
+        let width = Page::new(true, false).letter();
+        // The second line, the pad's last, is selected.
+        let line = |click| right_click_after_drag((0.0, 1), (600.0, 1), click);
+        assert_eq!(line((width * 10.75, 1)), all, "the right half of the last letter");
+        assert_eq!(line((width * 0.25, 1)), all, "the left half of the first letter");
+        assert_eq!(line((600.0, 1)), after, "past the last letter");
+        assert_eq!(line((20.0, 12)), after, "below the last row");
+        // A word in the middle of a line: half a letter before it is not on it.
+        let word = |click| right_click_after_drag((width * 6.0, 0), (width * 10.0, 0), (click, 0));
+        assert_eq!(word(width * 6.25), all);
+        assert_eq!(word(width * 5.75), "alpha betabeta\ngamma delta");
+        // From the first line on into the second: empty space after the second is not on it.
+        assert_eq!(right_click_after_drag((0.0, 0), (600.0, 1), (600.0, 1)), "alpha beta\ngamma deltaalpha beta\ngamma delta");
+    }
+
+    /// Someone else's edit, as the server hands it on.
+    fn theirs(page: &mut Page, new: &str) {
+        let open = page.app.pads.open.as_mut().unwrap();
+        let old: Vec<char> = open.editor.chars().collect();
+        let chars: Vec<char> = new.chars().collect();
+        let head = old.iter().zip(&chars).take_while(|(a, b)| a == b).count();
+        let tail = old[head..].iter().rev().zip(chars[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let mut op = OperationSeq::default();
+        op.retain(head as u64);
+        op.delete((old.len() - head - tail) as u64);
+        op.insert(&chars[head..chars.len() - tail].iter().collect::<String>());
+        op.retain(tail as u64);
+        open.editor = new.into();
+        open.cursor_moves.push(op);
+        page.frame(vec![]);
+    }
+
+    #[test]
+    fn the_copied_selection_follows_what_others_write() {
+        // "beta" is selected, someone else writes, then a right-click on it, wherever it is now.
+        let run = |new: &str, at: usize| {
+            let mut page = Page::new(true, false);
+            let width = page.letter();
+            assert_eq!(page.drag(page.at(width * 6.0, 0), page.at(width * 10.0, 0)), ["beta"]);
+            theirs(&mut page, new);
+            page.app.pad_paste(PadClick { pad: "note".into(), mark: mark_of(new), at: at + 2, on: Some(at + 2) }, Some("beta".into()));
+            page.app.pads.open.as_ref().unwrap().editor.clone()
+        };
+        for (new, at) in [("alpha beta\ngamma delta more", 6), ("so alpha beta\ngamma delta", 9), ("alpha betas\ngamma delta", 6)] {
+            assert_eq!(run(new, at), new);
+        }
+        // The words inside changed: forgotten, so the clipboard goes in where clicked.
+        assert_eq!(run("alpha beXta\ngamma delta", 6), "alpha bebetaXta\ngamma delta");
+    }
+
+    #[test]
+    fn a_changed_text_that_did_not_say_how_forgets_the_selection() {
+        let mut page = Page::new(true, false);
+        page.drag(page.at(0.0, 0), page.at(600.0, 0));
+        let new = "alpha beta\ngamma";
+        page.app.pads.open.as_mut().unwrap().editor = new.into();
+        page.app.pad_paste(PadClick { pad: "note".into(), mark: mark_of(new), at: 2, on: Some(2) }, Some("alpha beta".into()));
+        assert_eq!(page.app.pads.open.as_ref().unwrap().editor, "alalpha betapha beta\ngamma");
+    }
+
+    #[test]
+    fn a_key_forgets_the_selection_but_the_copy_keys_do_not() {
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let (command, none) = (egui::Modifiers::COMMAND, egui::Modifiers::NONE);
+        for (event, kept) in [(key(egui::Key::C, command), true), (key(egui::Key::Insert, command), true), (key(egui::Key::ArrowRight, none), false)] {
+            let mut page = Page::new(true, false);
+            page.drag(page.at(0.0, 0), page.at(600.0, 0));
+            // The browser says the Cmd or Ctrl key itself first.
+            page.frame(vec![key(egui::Key::SuperLeft, command)]);
+            page.frame(vec![event]);
+            page.app.pad_paste(PadClick { pad: "note".into(), mark: mark_of("alpha beta\ngamma delta"), at: 2, on: Some(2) }, Some("alpha beta".into()));
+            assert_eq!(page.app.pads.open.as_ref().unwrap().editor == "alpha beta\ngamma delta", kept);
+        }
+    }
+
+    #[test]
+    fn a_click_that_slips_copies_nothing_and_a_short_drag_does() {
+        let mut page = Page::new(true, false);
+        let width = page.letter();
+        for slip in [3.0, 4.0, 5.9] {
+            // From just before the middle of a letter to past it.
+            let from = page.at(width * 2.5 - 1.0, 0);
+            assert!(page.drag(from, from + egui::vec2(slip, 0.0)).is_empty(), "{slip}");
+            page.rest();
+            // Held for a second, which egui takes for a drag.
+            page.press(from, egui::Modifiers::NONE);
+            page.now += 1.0;
+            let to = from + egui::vec2(slip, 0.0);
+            assert!(page.frame(vec![egui::Event::PointerMoved(to)]).is_empty());
+            assert!(page.release(to, egui::Modifiers::NONE).is_empty(), "held, {slip}");
+            page.rest();
+        }
+        assert_eq!(page.drag(page.at(width * 2.0, 0), page.at(width * 4.0, 0)), ["ph"]);
+    }
+
+    #[test]
+    fn a_held_button_still_copies_what_scrolling_or_the_press_selected() {
+        let none = egui::Modifiers::NONE;
+        // The mouse stays still while the wheel moves the text under it.
+        let mut page = Page::new(true, false);
+        page.app.pads.open.as_mut().unwrap().editor = "a line of words\n".repeat(200);
+        page.frame(vec![]);
+        page.frame(vec![]);
+        let at = page.at(20.0, 3);
+        page.press(at, none);
+        page.now += 1.0;
+        for _ in 0..20 {
+            page.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -20.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: none }]);
+        }
+        assert!(page.release(at, none)[0].lines().count() > 3, "scrolled");
+        // A second or a Shift press selects by itself: held long and slipped a little, it still copies.
+        let mut page = Page::new(true, false);
+        let at = page.at(12.0, 1);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 1.0;
+        let to = at + egui::vec2(3.0, 0.0);
+        page.frame(vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(page.release(to, none), ["gamma"], "double press");
+        page.rest();
+        page.click(page.at(0.0, 0), none);
+        page.rest();
+        let at = page.at(600.0, 0);
+        page.press(at, egui::Modifiers::SHIFT);
+        page.now += 1.0;
+        page.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)]);
+        assert_eq!(page.release(at, egui::Modifiers::SHIFT), ["alpha beta"], "Shift press");
+    }
+
+    #[test]
+    fn an_unhurried_double_or_triple_click_copies() {
+        let none = egui::Modifiers::NONE;
+        // The releases are too far apart for egui to call it a double click; the word is selected all the same.
+        let mut page = Page::new(true, false);
+        let at = page.at(12.0, 1);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 0.4;
+        assert_eq!(page.release(at, none), ["gamma"], "double");
+        page.rest();
+        page.click(at, none);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 0.4;
+        assert_eq!(page.release(at, none), ["gamma delta"], "triple");
+        // Held for a second with nothing drawn meanwhile: egui calls that neither a click nor a drag.
+        page.rest();
+        page.click(at, none);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 1.0;
+        assert_eq!(page.release(at, none), ["gamma delta"], "held");
+        // A press beside the text, with words still selected, copies nothing.
+        let beside = at + egui::vec2(0.0, -80.0);
+        assert!(page.click(beside, none).is_empty(), "beside the text");
     }
 
     #[test]

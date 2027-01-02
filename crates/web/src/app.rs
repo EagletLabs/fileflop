@@ -127,8 +127,14 @@ pub enum Dialog {
     NewFolder { name: String },
     /// A new folder in the folder shown, with the selected files and folders moved into it.
     NewFolderWith { name: String, paths: Vec<PathBuf> },
-    /// An empty file in the folder shown; `ending` is the kind asked for (".md", ".excalidraw").
-    NewFile { name: String, ending: &'static str },
+    /// Where an unsaved file goes and what it is called (drafts.rs).
+    SaveDraft(Box<crate::drafts::SaveBox>),
+    /// The unsaved files; `sure`: the one about to be thrown away.
+    Drafts { sure: Option<String> },
+    /// Closing an editor on an unsaved file.
+    CloseDraft,
+    /// Another tab changed the draft in the editor (drafts.rs).
+    DraftChanged,
     PadToFile { name: String },
     PadRemove { pad: String, title: String },
     Rename { path: PathBuf, name: String },
@@ -887,6 +893,9 @@ pub struct FileflopApp {
     pub as_pdf: crate::as_pdf::AsPdf,
     /// The page's own editor for a text or code file (`textedit.rs`), over everything else while open.
     pub text_editor: Option<crate::textedit::TextEditor>,
+    pub drafts: crate::drafts::Drafts,
+    /// The logo was clicked in an editor: where to go once it is closed (`#/files/…`).
+    pub(crate) home_after: Option<String>,
     pub draw_editor: Option<crate::draw::DrawEditor>,
     /// Two text files being compared (the whole window).
     pub compare: Option<crate::compare::Compare>,
@@ -1016,6 +1025,8 @@ impl FileflopApp {
             viewer: None,
             as_pdf: None,
             text_editor: None,
+            drafts: Default::default(),
+            home_after: None,
             draw_editor: None,
             compare: None,
             md_as_text: false,
@@ -1948,6 +1959,7 @@ impl FileflopApp {
     pub fn reload(&mut self) {
         self.detail = None;
         self.folder_size = None;
+        self.drafts.stale();
         self.reload_quietly();
     }
 
@@ -3425,21 +3437,6 @@ impl FileflopApp {
         Ok(())
     }
 
-    /// An empty file in the folder shown, of the kind that was asked for (`ending`) unless the name says
-    /// another.
-    pub fn do_new_file(&mut self, name: &str, ending: &str) -> Result<(), String> {
-        let name = finished_name(name, ending)?;
-        self.check_writable()?;
-        if self.shown_collection().is_some() {
-            self.go(Place::Files(self.home.clone()));
-        }
-        if self.items.iter().any(|e| e.name == name) {
-            return Err(tf("\"{name}\" already exists here.", &[("name", &name)]));
-        }
-        self.op(Op::NewNote { dir: self.current_dir(), name }, |_, _| {});
-        Ok(())
-    }
-
     pub fn empty_trash(&mut self) {
         if let Err(e) = self.check_writable() {
             self.oops(e);
@@ -3793,23 +3790,7 @@ pub fn finished_name(typed: &str, ending: &str) -> Result<String, String> {
     Ok(name)
 }
 
-/// The name a new file gets: what was typed, with `ending` when it has none. (What follows a dot counts as an
-/// ending only if it looks like one, so "notes 31.12" still gets it.) A Markdown file or drawing whose ending
-/// was typed as well as kept in the box gets it once.
-pub fn new_file_name(typed: &str, ending: &str) -> String {
-    let name = typed.trim();
-    let has_one = std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| !e.contains(char::is_whitespace) && e.chars().any(char::is_alphabetic));
-    let mut name = if has_one { name.to_string() } else { format!("{}{ending}", name.trim_end_matches('.')) };
-    // (A text file's whole name is selected, so two ".txt" there were typed.)
-    let twice = ending.repeat(2);
-    while ending != ".txt" && name.len() >= twice.len() && name.as_bytes()[name.len() - twice.len()..].eq_ignore_ascii_case(twice.as_bytes()) {
-        name.truncate(name.len() - ending.len());
-    }
-    name
-}
+pub use fileflop_shared::api::new_file_name;
 
 /// Names can't be empty, hold a slash or be "." / ".." (the server checks again).
 pub fn valid_name(name: &str) -> Result<(), String> {
@@ -3872,10 +3853,14 @@ impl FileflopApp {
     /// One frame: what arrived, the keys, and the drawing.
     pub(crate) fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        crate::pages::drop_spent_enter(&ctx);
         self.poll(&ctx);
         self.follow_key_zoom(&ctx);
         // Back from another tab or program: show what changed meanwhile.
         let focused = ctx.input(|i| i.focused);
+        if focused && !self.was_focused {
+            self.drafts.stale();
+        }
         if focused && !self.was_focused && self.user.is_some() && self.busy == 0 && self.dialog.is_none() {
             if self.place == Place::Remote {
                 self.remote_list();
@@ -3893,6 +3878,8 @@ impl FileflopApp {
         self.was_focused = focused;
         self.dropped(&ctx);
         self.keys(&ctx);
+        self.home_when_closed();
+        self.draft_tick(&ctx);
         self.new_focused = false;
         self.apply_actions();
         self.pad_pump(&ctx);

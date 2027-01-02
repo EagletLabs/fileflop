@@ -9,6 +9,10 @@
 #                                    to $IMAGE:<version> and :latest, makes the tag v<version> and the release on
 #                                    GitHub. Builds nothing; asks before it pushes.
 #
+# Each of them stops when a word from plans/never-publish.txt (your own list, never in git; docs/DEVELOPING.md) is in
+# what is tracked, in the commits since the last release or in what was built. Without a list the release
+# stops too, unless --no-list says to release unchecked; the other two warn and go on.
+#
 # The version is the one in Cargo.toml. Source and image are in the same place on GitHub ($GH_REPO, the remote
 # "origin"); the release carries the notes of docs/releases/<version>.md.
 #
@@ -21,16 +25,21 @@ set -euo pipefail
 GH_REPO="${FILEFLOP_GH_REPO:-EagletLabs/fileflop}"       # the source and the release
 IMAGE="${FILEFLOP_IMAGE:-ghcr.io/eagletlabs/fileflop}"   # docker pull ghcr.io/eagletlabs/fileflop
 PLATFORMS="linux/amd64,linux/arm64"
-BUILDER=fileflop                                       # a buildx builder of its own, so it can build both
+# The zstd level of the image's layers. BuildKit takes any zstd copy it already has, whatever level is asked, so the
+# builder is named after the level: a new level means a new builder, with an empty cache.
+LEVEL=19
+BUILDER="fileflop-zstd$LEVEL"                          # a buildx builder of its own, so it can build both
 
 LAB_IMAGE="${FILEFLOP_LAB_IMAGE:-}"                    # the registry of your own: <registry>/<name>
 
 BUILD_ONLY=0
 LAB=0
+NO_LIST=0
 for a in "$@"; do
     case "$a" in
         --build-only) BUILD_ONLY=1 ;;
         --lab) LAB=1 ;;
+        --no-list) NO_LIST=1 ;;
         *) echo "unknown option: $a" >&2; exit 1 ;;
     esac
 done
@@ -45,6 +54,11 @@ V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [ -n "$V" ] || stop "no version found in Cargo.toml"
 TAG="v$V"
 DIST="$ROOT/target/dist"
+NOTES_FILE="docs/releases/$V.md"
+
+# (never_publish, take_out and the steps that publish.)
+unset GREP_OPTIONS TAR_OPTIONS CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+. scripts/release-publish.sh
 
 SHORT="$(git rev-parse --short HEAD)"
 if [ "$BUILD_ONLY" = 0 ]; then
@@ -65,29 +79,12 @@ if [ "$BUILD_ONLY" = 0 ] && [ "$LAB" = 0 ]; then
     [ -s "docs/releases/$V.md" ] || stop "docs/releases/$V.md (the release notes) is missing"
     git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && stop "the tag $TAG exists already; raise the version in Cargo.toml"
     gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1 && stop "$GH_REPO has a release $TAG already"
-    crane digest "$LAB_REF" >/dev/null 2>&1 || stop "$LAB_REF isn't there: run scripts/release.sh --lab on this commit first"
-    FOUND="$(crane manifest "$LAB_REF" | tr -d ' \n' | grep -o '"architecture":"[a-z0-9]*"' | sort -u | tr '\n' ' ')"
+    pin_release
+    trap 'rm -rf "$LOOK"' EXIT
+    FOUND="$(crane manifest "$PINNED" | tr -d ' \n' | grep -o '"architecture":"[a-z0-9]*"' | sort -u | tr '\n' ' ')"
     case "$FOUND" in *amd64*arm64*) ;; *) stop "$LAB_REF isn't for both platforms ($FOUND)" ;; esac
 
-    echo
-    echo "Next: $LAB_REF is copied to $IMAGE:$V and :latest,"
-    echo "then: the tag $TAG and a release $TAG on github.com/$GH_REPO."
-    printf 'Type the version (%s) to go on, anything else to stop: ' "$V"
-    read -r answer
-    [ "$answer" = "$V" ] || stop "nothing was pushed"
-
-    say "Copy the image"
-    gh auth token | crane auth login ghcr.io -u "$(gh api user -q .login)" --password-stdin >/dev/null
-    crane copy "$LAB_REF" "$IMAGE:$V"
-    crane tag "$IMAGE:$V" latest
-    DIGEST="$(crane digest "$IMAGE:$V")"
-    [ -n "$DIGEST" ] || stop "the pushed image's digest wasn't found"
-
-    say "Tag and release"
-    git tag -a "$TAG" -m "Fileflop $V"
-    git push -q origin "$TAG"
-    WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-    NOTES="$WORK/notes.md"
+    # The notes as they will be published, written before the check.
     cp "docs/releases/$V.md" "$NOTES"
     cat >> "$NOTES" <<NOTES_END
 
@@ -99,6 +96,24 @@ docker run -d --name fileflop -p 8080:8080 -v fileflop-data:/data $IMAGE:$V
 
 Then open http://localhost:8080. For linux/amd64 and linux/arm64. Image digest: \`$DIGEST\`. See the [README](https://github.com/$GH_REPO#run-it).
 NOTES_END
+
+    # Checked again, on what is about to go out.
+    say "Names that must never be published"
+    check_release
+
+    echo
+    echo "Next: $PINNED is copied to $IMAGE:$V and :latest,"
+    echo "then: the tag $TAG and a release $TAG on github.com/$GH_REPO."
+    printf 'Type the version (%s) to go on, anything else to stop: ' "$V"
+    read -r answer
+    [ "$answer" = "$V" ] || stop "nothing was pushed"
+
+    say "Copy the image"
+    gh auth token | crane auth login ghcr.io -u "$(gh api user -q .login)" --password-stdin >/dev/null
+    copy_release
+
+    say "Tag and release"
+    tag_release
     gh release create "$TAG" --repo "$GH_REPO" --verify-tag --title "Fileflop $V" --notes-file "$NOTES"
     say "Done: https://github.com/$GH_REPO/releases/tag/$TAG"
     echo "Try it: docker pull $IMAGE:$V"
@@ -117,6 +132,10 @@ if [ -n "$(git status --porcelain)" ]; then
     [ "$LAB" = 0 ] || stop "there are changes that aren't committed (the image is named after the commit)"
     echo "Note: there are changes that aren't committed (fine for --build-only)."
 fi
+# (First, before anything is built.)
+notes=()
+[ ! -f "$NOTES_FILE" ] || notes=(--notes "$NOTES_FILE")
+never_publish --commit HEAD --working ${notes[@]+"${notes[@]}"}
 cargo test --workspace --quiet 2>&1 | grep -E "^test result|FAILED|panicked" || true
 cargo test --workspace --quiet >/dev/null 2>&1 || stop "the tests fail"
 
@@ -130,8 +149,12 @@ mkdir -p "$DIST/notices"
 cargo about generate --no-default-features -c scripts/about.toml scripts/about.hbs -o "$DIST/notices/THIRD-PARTY-LIBRARIES.txt"
 
 docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
+# (Debian is asked again for its packages on each run; their layer is made anew only when they have changed. So that
+# an update downloads only what is new, even when this computer's build cache was emptied meanwhile, layers are also
+# taken from the last released image, which carries what is needed for that. It is only read.)
+CHECKED="$(date -u +%Y%m%dT%H%M%S)"
 build() { # build <more buildx options...>
-    docker buildx build --builder "$BUILDER" --build-arg VERSION="$V" \
+    docker buildx build --builder "$BUILDER" --build-arg VERSION="$V" --build-arg PACKAGES_CHECKED="$CHECKED" \
         --build-context notices="$DIST/notices" "$@" .
 }
 
@@ -141,18 +164,15 @@ for arch in amd64 arm64; do
 done
 
 say "Checks on what was built"
-# Nothing of this computer, and nothing from the list of names that must never be published
-# (plans/never-publish.txt: one word or name per line; the file itself is never committed).
-for p in "$DIST"/bin-*/fileflop "$DIST"/bin-amd64/web/*.wasm; do
-    if strings -a "$p" | grep -F -m3 -e "$HOME" -e "/Users/${USER:-nobody}/"; then stop "$p holds a path of this computer"; fi
-    if [ -s plans/never-publish.txt ] && strings -a "$p" | grep -i -F -m3 -f plans/never-publish.txt; then
-        stop "$p holds a name from plans/never-publish.txt"
-    fi
-done
-[ -s plans/never-publish.txt ] || echo "Note: no plans/never-publish.txt, so only this computer's paths were looked for."
+# Nothing of this computer, and no word of the list, in the programs of both platforms and the page's files.
+never_publish --built "$DIST/bin-amd64" --built "$DIST/bin-arm64"
 
 say "Build: the image, both platforms"
-build --platform "$PLATFORMS" --output "type=oci,dest=$DIST/fileflop-$V.oci.tar" -t "$IMAGE:$V"
+# (Layers packed with zstd: a download about a tenth smaller than with gzip. Pulling them needs Docker Engine 23 or
+# containerd 1.5, or newer. Every layer is packed this way, also one taken from elsewhere, so a release is all one kind.)
+build --platform "$PLATFORMS" --cache-from "type=registry,ref=$IMAGE:latest" --cache-to type=inline \
+    --output "type=oci,dest=$DIST/fileflop-$V.oci.tar,compression=zstd,compression-level=$LEVEL,force-compression=true,oci-mediatypes=true" \
+    -t "$IMAGE:$V"
 
 say "Try it: start the image here, ask it whether it's well, stop it"
 build --load -t "fileflop:try" >/dev/null
@@ -202,6 +222,17 @@ for arch in amd64 arm64; do
     [ -z "$bad" ] || stop "in the image for $arch, these crafts' programs don't start, aren't the pinned version, are writable or are without their notices: $bad"
     echo "Crafts' programs in the image for $arch: $(echo $CRAFTS)"
 done
+
+say "Names that must never be published: what is in the images"
+rm -rf "$DIST/looked"
+for arch in amd64 arm64; do
+    inside="$(docker create --platform "linux/$arch" "fileflop:try-$arch")" || stop "the image for $arch can't be looked inside"
+    docker export "$inside" | take_out "$DIST/looked/image-$arch" || { docker rm "$inside" >/dev/null; stop "the image for $arch can't be looked inside"; }
+    docker rm "$inside" >/dev/null
+done
+take_record_of_archive "$DIST/fileflop-$V.oci.tar" "$DIST/looked/record" || stop "the image's settings and build record can't be read"
+never_publish --built "$DIST/looked/image-amd64" --built "$DIST/looked/image-arm64" --record "$DIST/looked/record"
+rm -rf "$DIST/looked"
 
 say "Made, in target/dist"
 (cd "$DIST" && shasum -a 256 "fileflop-$V.oci.tar" > SHA256SUMS && ls -lh fileflop-* | awk '{print "  " $5 "\t" $9}' && cat SHA256SUMS)

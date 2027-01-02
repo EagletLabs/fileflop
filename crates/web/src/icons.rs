@@ -37,6 +37,9 @@ pub enum Icon {
     Copy,
     Move,
     Restore,
+    /// Arrows curving back and on again: undo and redo.
+    Undo,
+    Redo,
     Open,
     Check,
     File,
@@ -271,6 +274,18 @@ pub fn draw(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Restore => {
             arc(12.4, 12.4, 7.4, -60.0, 200.0);
             line(&[(3.4, 9.4), (5.5, 14.9), (10.6, 12.4)]);
+        }
+        Icon::Undo => {
+            line(&[(9.0, 5.0), (4.5, 9.5), (9.0, 14.0)]);
+            line(&[(4.5, 9.5), (14.0, 9.5)]);
+            arc(14.0, 14.25, 4.75, -90.0, 90.0);
+            line(&[(14.0, 19.0), (9.5, 19.0)]);
+        }
+        Icon::Redo => {
+            line(&[(15.0, 5.0), (19.5, 9.5), (15.0, 14.0)]);
+            line(&[(19.5, 9.5), (10.0, 9.5)]);
+            arc(10.0, 14.25, 4.75, 90.0, 270.0);
+            line(&[(10.0, 19.0), (14.5, 19.0)]);
         }
         Icon::Open => {
             line(&[(13.5, 4.5), (19.5, 4.5), (19.5, 10.5)]);

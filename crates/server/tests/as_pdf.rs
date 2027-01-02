@@ -30,8 +30,11 @@ impl Server {
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let output = dir.join(format!("output-{port}.txt"));
             let out = std::fs::File::create(&output).unwrap();
+            // A temporary folder of its own: a server clears the scratch folders left in its one as it starts.
+            std::fs::create_dir_all(dir.join("tmp")).unwrap();
             let child = Command::new(env!("CARGO_BIN_EXE_fileflop"))
                 .env("FILEFLOP_DATA", dir.join("data"))
+                .env("TMPDIR", dir.join("tmp"))
                 .env("FILEFLOP_ADDR", format!("127.0.0.1:{port}"))
                 .env("FILEFLOP_PUBLIC_URL", format!("http://127.0.0.1:{port}"))
                 .env("FILEFLOP_WEB", dir.join("web"))
@@ -131,7 +134,7 @@ fn stand_in(bin: &Path, asked: &Path) {
     std::fs::create_dir_all(bin).unwrap();
     let script = bin.join("soffice");
     let body = format!(
-        "#!/bin/sh\necho \"$@\" >> \"{}\"\nto=\"\"; out=\"\"; last=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --convert-to) to=\"$2\"; shift ;;\n    --outdir) out=\"$2\"; shift ;;\n    *) last=\"$1\" ;;\n  esac\n  shift\ndone\nname=$(basename \"$last\")\nprintf 'MADE:' > \"$out/${{name%.*}}.$to\"\ncat \"$last\" >> \"$out/${{name%.*}}.$to\"\n",
+        "#!/bin/sh\necho \"$@\" >> \"{}\"\nto=\"\"; out=\"\"; last=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --convert-to) to=\"$2\"; shift ;;\n    --outdir) out=\"$2\"; shift ;;\n    *) last=\"$1\" ;;\n  esac\n  shift\ndone\ngrep -q UNREADABLE \"$last\" && exit 1\nname=$(basename \"$last\")\nprintf 'MADE:' > \"$out/${{name%.*}}.$to\"\ncat \"$last\" >> \"$out/${{name%.*}}.$to\"\n",
         asked.display()
     );
     std::fs::write(&script, body).unwrap();
@@ -173,6 +176,9 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
     up(&riley, &home, "Talk.key", b"KEYNOTE");
     up(&riley, &home, "Talk.pptx", b"PK-PPTX");
     up(&riley, &home, "Old%20talk.odp", b"ODP");
+    for ext in ["ppt", "pot", "pps"] {
+        up(&riley, &home, &format!("Older%20talk.{ext}"), b"PPT");
+    }
     up(&admin, &admin_home, "Budget.numbers", b"ADMINS-NUMBERS");
     up(&admin, &board, "Minutes.pages", b"BOARD-PAGES");
     let hr = [("Cookie", riley.as_str())];
@@ -254,6 +260,73 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
     assert_eq!((pptm_info["handed"].as_str(), pptm_info["made"].as_bool()), (Some("Macro talk.pptx"), Some(false)));
     assert!(pptm_info["note"].as_str().unwrap().contains("Macros"));
 
+    // The old PowerPoint kinds: DeckCraft is handed a .pptx made of them, so that it saves one.
+    for ext in ["ppt", "pot", "pps"] {
+        let info: Value = serde_json::from_slice(&s.ask("GET", &format!("/api/edit?root={home}&path=/Older%20talk.{ext}"), &hr, b"").2).unwrap();
+        assert_eq!((info["handed"].as_str(), info["made"].as_bool()), (Some("Older talk.pptx"), Some(true)), "{ext}");
+        assert!(info["note"].as_str().unwrap().contains("writes a .pptx"), "{ext}: {info}");
+        assert!(info["as_is_note"].as_str().unwrap().ends_with("If slides are missing, the file is damaged."), "{ext}: {info}");
+        let route = format!("/api/edit/made?root={home}&path=/Older%20talk.{ext}");
+        let mut got = (0, Vec::new());
+        for _ in 0..100 {
+            let (status, _, body) = s.ask("GET", &route, &hr, b"");
+            got = (status, body);
+            if status != 503 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!((got.0, got.1.as_slice()), (200, b"MADE:MADE:PPT".as_slice()), "{ext}");
+    }
+
+    assert!(std::fs::read_to_string(&asked).unwrap().contains("--convert-to fodp"), "in two steps");
+    // A picture LibreOffice couldn't read is left out of the copy, and the page is told, also later.
+    up(&riley, &home, "Picture.ppt", b"<draw:frame><draw:image><office:binary-data>M6oAAA</office:binary-data></draw:image></draw:frame>");
+    let picture = format!("/api/edit/made?root={home}&path=/Picture.ppt");
+    let mut got = s.ask("GET", &picture, &hr, b"");
+    for _ in 0..100 {
+        if got.0 != 503 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        got = s.ask("GET", &picture, &hr, b"");
+    }
+    for answer in [got, s.ask("GET", &picture, &hr, b"")] {
+        assert!(answer.0 == 200 && answer.1.contains("A picture couldn't be copied; it is still in the original."), "{}", answer.1);
+    }
+    assert!(!s.ask("GET", &format!("/api/edit/made?root={home}&path=/Older%20talk.ppt"), &hr, b"").1.to_ascii_lowercase().contains("x-fileflop-note"));
+    // When no copy can be made: a file DeckCraft reads itself may be handed over as it is, and one with a
+    // password says so.
+    let record = |token: [u8; 4]| {
+        // (A compound file's header, its tables in sector 0, then the record.)
+        let mut bytes = vec![0xFFu8; 512];
+        bytes[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        bytes[30..32].copy_from_slice(&[9, 0]);
+        bytes[48..52].copy_from_slice(&[0; 4]);
+        bytes[76..80].copy_from_slice(&[0; 4]);
+        bytes.resize(1024, 0);
+        [&bytes[..], &[0, 0, 0xF6, 0x0F, 30, 0, 0, 0, 0x14, 0, 0, 0], &token, b"UNREADABLE"].concat()
+    };
+    for (name, body, as_is, words) in [
+        ("New97.ppt", record([0x5F, 0xC0, 0x91, 0xE3]), true, "couldn't read"),
+        ("Locked.ppt", record([0xDF, 0xC4, 0xD1, 0xF3]), false, "password"),
+        ("Damaged.ppt", b"UNREADABLE".to_vec(), false, "couldn't read"),
+    ] {
+        up(&riley, &home, name, &body);
+        let route = format!("/api/edit/made?root={home}&path=/{name}");
+        let mut got = s.ask("GET", &route, &hr, b"");
+        for _ in 0..100 {
+            if got.0 != 503 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            got = s.ask("GET", &route, &hr, b"");
+        }
+        let said = String::from_utf8_lossy(&got.2).to_string();
+        assert!(got.0 == 422 && said.contains(words), "{name}: {} {said}", got.0);
+        assert_eq!(got.1.to_ascii_lowercase().contains("x-fileflop-as-is: 1"), as_is, "{name}: {}", got.1);
+    }
+
     // LibreOffice switched off by the admin: not made, and said so; DeckCraft no longer takes .odp.
     let mut server = s.state(&admin)["server"].clone();
     server["helpers"]["soffice"] = json!(false);
@@ -266,6 +339,15 @@ fn all_pages_as_a_pdf_only_for_who_may_look() {
     // (What was made before is still shown: it is the same file.)
     assert_eq!(s.ask("GET", &route, &hr, b"").0, 200);
     assert_eq!(s.ask("GET", &format!("/api/edit?root={home}&path=/Old%20talk.odp"), &hr, b"").0, 404);
+    // The old PowerPoint kinds still open, as they are, and the note says what is saved then.
+    for ext in ["ppt", "pot", "pps"] {
+        let (status, _, b) = s.ask("GET", &format!("/api/edit?root={home}&path=/Older%20talk.{ext}"), &hr, b"");
+        assert_eq!(status, 200, "{ext}");
+        let info: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!((info["handed"].as_str(), info["made"].as_bool()), (Some(format!("Older talk.{ext}").as_str()), Some(false)));
+        assert!(info["note"].as_str().unwrap().contains(".deckcraft") && info["note"].as_str().unwrap().ends_with("If slides are missing, the file is damaged."), "{ext}: {info}");
+        assert_eq!(s.ask("GET", &format!("/api/edit/made?root={home}&path=/Older%20talk.{ext}"), &hr, b"").0, 400);
+    }
     // In the trash, what was made of it goes (it is kept by the file's path, which the trash changes).
     // (Minutes.pages's PDF and the .odp's .pptx stay.)
     let pdfs = || std::fs::read_dir(dir.join("data/cache/made")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".pdf")).count();

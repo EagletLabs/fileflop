@@ -440,6 +440,17 @@ fn what_fileflop_keeps_itself_is_sealed_and_never_written_over_unopened() {
     crate::with_meta(&alice.home, |m| m.set_rating(&format!("{MARK}.txt"), 3)).unwrap();
     let pads = crate::pads::Pads::default();
     let pad = pads.create(&alice.id, MARK, &format!("a pad about {MARK}")).unwrap_or_else(|_| panic!("pad"));
+    // (Emptied: the text is kept as a version first, with the note of who wrote it, both sealed.)
+    pads.restore(&alice.id, &pad.id, "no", |_| {}).unwrap_err();
+    let mut page = fileflop_shared::pad::PadClient::new(&pads.open(&alice.id, &pad.id).unwrap_or_else(|_| panic!("open")), "one");
+    page.typed("");
+    pads.edit(&alice.id, &alice.id, "one", &page.to_send().unwrap(), |_| {}).unwrap_or_else(|_| panic!("edit"));
+    let kept = pads.versions(&alice.id, &pad.id).unwrap_or_else(|_| panic!("versions"));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].by.as_ref().map(|b| b.user.as_str()), Some(alice.id.as_str()));
+    let history = crate::store::pads_dir().join(&alice.id).join(&pad.id).join("history");
+    let files: Vec<_> = std::fs::read_dir(history).unwrap().flatten().map(|e| e.path()).collect();
+    assert!(files.len() == 2 && files.iter().all(|f| is_sealed_on_disk(f)), "{files:?}");
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(40, 20, image::Rgba([1, 2, 3, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
     std::fs::write(alice.home.join("p.png"), png.into_inner()).unwrap();
@@ -996,5 +1007,28 @@ fn the_room_says_whether_new_files_are_encrypted_and_what_is_left_from_before() 
     assert_eq!(ask(&app, EncOp::Switch { place: "s:arch".into(), on: true }), Ok(()));
     let arch = room("arch");
     assert!(arch.encrypted && arch.encryption_note.is_empty(), "{arch:?}");
+    end_server(&d);
+}
+
+#[test]
+fn drafts_are_among_fileflops_own_files_for_a_new_key_and_at_a_start_with_a_key() {
+    use fileflop_shared::encryption::EncOp;
+    let (d, app, alice) = server("draftkey");
+    let draft = alice.home.canonicalize().unwrap().join(".fileflop/drafts/0123456789abcdef");
+    std::fs::create_dir_all(&draft).unwrap();
+    // One part kept with the key, one made before there was one.
+    sealed::own_write(&draft.join("content"), b"FFDRAFT\nmade up words").unwrap();
+    std::fs::write(draft.join("draft.json"), b"{}").unwrap();
+    let own = || crate::convert::own_files(&app.accounts.lock().unwrap());
+    assert!(!is_sealed_on_disk(&draft.join("draft.json")));
+    sealed::seal_own(&own().0, &[]);
+    assert!(is_sealed_on_disk(&draft.join("draft.json")) && is_sealed_on_disk(&draft.join("content")), "sealed at a start");
+
+    let new = || Key::from_bytes([9u8; 32]);
+    sealed::set_keys(Keys::changed(new(), Key::from_bytes([7u8; 32])));
+    assert_eq!(ask(&app, EncOp::NewKey), Ok(()));
+    sealed::set_keys(Keys::of(new()));
+    assert_eq!(sealed::own_read(&draft.join("content")).unwrap(), b"FFDRAFT\nmade up words");
+    assert_eq!(sealed::own_read(&draft.join("draft.json")).unwrap(), b"{}");
     end_server(&d);
 }

@@ -26,6 +26,7 @@ mod control;
 mod convert;
 mod converted;
 mod demo;
+mod drafts;
 mod door;
 mod performance;
 mod listing;
@@ -101,6 +102,10 @@ mod unzip_password_tests;
 mod room_tests;
 #[cfg(test)]
 mod upload_pieces_tests;
+#[cfg(test)]
+mod upload_faults_tests;
+#[cfg(test)]
+mod s3_stand_in;
 #[cfg(test)]
 mod words_tests;
 
