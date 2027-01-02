@@ -100,6 +100,8 @@ pub(crate) struct Ask {
     pub changed: u64,
     pub no_notes: bool,
     pub digest: String,
+    /// The tab that asks.
+    pub page: String,
 }
 
 /// In `Note.root`: the upload goes onto this external storage, into the folder `dir` of it.
@@ -828,7 +830,7 @@ pub fn start(req: Request, app: &App, user: &User) {
         if mount.is_empty() && root.starts_with(ONTO) {
             return Err(gone());
         }
-        let ask = Ask { digest: q(&req, "sha256"), root, dir, name: q(&req, "name"), sub: q(&req, "sub"), size: number(&req, "size")?, changed: q(&req, "changed").parse().unwrap_or(0), no_notes: q(&req, "notes") == "no" };
+        let ask = Ask { digest: q(&req, "sha256"), root, dir, name: q(&req, "name"), sub: q(&req, "sub"), size: number(&req, "size")?, changed: q(&req, "changed").parse().unwrap_or(0), no_notes: q(&req, "notes") == "no", page: http::page_of(&req) };
         if !q(&req, "into").is_empty() {
             return Err(bad("Pasted files go up in one piece."));
         }
@@ -869,6 +871,10 @@ pub(crate) fn begin(app: &App, user: &User, ask: Ask) -> Result<Held, Answer> {
         return Err(bad("Invalid SHA-256 digest."));
     }
     let dir = person_dir(user)?;
+    // Arrived through another tab after this one was told it failed: this one is told that, not sent again.
+    if let Some(id) = arrived_elsewhere(user, &ask) {
+        return Ok(Held { id, have: ask.size });
+    }
     // (One start at a time: what is let in counts for the next.)
     static ADMITTING: Mutex<()> = Mutex::new(());
     let _admitting = ADMITTING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1080,6 +1086,72 @@ pub(crate) enum Ended {
 /// links, the name), a free name when the name is taken, encrypted where the place is, the quota, the news, the
 /// log and the authors.
 pub(crate) fn ended(app: &App, user: &User, id: &str, page: &str) -> Result<Ended, Answer> {
+    let end = end_of(app, user, id, page);
+    match &end {
+        Err(a) if a.status_code().0 >= 500 => told_failed(user, id, page),
+        Ok(Ended::Done(_)) => told_done(user, id, page),
+        _ => {}
+    }
+    end
+}
+
+/// An upload a tab was told had failed: which file it is, and the tabs told so.
+struct Told {
+    file: (String, String, String, String, String, u64, u64, String),
+    id: String,
+    pages: HashSet<String>,
+    arrived: bool,
+    at: Instant,
+}
+
+static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
+
+fn told() -> std::sync::MutexGuard<'static, Vec<Told>> {
+    let mut all = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|t| t.at.elapsed() < REMEMBERED);
+    all
+}
+
+fn told_failed(user: &User, id: &str, page: &str) {
+    let Some(n) = person_dir(user).ok().and_then(|dir| read_note(&dir, id)) else { return };
+    let mut all = told();
+    match all.iter_mut().find(|t| t.id == id) {
+        Some(t) => {
+            t.pages.insert(page.into());
+        }
+        None => {
+            if all.len() >= 200 {
+                all.remove(0);
+            }
+            let file = (user.id.clone(), n.root, n.dir, n.name, n.sub, n.size, n.changed, n.digest);
+            all.push(Told { file, id: id.into(), pages: HashSet::from([page.to_string()]), arrived: false, at: Instant::now() });
+        }
+    }
+}
+
+fn told_done(user: &User, id: &str, page: &str) {
+    let mut all = told();
+    if let Some(t) = all.iter_mut().find(|t| t.id == id && t.file.0 == user.id) {
+        t.pages.remove(page);
+        t.arrived = true;
+    }
+    all.retain(|t| !t.pages.is_empty());
+}
+
+/// The id of the upload of this very file that arrived without this tab hearing of it. Said once.
+fn arrived_elsewhere(user: &User, ask: &Ask) -> Option<String> {
+    let mut all = told();
+    let t = all.iter_mut().find(|t| {
+        let f = &t.file;
+        t.arrived && t.pages.contains(&ask.page) && (&f.0, &f.1, &f.2, &f.3, &f.4, f.5, f.6, &f.7) == (&user.id, &ask.root, &ask.dir, &ask.name, &ask.sub, ask.size, ask.changed, &ask.digest)
+    })?;
+    t.pages.remove(&ask.page);
+    let id = t.id.clone();
+    all.retain(|t| !t.pages.is_empty());
+    Some(id)
+}
+
+fn end_of(app: &App, user: &User, id: &str, page: &str) -> Result<Ended, Answer> {
     let dir = person_dir(user)?;
     if !valid_id(id) {
         return Err(gone());

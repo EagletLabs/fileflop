@@ -536,9 +536,13 @@ fn all_here(app: &crate::http::App, user: &crate::accounts::User, body: &[u8]) -
 
 /// Asks until the send has ended: what it said, or why it failed.
 fn passed_on(app: &crate::http::App, user: &crate::accounts::User, id: &str) -> Result<String, String> {
+    passed_on_to(app, user, id, "")
+}
+
+fn passed_on_to(app: &crate::http::App, user: &crate::accounts::User, id: &str, page: &str) -> Result<String, String> {
     use crate::upload_pieces::{ended, Ended};
     loop {
-        match ended(app, user, id, "") {
+        match ended(app, user, id, page) {
             Ok(Ended::Done(result)) => return Ok(result.text),
             Ok(Ended::Passing(_)) => std::thread::sleep(Duration::from_millis(50)),
             Err(a) => {
@@ -558,9 +562,18 @@ fn a_send_that_failed_as_the_file_got_its_name_is_made_again_though_another_has_
     let why = passed_on(&app, &alice, &id).unwrap_err();
     assert!(why.contains("name"), "{why}");
     std::fs::write(server.dir().join("named.bin"), b"another's file").unwrap();
-    let said = passed_on(&app, &alice, &id).unwrap();
+    // Another tab asks on, and it arrives.
+    let said = passed_on_to(&app, &alice, &id, "other-tab").unwrap();
     assert!(said.contains("named (2).bin"), "{said}");
     assert_eq!(std::fs::read(server.dir().join("named (2).bin")).unwrap(), b"mine, 14 bytes");
+    // The tab that was told it failed tries again: told that it arrived, and it isn't sent twice.
+    let ask = || crate::upload_pieces::Ask { root: format!("{}{}", crate::upload_pieces::ONTO, app.accounts.lock().unwrap().mounts[0].id), name: "named.bin".into(), size: 14, ..Default::default() };
+    let again = crate::upload_pieces::begin(&app, &alice, ask()).map_err(|e| e.status_code()).unwrap();
+    assert_eq!((again.id.as_str(), again.have), (id.as_str(), 14));
+    assert_eq!(passed_on(&app, &alice, &again.id).unwrap(), said);
+    assert!(!server.dir().join("named (3).bin").exists());
+    // Only once: chosen once more, it is a new upload.
+    assert_eq!(crate::upload_pieces::begin(&app, &alice, ask()).map_err(|e| e.status_code()).unwrap().have, 0);
     let _ = std::fs::remove_dir_all(&d);
 }
 
