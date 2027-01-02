@@ -920,6 +920,14 @@ impl Batch {
         }
     }
 
+    /// The card's title while it runs. (Several files are a plural, which "{what}" of one name isn't.)
+    pub fn uploading_text(&self) -> String {
+        match (&self.after, self.names.len()) {
+            (After::Tree(_), _) | (_, 1) => tf("Uploading {what}", &[("what", &self.what())]),
+            (_, n) => tf("Uploading {n} files", &[("n", &count(n))]),
+        }
+    }
+
     /// What a stopped batch says: what arrived and what didn't.
     pub fn stopped_text(&self) -> String {
         let not: Vec<&str> = self.states.iter().zip(&self.names).filter(|(s, _)| **s != State::Arrived).map(|(_, n)| n.as_str()).collect();
@@ -1598,6 +1606,19 @@ pub fn above_uploads(ctx: &egui::Context, own: f32) -> f32 {
     }
 }
 
+/// Rows drawn beyond those in view.
+const BEYOND: usize = 8;
+/// The list holds its order this many seconds after the pointer over it last moved.
+const HELD: f32 = 2.0;
+#[cfg(test)]
+thread_local! {
+    /// The file whose button the keyboard is on.
+    static FOCUSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The least room the title has beside the card's buttons.
+const TITLE: f32 = 220.0;
+
 #[derive(Clone, Copy)]
 enum Press {
     Stop,
@@ -1622,30 +1643,45 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
     } else if b.over() {
         (tf("Uploaded {files}", &[("files", &files(b.arrived()))]), pal.text)
     } else {
-        (tf("Uploading {what}", &[("what", &b.what())]), pal.text)
+        (b.uploading_text(), pal.text)
     };
-    // The title, and the button on its right.
+    // The title, and the buttons on its right: under it on a narrow card, so that it can be read.
     let over = b.over();
-    button_row(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if over {
-            if soft_button(ui, t("Dismiss"), None, pal, false).clicked() {
-                press = Some(Press::Dismiss);
+    let second = if b.names.len() > 1 {
+        Some((if b.list { t("Hide files") } else { t("Show files") }, Press::List))
+    } else {
+        (failure.is_some() && over).then(|| (t("Try again"), Press::Again(0)))
+    };
+    let first = if over {
+        Some((t("Dismiss"), Press::Dismiss))
+    } else {
+        (!b.finishing()).then(|| (t("Cancel"), Press::Stop))
+    };
+    let buttons = [first, second];
+    let wide: f32 = buttons.iter().flatten().map(|(label, _)| text_width(ui.painter(), label, font(13.5)) + 34.0).sum();
+    let under = ui.available_width() - wide < TITLE;
+    let draw = |ui: &mut Ui, press: &mut Option<Press>| {
+        for (label, asks) in buttons.iter().flatten() {
+            if soft_button(ui, label, None, pal, false).clicked() {
+                *press = Some(*asks);
             }
-        } else if !b.finishing() && soft_button(ui, t("Cancel"), None, pal, false).clicked() {
-            press = Some(Press::Stop);
         }
-        if b.names.len() > 1 {
-            if soft_button(ui, if b.list { t("Hide files") } else { t("Show files") }, None, pal, false).clicked() {
-                press = Some(Press::List);
-            }
-        } else if failure.is_some() && over && soft_button(ui, t("Try again"), None, pal, false).clicked() {
-            press = Some(Press::Again(0));
-        }
+    };
+    let titled = |ui: &mut Ui| {
         let room = ui.available_width();
         let g = elided(ui.painter(), &title, font(14.0), ink, room);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(room, 36.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(egui::vec2(room, if under { 22.0 } else { 36.0 }), Sense::hover());
         ui.painter().galley(egui::pos2(r.min.x, r.center().y - g.size().y / 2.0), g, ink);
+    };
+    if under {
+        titled(ui);
+    }
+    button_row(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        draw(ui, &mut press);
+        if !under {
+            titled(ui);
+        }
     });
     if over {
         let reason = failure.map(|(_, why)| why);
@@ -1720,22 +1756,30 @@ fn list_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal, now: f64) -> Option<Press> {
                 b.show_done = !b.show_done;
                 b.rows.clear();
             }
-            ui.label(RichText::new(tf("{n} done", &[("n", &count(done))])).font(font(12.5)).color(pal.subtle));
+            let words = if done == 1 { t("1 done").to_string() } else { tf("{n} done", &[("n", &count(done))]) };
+            ui.label(RichText::new(words).font(font(12.5)).color(pal.subtle));
         });
     }
     b.list_rows();
     // (Never so high that the card leaves the window.)
     let most = LIST.min(ui.ctx().content_rect().height() * 0.4).max(ROW);
     let rows = std::mem::take(&mut b.rows);
-    let shown = egui::ScrollArea::vertical().id_salt(("upload-list", b.id)).max_height(most).min_scrolled_height(most).auto_shrink([false, true]).show_rows(ui, ROW, rows.len(), |ui, range| {
-        for &i in &rows[range] {
-            let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::hover());
-            if let Some(p) = file_row(ui, b, i, row, pal, now) {
+    let shown = egui::ScrollArea::vertical().id_salt(("upload-list", b.id)).max_height(most).min_scrolled_height(most).auto_shrink([false, true]).show_viewport(ui, |ui, view| {
+        let pitch = ROW + ui.spacing().item_spacing.y;
+        ui.set_height((rows.len() as f32 * pitch - ui.spacing().item_spacing.y).max(0.0));
+        let (left, top, width) = (ui.max_rect().left(), ui.max_rect().top(), ui.available_width());
+        // (A few rows beyond what shows are there too, for Tab to go on to.)
+        let first = ((view.min.y / pitch) as usize).saturating_sub(BEYOND);
+        let last = ((view.max.y / pitch).ceil() as usize + BEYOND).min(rows.len());
+        for k in first..last {
+            let row = egui::Rect::from_min_size(egui::pos2(left, top + k as f32 * pitch), egui::vec2(width, ROW));
+            if let Some(p) = file_row(ui, b, rows[k], row, pal, now) {
                 press = Some(p);
             }
         }
     });
-    b.hovered = ui.rect_contains_pointer(shown.inner_rect);
+    // (The rows hold still under a pointer that is moving to a button, not under one that only rests there.)
+    b.hovered = ui.rect_contains_pointer(shown.inner_rect) && ui.input(|i| i.pointer.time_since_last_movement()) < HELD;
     b.rows = rows;
     press
 }
@@ -1756,7 +1800,16 @@ fn file_row(ui: &mut Ui, b: &Batch, i: usize, row: egui::Rect, pal: &Pal, now: f
         let at = egui::Rect::from_min_size(egui::pos2(row.right() - width, row.top() + 6.0), egui::vec2(width, 32.0));
         // (A child that takes no room of its own: the row has its room already, and the next row comes after it.)
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("upload-file", b.id, i)));
-        if soft_button(&mut child, label, None, pal, false).clicked() {
+        let button = soft_button(&mut child, label, None, pal, false);
+        if button.gained_focus() {
+            // (The list follows the keyboard.)
+            ui.scroll_to_rect(row, None);
+        }
+        #[cfg(test)]
+        if button.has_focus() {
+            FOCUSED.with(|f| f.set(Some(i)));
+        }
+        if button.clicked() {
             press = Some(asks);
         }
         right = at.left() - 8.0;
@@ -2040,6 +2093,24 @@ mod tests {
         // (The buttons of the rows once pulled each next row up over the one before it.)
         assert!(high >= 3.0 * ROW, "{high}");
         assert!(names.len() == 3 && names.windows(2).all(|w| w[1] - w[0] >= ROW), "{names:?}");
+    }
+
+    #[test]
+    fn tab_reaches_every_row_of_the_list() {
+        let ctx = egui::Context::default();
+        let pal = FileflopApp::new(&ctx).pal;
+        let mut b = batch(&[1; 12]);
+        b.states = vec![State::Failed("No room.".into()); 12];
+        let mut reached = std::collections::BTreeSet::new();
+        for _ in 0..60 {
+            let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let mut out = ctx.run_ui(egui::RawInput { events: vec![tab], ..Default::default() }, |ui| {
+                list_ui(ui, &mut b, &pal, 0.0);
+            });
+            out.textures_delta.clear();
+            reached.extend(FOCUSED.with(|f| f.take()));
+        }
+        assert_eq!(reached, (0..12).collect(), "every row's button");
     }
 
     #[test]
