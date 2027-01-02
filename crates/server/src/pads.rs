@@ -85,6 +85,57 @@ struct Who {
     /// Who was about to change it, when that is why it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<PadAuthor>,
+    /// How many characters people typed into it since the version before (not known: kept as if many).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    typed: Option<u64>,
+}
+
+/// What was written since the last version.
+#[derive(Default)]
+struct Since {
+    /// Everyone who wrote.
+    writers: Vec<PadAuthor>,
+    /// How many characters people (not programs with a key) typed.
+    typed: u64,
+    /// The text was read from disk: a person may have had a hand in it.
+    loaded: bool,
+}
+
+impl Since {
+    /// A text read from disk: whoever wrote it last, and all of it counted as a person's (what came
+    /// before that isn't known).
+    fn loaded(by: Option<&PadAuthor>, text: &str) -> Since {
+        Since { writers: by.into_iter().cloned().collect(), typed: text.chars().count() as u64, loaded: true }
+    }
+
+    fn wrote(&mut self, who: &PadAuthor, inserted: usize) {
+        if !self.writers.contains(who) {
+            self.writers.push(who.clone());
+        }
+        if who.agent.is_empty() {
+            self.typed += inserted as u64;
+        }
+    }
+
+    fn a_person(&self) -> bool {
+        self.loaded || self.writers.iter().any(|w| w.agent.is_empty())
+    }
+}
+
+/// A run of erasing: more taken out than typed since it began. Bit by bit it can take out as much as one
+/// big edit, so the text from where it began is held and kept once it adds up.
+#[derive(Clone)]
+struct Erasing {
+    text: String,
+    by: Option<PadAuthor>,
+    changed: u64,
+    person: bool,
+    typed: u64,
+    /// Characters taken out, less those typed.
+    net: i64,
+    /// Whether anything was typed since it began.
+    added: bool,
+    kept: bool,
 }
 
 struct Session {
@@ -97,6 +148,8 @@ struct Session {
     by: Option<PadAuthor>,
     /// When a version was last cut because another took over.
     handover: Option<Instant>,
+    since: Since,
+    erasing: Option<Erasing>,
     revision: usize,
     epoch: String,
     /// The latest edits; the last one made `revision`.
@@ -212,44 +265,80 @@ fn kept_versions(dir: &Path) -> Vec<Version> {
     v
 }
 
-/// Which versions go, so history doesn't grow without end. `versions`: (when, bytes, by an agent), oldest
-/// first. Everything of the last day stays; then, for a person's and an agent's apart, the newest of each
-/// hour for a month and then the newest of each day. When all that is still more than `most` bytes or
-/// `MOST_VERSIONS`, agents' versions go first, the oldest first, so an agent writing again and again
-/// can't push out what a person wrote. The newest always stays.
-pub fn thin(versions: &[(u64, u64, bool)], now: u64, most: u64) -> Vec<u64> {
+/// What `thin` goes by.
+#[derive(Clone, Copy)]
+pub struct Thinned {
+    pub at: u64,
+    pub size: u64,
+    /// Nothing but programs with a key wrote it since the version before.
+    pub agent: bool,
+}
+
+/// Which versions go, so history doesn't grow without end. `versions`: oldest first. Everything of the
+/// last day stays; then, for a person's and an agent's apart, the newest of each hour for a month and
+/// then the newest of each day. When all that is still more than `most` bytes or `MOST_VERSIONS`:
+/// agents' versions go first, the oldest first; then, of the hours that hold several of a person's, the
+/// one with the least typed into it (`typed`, asked only now), one an hour staying; then the oldest. So
+/// an agent writing again and again can't push out what a person wrote. The newest always stays.
+pub fn thin(versions: &[Thinned], now: u64, most: u64, typed: impl Fn(u64) -> u64) -> Vec<u64> {
     let slot = |t: u64| {
         let age = now.saturating_sub(t);
         if age <= DAY { None } else if age <= MONTH { Some(t / 3600) } else { Some(t / DAY + u64::MAX / 2) }
     };
     let mut drop = Vec::new();
-    let mut keep: Vec<(u64, u64, bool)> = Vec::new();
-    for (i, (at, size, agent)) in versions.iter().enumerate() {
+    let mut keep: Vec<Thinned> = Vec::new();
+    for (i, v) in versions.iter().enumerate() {
         // A later version in the same hour (or day) takes this one's place.
-        let replaced = slot(*at).is_some() && versions[i + 1..].iter().find(|(_, _, a)| a == agent).is_some_and(|(next, ..)| slot(*next) == slot(*at));
+        let replaced = slot(v.at).is_some() && versions[i + 1..].iter().find(|l| l.agent == v.agent).is_some_and(|next| slot(next.at) == slot(v.at));
         if replaced {
-            drop.push(*at);
+            drop.push(v.at);
         } else {
-            keep.push((*at, *size, *agent));
+            keep.push(*v);
         }
     }
-    let mut total: u64 = keep.iter().map(|(_, s, _)| s).sum();
+    let mut total: u64 = keep.iter().map(|v| v.size).sum();
     let mut left = keep.len();
+    if total <= most && left <= MOST_VERSIONS {
+        drop.sort();
+        return drop;
+    }
     let older = &keep[..keep.len().saturating_sub(1)];
-    for (at, size, _) in older.iter().filter(|v| v.2).chain(older.iter().filter(|v| !v.2)) {
+    let mut hours: HashMap<u64, usize> = HashMap::new();
+    for v in keep.iter().filter(|v| !v.agent) {
+        *hours.entry(v.at / 3600).or_default() += 1;
+    }
+    let mut crowded: Vec<(u64, &Thinned)> = older.iter().filter(|v| !v.agent && hours[&(v.at / 3600)] > 1).map(|v| (typed(v.at), v)).collect();
+    crowded.sort_by_key(|(typed, v)| (*typed, v.at));
+    let mut gone = std::collections::HashSet::new();
+    let first = older.iter().filter(|v| v.agent).map(|v| (v, false));
+    let then = crowded.iter().map(|(_, v)| (*v, true));
+    let last = older.iter().filter(|v| !v.agent).map(|v| (v, false));
+    for (v, one_stays) in first.chain(then).chain(last) {
         if total <= most && left <= MOST_VERSIONS {
             break;
         }
-        drop.push(*at);
-        total -= size;
+        if gone.contains(&v.at) {
+            continue;
+        }
+        if one_stays {
+            let n = hours.entry(v.at / 3600).or_default();
+            if *n <= 1 {
+                continue;
+            }
+            *n -= 1;
+        }
+        gone.insert(v.at);
+        total -= v.size;
         left -= 1;
     }
+    drop.extend(gone);
     drop.sort();
     drop
 }
 
 /// Keeps `text` as a version (unless the newest version is the same text), then thins the history.
-fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, before: Option<&PadAuthor>, now: u64) -> Result<(), String> {
+/// `person`: a person wrote since the version before; `typed`: how much people typed since then.
+fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, before: Option<&PadAuthor>, (person, typed): (bool, u64), now: u64) -> Result<(), String> {
     let before = before.filter(|b| Some(*b) != by);
     // (An empty text is nothing to go back to.)
     if text.is_empty() {
@@ -261,7 +350,7 @@ fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, be
         if last.size == text.len() as u64 && crate::sealed::own_text(&last.path).map(|t| t == text).unwrap_or(false) {
             // (Kept already: what is about to change it is noted there.)
             if before.is_some() {
-                let mut who: Who = crate::sealed::own_text(&last.note()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Who { by: by.cloned(), changed, before: None });
+                let mut who: Who = crate::sealed::own_text(&last.note()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Who { by: by.cloned(), changed, before: None, typed: None });
                 who.before = before.cloned();
                 write(&last.note(), serde_json::to_string(&who).map_err(|e| e.to_string())?.as_bytes())?;
             }
@@ -273,13 +362,18 @@ fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, be
     let at = versions.last().map(|last| now.max(last.at + 1)).unwrap_or(now);
     let path = history.join(format!("{at}_{}.txt", text.lines().count()));
     // (The note first: a version is never there without it.)
-    let who = serde_json::to_string(&Who { by: by.cloned(), changed, before: before.cloned() }).map_err(|e| e.to_string())?;
-    let agent = by.is_some_and(|b| !b.agent.is_empty());
+    let who = serde_json::to_string(&Who { by: by.cloned(), changed, before: before.cloned(), typed: Some(typed) }).map_err(|e| e.to_string())?;
+    // (Never an agent's when a person wrote since the last one: it may be the only copy of their text.)
+    let agent = !person && by.is_some_and(|b| !b.agent.is_empty());
     write(&path.with_extension(if agent { "agent" } else { "by" }), who.as_bytes())?;
     write(&path, text.as_bytes())?;
     let all = kept_versions(dir);
-    let sizes: Vec<(u64, u64, bool)> = all.iter().map(|v| (v.at, v.size, v.agent)).collect();
-    for gone in thin(&sizes, now, MOST_HISTORY) {
+    let sizes: Vec<Thinned> = all.iter().map(|v| Thinned { at: v.at, size: v.size, agent: v.agent }).collect();
+    let typed = |at: u64| {
+        let note = all.iter().find(|v| v.at == at).and_then(|v| crate::sealed::own_text(&v.note()));
+        note.and_then(|t| serde_json::from_str::<Who>(&t).ok()).and_then(|w| w.typed).unwrap_or(u64::MAX)
+    };
+    for gone in thin(&sizes, now, MOST_HISTORY, typed) {
         if let Some(v) = all.iter().find(|v| v.at == gone) {
             let _ = std::fs::remove_file(&v.path);
             let _ = std::fs::remove_file(v.note());
@@ -325,6 +419,16 @@ pub fn fine_diff(old: &str, new: &str) -> Option<OperationSeq> {
     Some(op)
 }
 
+/// How many characters an edit types in.
+fn added_chars(op: &OperationSeq) -> usize {
+    op.ops().iter().map(|o| if let Operation::Insert(s) = o { s.chars().count() } else { 0 }).sum()
+}
+
+/// Whether taking `removed` of `total` characters out is much.
+fn much(removed: usize, total: usize) -> bool {
+    removed >= BIG_REMOVAL || (total >= HALF_FROM && removed * 2 >= total)
+}
+
 /// How many characters an edit takes out.
 fn removed_chars(op: &OperationSeq) -> usize {
     op.ops().iter().map(|o| if let Operation::Delete(n) = o { *n as usize } else { 0 }).sum()
@@ -345,7 +449,8 @@ impl Session {
             })?
             .unwrap_or_default();
         let now = Instant::now();
-        Ok(Session { dir: dir.to_path_buf(), title: kept.title, created: kept.created, changed: kept.changed, pinned: kept.pinned, text, by: kept.by, handover: None, revision: 0, epoch: crate::accounts::new_id("e"), edits: VecDeque::new(), seen: HashMap::new(), unsaved_since: None, unversioned_since: None, last_edit: now, used: now })
+        let since = Since::loaded(kept.by.as_ref(), &text);
+        Ok(Session { dir: dir.to_path_buf(), title: kept.title, created: kept.created, changed: kept.changed, pinned: kept.pinned, text, since, erasing: None, by: kept.by, handover: None, revision: 0, epoch: crate::accounts::new_id("e"), edits: VecDeque::new(), seen: HashMap::new(), unsaved_since: None, unversioned_since: None, last_edit: now, used: now })
     }
 
     fn kept(&self) -> Kept {
@@ -356,25 +461,39 @@ impl Session {
         PadOpen { info: info(id, &self.title, self.changed, &self.text, self.pinned), text: self.text.clone(), revision: self.revision, epoch: self.epoch.clone() }
     }
 
+    /// The run of erasing as it stands with `op`, which is not applied yet.
+    fn erasing_with(&self, op: &OperationSeq) -> Option<Erasing> {
+        let (removed, added) = (removed_chars(op), added_chars(op));
+        // (Typing after a run was kept starts afresh: what is typed now can be erased bit by bit too.)
+        let mut run = self.erasing.clone().filter(|r| !(r.kept && added > 0));
+        if run.is_none() && removed > 0 && !self.text.is_empty() {
+            run = Some(Erasing { text: self.text.clone(), by: self.by.clone(), changed: self.changed, person: self.since.a_person(), typed: self.since.typed, net: 0, added: false, kept: false });
+        }
+        let mut run = run?;
+        run.net += removed as i64 - added as i64;
+        run.added |= added > 0;
+        (run.net > 0).then_some(run)
+    }
+
     /// Whether the text as it is now is kept as a version before `who` changes it by `op`: at the start
-    /// of a burst of changes, before much is taken out, and when another takes over.
-    fn keeps_first(&mut self, who: &PadAuthor, op: &OperationSeq) -> bool {
+    /// of a burst of changes, before much is taken out, before anything is taken out that another wrote
+    /// into since the last version, and when another takes over. `covered`: all of it is in a version.
+    fn keeps_first(&mut self, who: &PadAuthor, op: &OperationSeq, covered: bool) -> bool {
         if self.text.is_empty() {
             return false;
         }
         let removed = removed_chars(op);
-        let total = self.text.chars().count();
-        let big = removed >= BIG_REMOVAL || (total >= HALF_FROM && removed * 2 >= total) || (op.target_len() == 0 && removed > 0);
+        let big = !covered && (much(removed, self.text.chars().count()) || (op.target_len() == 0 && removed > 0));
+        let others = removed > 0 && self.since.writers.iter().any(|w| w != who);
         let other = self.by.as_ref().is_some_and(|b| b != who);
-        let with_agent = !who.agent.is_empty() || self.by.as_ref().is_some_and(|b| !b.agent.is_empty());
         let since = |least: Duration| self.handover.map_or(true, |t| t.elapsed() >= least);
         // (An agent taking over, also one that only adds: what was there before it is what one goes back to.)
         let agent_takes = !who.agent.is_empty() && since(AGENT_HANDOVER_AT_MOST);
-        let handover = other && ((with_agent && removed > 0) || agent_takes || since(HANDOVER_AT_MOST));
+        let handover = other && (agent_takes || since(HANDOVER_AT_MOST));
         if handover {
             self.handover = Some(Instant::now());
         }
-        self.unversioned_since.is_none() || big || handover
+        self.unversioned_since.is_none() || big || others || handover
     }
 
     /// Takes an edit made on `revision` by `who`: fits it over what came since, applies it, and gives it
@@ -395,16 +514,34 @@ impl Session {
         if text.len() > MOST_TEXT {
             return Err(refused(format!("A pad holds at most {} KB of text.", MOST_TEXT / 1024)));
         }
-        if self.keeps_first(who, &op) {
-            let _disk = disk.lock().unwrap();
-            if let Err(e) = keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, Some(who), crate::model::now()) {
-                // (Nothing is taken out of a pad that couldn't be kept first; adding goes on.)
-                if removed_chars(&op) > 0 {
-                    return Err(refused(format!("The pad couldn't be kept first, so nothing was taken out: {e}")));
+        // (Nothing is taken out of a pad that couldn't be kept first; adding goes on.)
+        let not_kept = |e: String| {
+            if removed_chars(&op) > 0 {
+                return Err(refused(format!("The pad couldn't be kept first, so nothing was taken out: {e}")));
+            }
+            eprintln!("fileflop: a pad's version couldn't be kept: {e}");
+            Ok(())
+        };
+        let mut run = self.erasing_with(&op);
+        if let Some(r) = run.as_mut().filter(|r| !r.kept) {
+            if op.target_len() == 0 || much(r.net as usize, r.text.chars().count()) {
+                let _disk = disk.lock().unwrap();
+                match keep_version(&self.dir, &r.text, r.by.as_ref(), r.changed, Some(who), (r.person, r.typed), crate::model::now()) {
+                    Ok(()) => r.kept = true,
+                    Err(e) => not_kept(e)?,
                 }
-                eprintln!("fileflop: a pad's version couldn't be kept: {e}");
             }
         }
+        let covered = run.as_ref().is_some_and(|r| r.kept && !r.added);
+        if self.keeps_first(who, &op, covered) {
+            let _disk = disk.lock().unwrap();
+            match keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, Some(who), (self.since.a_person(), self.since.typed), crate::model::now()) {
+                Ok(()) => self.since = Since::default(),
+                Err(e) => not_kept(e)?,
+            }
+        }
+        self.erasing = run;
+        self.since.wrote(who, added_chars(&op));
         self.by = Some(who.clone());
         self.text = text;
         self.revision += 1;
@@ -528,7 +665,8 @@ impl Pads {
                 if mode == AgentEdit::Restore {
                     // Same lock order as write_all_then. A refused restore saves nothing.
                     let _disk = self.disk.lock().unwrap();
-                    keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(who), crate::model::now()).map_err(refused)?;
+                    keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(who), (s.since.a_person(), s.since.typed), crate::model::now()).map_err(refused)?;
+                    s.since = Since::default();
                 }
                 let edit = s.take(&self.disk, who, pad, page, s.revision as u64 + 1, base.revision, op)?;
                 self.changed.notify_all();
@@ -699,7 +837,8 @@ impl Pads {
             let Some(op) = fine_diff(&s.text, &old) else { return Ok(()) };
             {
                 let _disk = self.disk.lock().unwrap();
-                keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(&who), crate::model::now()).map_err(refused)?;
+                keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(&who), (s.since.a_person(), s.since.typed), crate::model::now()).map_err(refused)?;
+                s.since = Since::default();
             }
             let edit = s.take(&self.disk, &who, pad, "", 0, s.revision, op)?;
             self.changed.notify_all();
@@ -711,7 +850,7 @@ impl Pads {
     /// Now and then: writes what was typed, keeps versions, and forgets pads nobody has open.
     pub fn tick(&self) {
         let now = Instant::now();
-        let mut to_save: Vec<((String, String), PathBuf, Kept, String, bool)> = Vec::new();
+        let mut to_save: Vec<((String, String), PathBuf, Kept, String, Option<Since>)> = Vec::new();
         {
             let mut open = self.open.lock().unwrap();
             for (key, s) in open.iter_mut() {
@@ -720,9 +859,10 @@ impl Pads {
                 let version = s.unversioned_since.map(|t| quiet >= VERSION_AFTER || now.duration_since(t) >= VERSION_AT_LEAST).unwrap_or(false);
                 if save || version {
                     s.unsaved_since = None;
-                    if version {
+                    let version = version.then(|| {
                         s.unversioned_since = None;
-                    }
+                        std::mem::take(&mut s.since)
+                    });
                     to_save.push((key.clone(), s.dir.clone(), s.kept(), s.text.clone(), version));
                 }
             }
@@ -744,8 +884,8 @@ impl Pads {
                 eprintln!("fileflop: a pad couldn't be written, it is tried again: {e}");
                 failed.push(key);
             }
-            if version {
-                if let Err(e) = keep_version(&dir, &text, kept.by.as_ref(), kept.changed, None, crate::model::now()) {
+            if let Some(since) = version {
+                if let Err(e) = keep_version(&dir, &text, kept.by.as_ref(), kept.changed, None, (since.a_person(), since.typed), crate::model::now()) {
                     eprintln!("fileflop: a pad's version couldn't be kept: {e}");
                 }
             }
@@ -791,8 +931,8 @@ impl Pads {
                     continue;
                 }
             }
-            match keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, None, crate::model::now()) {
-                Ok(()) => s.unversioned_since = None,
+            match keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, None, (s.since.a_person(), s.since.typed), crate::model::now()) {
+                Ok(()) => (s.unversioned_since, s.since) = (None, Since::default()),
                 Err(e) => eprintln!("fileflop: a version of the pad in {} couldn't be kept: {e}", s.dir.display()),
             }
         }
@@ -1055,9 +1195,9 @@ mod tests {
         assert_eq!((versions.len(), versions[0].lines, versions[1].lines), (2, 2, 1));
         // The same text isn't kept twice.
         let dir = root.join("data/pads/alice01").join(&made.id);
-        keep_version(&dir, "one\ntwo\n", None, 0, None, crate::model::now() + 5).unwrap();
+        keep_version(&dir, "one\ntwo\n", None, 0, None, (true, 0), crate::model::now() + 5).unwrap();
         assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), 2);
-        keep_version(&dir, "older text\n", None, crate::model::now(), None, crate::model::now() + 6).unwrap();
+        keep_version(&dir, "older text\n", None, crate::model::now(), None, (true, 0), crate::model::now() + 6).unwrap();
         let versions = pads.versions("alice01", &made.id).unwrap();
         assert_eq!(pads.version_text("alice01", &made.id, &versions[0].id).unwrap(), "older text\n");
         // Bringing one back: an edit like any other, and what was there is kept first.
@@ -1075,16 +1215,21 @@ mod tests {
         let now = 100 * DAY;
         let hour = 3600;
         // Three in the last day: all stay.
-        assert!(thin(&[(now - 3 * hour, 10, false), (now - 2 * hour, 10, false), (now - 60, 10, false)], now, 1000).is_empty());
+        assert!(thinned(&[(now - 3 * hour, 10, false), (now - 2 * hour, 10, false), (now - 60, 10, false)], now, 1000).is_empty());
         // Three within one hour, a week ago: the newest of the hour stays.
         let base = (now - 7 * DAY) / hour * hour;
-        assert_eq!(thin(&[(base + 10, 10, false), (base + 20, 10, false), (base + 30, 10, false), (now - 60, 10, false)], now, 1000), vec![base + 10, base + 20]);
+        assert_eq!(thinned(&[(base + 10, 10, false), (base + 20, 10, false), (base + 30, 10, false), (now - 60, 10, false)], now, 1000), vec![base + 10, base + 20]);
         // Two hours of one day, two months ago: the newest of the day stays.
         let base = (now - 60 * DAY) / DAY * DAY;
-        assert_eq!(thin(&[(base + hour, 10, false), (base + 5 * hour, 10, false), (now - 60, 10, false)], now, 1000), vec![base + hour]);
+        assert_eq!(thinned(&[(base + hour, 10, false), (base + 5 * hour, 10, false), (now - 60, 10, false)], now, 1000), vec![base + hour]);
         // Too much altogether: the oldest go, the newest never.
-        assert_eq!(thin(&[(now - 300, 600, false), (now - 200, 600, false), (now - 100, 600, false)], now, 1000), vec![now - 300, now - 200]);
-        assert!(thin(&[(now - 100, 5000, false)], now, 1000).is_empty());
+        assert_eq!(thinned(&[(now - 300, 600, false), (now - 200, 600, false), (now - 100, 600, false)], now, 1000), vec![now - 300, now - 200]);
+        assert!(thinned(&[(now - 100, 5000, false)], now, 1000).is_empty());
+    }
+
+    fn thinned(v: &[(u64, u64, bool)], now: u64, most: u64) -> Vec<u64> {
+        let v: Vec<Thinned> = v.iter().map(|&(at, size, agent)| Thinned { at, size, agent }).collect();
+        thin(&v, now, most, |_| 0)
     }
 
     #[test]
@@ -1097,9 +1242,9 @@ mod tests {
         let now = 100 * DAY;
         // Over the limit: the agent's go before the person's, though they are newer.
         let v = [(now - 400, 600, false), (now - 300, 600, true), (now - 200, 600, true), (now - 100, 600, false)];
-        assert_eq!(thin(&v, now, 1300), vec![now - 300, now - 200]);
+        assert_eq!(thinned(&v, now, 1300), vec![now - 300, now - 200]);
         let many: Vec<(u64, u64, bool)> = (0..MOST_VERSIONS as u64 + 3).map(|i| (now - 1000 + i, 1, false)).collect();
-        assert_eq!(thin(&many, now, 1 << 30).len(), 3);
+        assert_eq!(thinned(&many, now, 1 << 30).len(), 3);
     }
 
     fn agent(user: &str) -> PadAuthor {
@@ -1190,6 +1335,154 @@ mod tests {
         let kept = kept_versions(&pad_dir("alice01", &made.id).unwrap());
         assert!(kept.iter().map(|v| v.size).sum::<u64>() <= MOST_HISTORY);
         assert!(texts(&pads, &made.id).iter().any(|(t, by)| *t == mine && by.is_empty()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn types_as(pads: &Pads, who: &str, id: &str, new: &str) {
+        let mut page = PadClient::new(&pads.open("alice01", id).unwrap(), who);
+        page.typed(new);
+        let mut send = page.to_send().unwrap();
+        send.counter = crate::model::now() + send.revision as u64;
+        pads.edit("alice01", who, who, &send, |_| {}).unwrap();
+    }
+
+    fn held(pads: &Pads, id: &str, part: &str) -> bool {
+        texts(pads, id).iter().any(|(t, _)| t.contains(part))
+    }
+
+    #[test]
+    fn what_another_wrote_since_the_last_version_is_kept_before_it_is_removed() {
+        let root = scratch("since");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let add = |more: &str| pads.text("alice01", &made.id).unwrap().1 + more;
+        types(&pads, &made.id, "start\n");
+        agent_writes(&pads, &made.id, &add("agent one\n"));
+        types(&pads, &made.id, &add("My precious sentence.\n"));
+        agent_writes(&pads, &made.id, &add("agent two\n"));
+        // (The agent wrote last, and only a little goes.)
+        let without = add("").replace("My precious sentence.\n", "");
+        agent_writes(&pads, &made.id, &without);
+        assert!(held(&pads, &made.id, "My precious sentence."), "{:?}", texts(&pads, &made.id));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_a_second_person_removes_of_the_first_is_kept() {
+        let root = scratch("two");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let add = |more: &str| pads.text("alice01", &made.id).unwrap().1 + more;
+        types(&pads, &made.id, "start\n");
+        types_as(&pads, "riley01", &made.id, &add("Riley's note. "));
+        types(&pads, &made.id, &add("Alice's line. "));
+        types_as(&pads, "riley01", &made.id, &add("more"));
+        let without = add("").replace("Alice's line. ", "");
+        types_as(&pads, "riley01", &made.id, &without);
+        assert!(held(&pads, &made.id, "Alice's line."), "{:?}", texts(&pads, &made.id));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Takes the text away from its end, five characters an edit.
+    fn erase(pads: &Pads, id: &str) {
+        let mut left: Vec<char> = pads.text("alice01", id).unwrap().1.chars().collect();
+        while !left.is_empty() {
+            left.truncate(left.len().saturating_sub(5));
+            types(pads, id, &left.iter().collect::<String>());
+        }
+    }
+
+    #[test]
+    fn erasing_bit_by_bit_keeps_the_text_from_before() {
+        let root = scratch("erase");
+        let pads = Pads::default();
+        let long = "eight c. ".repeat(90);
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, &long);
+        erase(&pads, &made.id);
+        assert!(texts(&pads, &made.id).iter().any(|(t, _)| *t == long));
+        assert!(pads.versions("alice01", &made.id).unwrap().len() <= 2, "one version for the run, not one a step");
+        // A new pad, shorter than "half" counts from.
+        let made = pads.create("alice01", "New", "").unwrap();
+        types(&pads, &made.id, "a short new note");
+        erase(&pads, &made.id);
+        assert!(texts(&pads, &made.id).iter().any(|(t, _)| t == "a short new note"), "{:?}", texts(&pads, &made.id));
+        // Typed again and erased again.
+        types(&pads, &made.id, "and a second one");
+        erase(&pads, &made.id);
+        assert!(held(&pads, &made.id, "and a second one"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_version_holding_what_a_person_typed_is_not_counted_as_the_agents() {
+        let root = scratch("mark");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let add = |more: &str| pads.text("alice01", &made.id).unwrap().1 + more;
+        types(&pads, &made.id, "start\n");
+        agent_writes(&pads, &made.id, &add("agent\n"));
+        types(&pads, &made.id, &add("Only here: the person's words.\n"));
+        // (The agent adds after them, so it wrote last when the version is cut.)
+        agent_writes(&pads, &made.id, &add("agent again\n"));
+        for i in 0..40u8 {
+            agent_writes(&pads, &made.id, &char::from(b'a' + i % 26).to_string().repeat(MOST_TEXT - 100));
+        }
+        assert!(held(&pads, &made.id, "Only here"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_text_read_from_disk_is_not_counted_as_the_agents() {
+        let root = scratch("loaded");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let dir = pad_dir("alice01", &made.id).unwrap();
+        // (As after a stop that wrote the text and no version: a person's words, the agent last.)
+        let mut kept = read_kept(&dir).unwrap();
+        kept.by = Some(agent("alice01"));
+        write_pad(&dir, &kept, "the person's words, then the agent's\n").unwrap();
+        agent_writes(&pads, &made.id, "gone");
+        assert!(!kept_versions(&dir)[0].agent);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn past_the_most_versions_the_ones_with_least_typed_go() {
+        let now = 100 * DAY;
+        let hour = (now - 7200) / 3600 * 3600;
+        let v: Vec<Thinned> = (0..MOST_VERSIONS as u64 + 100).map(|i| Thinned { at: hour + i, size: 1000, agent: false }).collect();
+        let big = [hour, hour + 50];
+        let gone = thin(&v, now, MOST_HISTORY, |at| if big.contains(&at) { 400 } else { 1 });
+        assert_eq!(gone.len(), 100);
+        assert!(big.iter().all(|at| !gone.contains(at)));
+    }
+
+    #[test]
+    fn an_agent_and_a_person_taking_turns_push_out_nothing_the_person_wrote() {
+        let root = scratch("turns");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let first = "the first version ".repeat(20);
+        types(&pads, &made.id, &first);
+        let paragraph = "A paragraph only a person wrote.";
+        let mut added = false;
+        // Large enough that the history is full after a few rounds, small enough to be quick.
+        for i in 0..80u32 {
+            agent_writes(&pads, &made.id, &format!("{i} {}", "a".repeat(MOST_TEXT / 2)));
+            let now = pads.text("alice01", &made.id).unwrap().1;
+            if i == 10 {
+                types(&pads, &made.id, &(now + paragraph));
+                added = true;
+            } else {
+                types(&pads, &made.id, &(now + "x"));
+            }
+        }
+        assert!(added);
+        let kept = kept_versions(&pad_dir("alice01", &made.id).unwrap());
+        assert!(kept.iter().map(|v| v.size).sum::<u64>() <= MOST_HISTORY);
+        assert!(texts(&pads, &made.id).iter().any(|(t, _)| *t == first));
+        assert!(held(&pads, &made.id, paragraph));
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -774,6 +774,7 @@ impl FileflopApp {
                 },
                 &pal,
             );
+            small(ui, crate::lang::t("A key that can see pads can also see their earlier texts."), &pal);
             ui.add_space(8.0);
             if v.keys.len() >= MOST_KEYS {
                 small(ui, crate::lang::t("You have 20 keys, the most there may be, with those of agents and scripts together. Revoke one to make another."), &pal);
