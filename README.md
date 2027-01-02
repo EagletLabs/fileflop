@@ -690,7 +690,10 @@ its own name only when it is whole. An FTP account that may not rename gets file
 so there a send that breaks off can leave half a file if the account may not remove it either; Fileflop says so, and
 names a temporary file it could not remove. What a stop or a lost connection leaves under a temporary name is removed
 at once when possible, else by a later hourly clean-up once it is a few hours old. Names of the temporary form are
-refused for uploads and renames. Files dragged in from your computer land in the folder they are dropped on.
+refused for uploads and renames. A big file goes to an S3 bucket in parts; what a stopped server left of such an
+upload is aborted by the same clean-up (at once when the upload is cancelled, given up or sent again). A server
+stopped in the very moment an upload is begun can't note it, so a bucket rule that expires unfinished multipart
+uploads after some days is a good extra. Files dragged in from your computer land in the folder they are dropped on.
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the

@@ -249,7 +249,7 @@ pub fn download(t: &Target, path: &str, to: &Path) -> Result<u64, String> {
 /// Sends a local file as a new object. False: `path` (or `other`) is there already, and nothing was changed.
 /// The store is also told to take it only if it is new (`If-None-Match: *`), for what came meanwhile; a store
 /// that doesn't know that header is only asked beforehand.
-pub fn upload(t: &Target, from: &Path, path: &str, other: Option<&str>) -> Result<bool, String> {
+pub fn upload(t: &Target, mount: &str, from: &Path, path: &str, other: Option<&str>) -> Result<bool, String> {
     let key = item_key(t, path)?;
     let other = other.map(|o| item_key(t, o)).transpose()?;
     let mut file = fs::File::open(from).ok().filter(|f| f.metadata().map(|m| m.is_file()).unwrap_or(false)).ok_or_else(|| CANT_READ.to_string())?;
@@ -267,9 +267,18 @@ pub fn upload(t: &Target, from: &Path, path: &str, other: Option<&str>) -> Resul
         return Err(TOO_BIG.into());
     }
     // Multipart: started, the parts, then completed; given up (and the parts thrown away) on any failure.
-    let started = s.send("POST", &key, &[("uploads", "")], &[], Some(&[]))?;
+    // (The object carries a mark of this upload, by which a send stopped at its end is known to have arrived.)
+    let mark = crate::share::new_token();
+    let started = s.send("POST", &key, &[("uploads", "")], &[(MARK, &mark)], Some(&[]))?;
     let text = read_text(started)?;
     let id = xml_field(&text, "UploadId").ok_or_else(|| STRANGE.to_string())?;
+    let note = match crate::remote::Multipart::new(mount, path, &id) {
+        Ok(note) => note,
+        Err(why) => {
+            let _ = s.abort(&key, &id);
+            return Err(why);
+        }
+    };
     let sent = (|| {
         let mut tags = Vec::new();
         let mut buffer = vec![0u8; PART];
@@ -292,6 +301,7 @@ pub fn upload(t: &Target, from: &Path, path: &str, other: Option<&str>) -> Resul
             xml.push_str(&format!("<Part><PartNumber>{n}</PartNumber><ETag>{}</ETag></Part>", xml_escape(tag)));
         }
         xml.push_str("</CompleteMultipartUpload>");
+        crate::remote::naming(&mark, path);
         let Some(done) = s.put_new("POST", &key, &[("uploadId", &id)], xml.as_bytes())? else { return Ok(false) };
         // (An error can come with status 200, in the body.)
         let text = read_text(done)?;
@@ -300,10 +310,26 @@ pub fn upload(t: &Target, from: &Path, path: &str, other: Option<&str>) -> Resul
         }
         Ok(true)
     })();
-    if !matches!(sent, Ok(true)) {
-        let _ = s.send("DELETE", &key, &[("uploadId", &id)], &[], None);
-    }
+    note.ended(matches!(sent, Ok(true)) || s.abort(&key, &id).is_ok());
     sent
+}
+
+/// The header (and the object's metadata) that holds an upload's mark.
+const MARK: &str = "x-amz-meta-fileflop-send";
+
+/// Aborts a multipart upload of the file `path`, so that its parts go. Ok also when there is none.
+pub fn abort(t: &Target, path: &str, upload: &str) -> Result<(), String> {
+    Session::new(t).abort(&item_key(t, path)?, upload)
+}
+
+/// Whether the object at `path` is the one the upload of that mark made.
+pub fn arrived(t: &Target, path: &str, mark: &str, size: u64) -> Result<bool, String> {
+    let key = item_key(t, path)?;
+    match Session::new(t).send("HEAD", &key, &[], &[], None) {
+        Ok(answer) => Ok(answer.header(MARK) == Some(mark) && answer.header("content-length").and_then(|v| v.parse().ok()) == Some(size)),
+        Err(e) if e == GONE => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Makes an empty folder: the zero-byte object "name/".
@@ -521,6 +547,15 @@ impl<'a> Session<'a> {
         }
         let answer = self.send("GET", "", &query, &[], None)?;
         parse_list(&read_text(answer)?)
+    }
+
+    fn abort(&self, key: &str, upload: &str) -> Result<(), String> {
+        match self.send("DELETE", key, &[("uploadId", upload)], &[], None) {
+            Ok(_) => Ok(()),
+            // (NoSuchUpload: completed or aborted already.)
+            Err(e) if e == GONE => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Copies one object to another key of the same bucket (CopyObject).
@@ -742,6 +777,60 @@ mod tests {
     }
 
     const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    /// What a stopped server left of an upload in parts is aborted; one that is being sent never is.
+    #[test]
+    fn only_a_left_upload_in_parts_is_aborted() {
+        use crate::accounts::{Mount, MountKind};
+        use crate::remote;
+        use crate::s3_stand_in::Store;
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("fileflop-s3-parts-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("big");
+        std::fs::write(&from, vec![7u8; PART + 1]).unwrap();
+        let store = Store::start(Default::default());
+        let s3 = Target { endpoint: store.endpoint(), region: "us-east-1".into(), bucket: "files".into(), prefix: String::new(), access_key: "AKIAEXAMPLE".into(), secret_key: "made-up".into(), path_style: true, outside_only: false };
+        let m = Mount { id: "s3-parts".into(), name: "Bucket".into(), kind: MountKind::S3, folder: Default::default(), nfs_source: String::new(), ftp: Default::default(), s3, smb: Default::default(), encrypt: false, sealed: false, writable: true, everyone: true, owner: String::new(), groups: Vec::new() };
+        let clean = || remote::clean_left(|id| (id == m.id).then(|| m.clone()));
+        let open = || store.unfinished.lock().unwrap().len();
+        let age = || remote::test_uploads_noted(&m.id).iter().for_each(|n| remote::test_age(n));
+
+        // Being sent, however old its note: left alone.
+        store.hold.store(true, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            let sending = s.spawn(|| remote::upload(&m, &from, "", "a.bin"));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while open() == 0 || remote::test_uploads_noted(&m.id).is_empty() {
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            age();
+            clean();
+            assert_eq!(open(), 1);
+            store.hold.store(false, Ordering::SeqCst);
+            assert_eq!(sending.join().unwrap().unwrap(), "a.bin");
+        });
+        assert_eq!((open(), remote::test_uploads_noted(&m.id).len()), (0, 0));
+
+        // A note that stayed behind, as of a stopped server: aborted once it is old, or given up.
+        for given_up in [false, true] {
+            let session = Session::new(&m.s3);
+            let started = read_text(session.send("POST", "left.bin", &[("uploads", "")], &[], Some(&[])).unwrap()).unwrap();
+            let id = xml_field(&started, "UploadId").unwrap();
+            // (Dropped without an end: nobody is sending it.)
+            drop(remote::Multipart::new(&m.id, "left.bin", &id).unwrap());
+            clean();
+            assert_eq!(open(), 1, "a young one may still be another's");
+            if given_up {
+                remote::give_up(&remote::test_uploads_noted(&m.id)[0]);
+            } else {
+                age();
+            }
+            clean();
+            assert_eq!((open(), remote::test_uploads_noted(&m.id).len()), (0, 0), "{given_up}");
+        }
+    }
 
     /// A taken name is never replaced: on a store that refuses it by itself, on one that doesn't know how, and
     /// when the object arrives between the question and the sending.
