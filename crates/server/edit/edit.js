@@ -94,10 +94,14 @@
    *  one goes into that one. */
   const copies = [];
   /** PdfCraft says nothing of which document it hands over: one that doesn't hold all the page has may be the
-   *  same one written anew (pages deleted or moved) or another of the same name. The person is asked, and what
-   *  they said (`file`: into the file or new file, or beside it into `copy`) holds while nothing else in the
-   *  editor can carry that name. `noKeep`: they didn't want a new file's kept copy written with it. */
-  let said = null;
+   *  same one written anew (pages deleted or moved) or another of the same name. The person is asked each time.
+   *  `chosen`: the bytes they last said belong in the file; what holds all of them is not asked about again
+   *  because a PDF of the same name was picked. */
+  let chosen = null;
+  /** They didn't want a new file's kept copy written with such a document: not asked again by itself. */
+  let noKeep = false;
+  /** The name each entry of `unsent` was handed over under. */
+  const handedAs = new WeakMap();
   /** The names PdfCraft gives documents it makes itself. */
   const MADE = /^(untitled|combined|scan|clipboard|document|dropped|images|pictures|compare report)( ?\(?\d+\)?)?$/;
   /** Why the work couldn't be kept, or ''; the bytes that couldn't, and when they are sent again. */
@@ -1095,6 +1099,7 @@
 
   /** The logo: back to Fileflop, asking first when something would be lost. */
   async function leave(href) {
+    if (asking) return;
     goingTo = '';
     if (draft && unkept()) {
       await keepNow();
@@ -1336,7 +1341,7 @@
         // (Every kind: the editor makes PDFs of other files too.)
         for (const f of files) picked.add(f.name);
         // (What was said before no longer tells which document a name means.)
-        if (!sole()) said = null;
+        if (!sole()) chosen = null;
         if ([...files].some((f) => /\.pdf$/i.test(f.name))) {
           manyPdf = true;
           place();
@@ -1421,33 +1426,35 @@
     }
     // (It goes under the file's name, but it may not be that document: it lacks some of what the page has, or a
     // PDF of the same name was picked. Neither the file nor the new file's kept copy is written without asking.)
-    const doubt = pdf && own && (!holds(bytes, latest()) || (!draft && twin() && !(said && said.file)));
+    const doubt = pdf && own && (!holds(bytes, latest()) || (!draft && twin() && !(chosen && holds(bytes, chosen))));
     // (It already has a copy beside the file: into that one, which it holds all of.)
-    let had = doubt ? copies.filter((c) => holds(bytes, c.bytes)).sort((a, b) => b.bytes.length - a.bytes.length)[0] : null;
+    const had = doubt ? copies.filter((c) => holds(bytes, c.bytes)).sort((a, b) => b.bytes.length - a.bytes.length)[0] : null;
     let unsure = doubt;
     if (doubt && !had && (draft || maySave)) {
-      let file = said && sole() && said.file !== undefined ? said.file : null;
-      if (file === null) {
-        const pick = await ask(say('Is this the same PDF?'), say(draft
-          ? 'This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?'
-          : 'This may not be the PDF as it was opened here: pages may have been deleted or moved, or it may be another PDF of the same name. Save it into "{name}", or beside it?').replace('{name}', current.name), [
-          { key: 'cancel', text: say('Don\'t save') },
-          // (Enter takes the safe one when a PDF of the same name was picked or dropped.)
-          { key: 'beside', text: say('Save beside'), main: twin() },
-          { key: 'file', text: say(draft ? 'Keep it' : 'Save into the file'), main: !twin() },
-        ]);
-        if (pick !== 'file' && pick !== 'beside') {
-          if (m.export !== true) unsent.push(bytes);
-          goingTo = '';
-          failed = true;
-          setState();
-          return;
-        }
-        file = pick === 'file';
-        said = { file };
+      // (Not in Fileflop while the question is open: closing the tab then warns.)
+      notSent(bytes, given);
+      setState();
+      // (Enter takes "into the file" only when no other PDF here can have that name.)
+      const plain = sole();
+      const pick = await ask(say('Is this the same PDF?'), say(draft
+        ? 'This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?'
+        : 'This may not be the PDF as it was opened here: pages may have been deleted or moved, or it may be another PDF of the same name. Save it into "{name}", or beside it?').replace('{name}', current.name), [
+        { key: 'cancel', text: say('Don\'t save') },
+        { key: 'beside', text: say('Save beside'), main: !plain },
+        { key: 'file', text: say(draft ? 'Keep it' : 'Save into the file'), main: plain },
+      ]);
+      if (pick !== 'file' && pick !== 'beside') {
+        goingTo = '';
+        failed = true;
+        setState();
+        return;
       }
-      if (file) unsure = false;
-      else had = said.copy || null;
+      if (pick === 'file') {
+        unsure = false;
+        noKeep = false;
+        chosen = bytes.slice();
+        supersedes(bytes, given);
+      }
     }
     // (A new file's Save takes the new file only with the document it began, whatever that is called.)
     if (draft && (m.export === true || !pdf || (!unsure && (own || holds(bytes, latest())))) && !isOther(given)) {
@@ -1480,7 +1487,7 @@
       how = isDoc ? 'save' : unsure ? 'copy' : 'new';
     }
     // (Not in Fileflop until a write says so.)
-    if (pdf && m.export !== true) unsent.push(bytes);
+    if (pdf && m.export !== true) notSent(bytes, given);
     let into = target;
     if (had && how === 'copy') {
       how = 'save';
@@ -1503,7 +1510,6 @@
             const copy = { root: s.root, path: s.path, name: s.name, stamp: s.stamp, bytes: bytes.slice() };
             if (had) Object.assign(had, copy);
             else copies.push(copy);
-            if (said && !said.file) said.copy = had || copy;
           }
           if (becomesDoc) {
             kept = bytes.slice();
@@ -1578,12 +1584,24 @@
     }
   }
 
+  /** Handed over and not in Fileflop yet. */
+  function notSent(bytes, name) {
+    handedAs.set(bytes, name);
+    if (!unsent.includes(bytes)) unsent.push(bytes);
+  }
+
+  /** The person said these bytes are the file: what that document handed over before is no longer waited for.
+   *  Only when no other PDF here can have its name, which is all that tells documents apart. */
+  function supersedes(bytes, name) {
+    if (sole()) unsent = unsent.filter((had) => had === bytes || handedAs.get(had) !== name);
+  }
+
   /** Handed over to keep, and not put over the new file's kept copy: remembered as not saved. */
-  function notTheFile(other, at) {
+  function notTheFile(other, at, name) {
     const before = unsent.length;
     unsent = unsent.filter((had) => !holds(other, had));
     const first = unsent.length === before;
-    unsent.push(other);
+    notSent(other, name);
     manyPdf = true;
     keptEdits = Math.max(keptEdits, at);
     arrived();
@@ -1596,21 +1614,22 @@
     }
   }
 
-  function askToKeep(bytes, at) {
+  function askToKeep(bytes, at, name) {
     storing++;
     arrived();
     queue = queue.then(async () => {
       const pick = await ask(say('Is this the same PDF?'), say('This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?'), [
-        { key: 'cancel', text: say('Don\'t keep it'), main: twin() },
-        { key: 'file', text: say('Keep it'), main: !twin() },
+        { key: 'cancel', text: say('Don\'t keep it'), main: !sole() },
+        { key: 'file', text: say('Keep it'), main: sole() },
       ]);
       if (pick === 'file') {
-        said = { file: true };
+        chosen = bytes.slice();
+        supersedes(bytes, name);
         await keep(bytes, at);
         toEditor({ type: info.prefix + ':saved', name: current.handed || current.name });
       } else {
-        said = { noKeep: true };
-        notTheFile(bytes, at);
+        noKeep = true;
+        notTheFile(bytes, at, name);
       }
     }).catch(() => {
       failed = true;
@@ -1642,14 +1661,14 @@
         // One that may be the same, written anew, is asked about once.)
         if (mine && info.prefix === 'pdfcraft') {
           const other = new Uint8Array(m.bytes.slice(0));
-          const known = !!said && sole();
+          const name = String(m.name || '').split(/[\\/]/).pop();
           if (isOther(m.name) || (current.handed && m.name && m.name !== current.handed)) {
-            notTheFile(other, mine.at);
+            notTheFile(other, mine.at, name);
             break;
           }
-          if (!holds(other, latest()) && !(known && said.file)) {
-            if (known && (said.noKeep || said.file === false)) notTheFile(other, mine.at);
-            else askToKeep(other, mine.at);
+          if (!holds(other, latest())) {
+            if (noKeep) notTheFile(other, mine.at, name);
+            else askToKeep(other, mine.at, name);
             break;
           }
         }
