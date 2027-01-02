@@ -40,6 +40,10 @@ const MOST_VERSIONS: usize = 500;
 /// before one that leaves the pad empty, what was there is kept as a version.
 const BIG_REMOVAL: usize = 200;
 const HALF_FROM: usize = 40;
+/// Where another wrote since the last version, less is enough of what someone else typed: this many
+/// characters in one edit, or twice as many added up over several. A typo put right stays under it, and what
+/// one takes out of their own typing doesn't count.
+const OTHERS_REMOVAL: usize = 10;
 /// When another person takes over the typing, what was there is kept, at most this often. (An agent that
 /// takes something out of a person's text, or a person out of an agent's: always.)
 const HANDOVER_AT_MOST: Duration = Duration::from_secs(60);
@@ -88,6 +92,22 @@ struct Who {
     /// How many characters people typed into it since the version before (not known: kept as if many).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     typed: Option<u64>,
+    /// How many characters that people typed the changes after it took out.
+    #[serde(default)]
+    taken: u64,
+}
+
+/// What was written up to a version that is being kept.
+#[derive(Clone, Copy)]
+struct Written {
+    /// A person wrote since the version before.
+    person: bool,
+    /// How much people typed since then.
+    typed: u64,
+    /// How much of what people typed was taken out since then: after the version before.
+    taken_since: u64,
+    /// How much of it is about to be taken out of the one that is kept now.
+    taking: u64,
 }
 
 /// What was written since the last version.
@@ -97,6 +117,8 @@ struct Since {
     writers: Vec<PadAuthor>,
     /// How many characters people (not programs with a key) typed.
     typed: u64,
+    /// How many characters that people typed were taken out.
+    taken: u64,
     /// The text was read from disk: a person may have had a hand in it.
     loaded: bool,
 }
@@ -105,10 +127,15 @@ impl Since {
     /// A text read from disk: whoever wrote it last, and all of it counted as a person's (what came
     /// before that isn't known).
     fn loaded(by: Option<&PadAuthor>, text: &str) -> Since {
-        Since { writers: by.into_iter().cloned().collect(), typed: text.chars().count() as u64, loaded: true }
+        Since { writers: by.into_iter().cloned().collect(), typed: text.chars().count() as u64, taken: 0, loaded: true }
     }
 
-    fn wrote(&mut self, who: &PadAuthor, inserted: usize) {
+    fn written(&self, taking: u64) -> Written {
+        Written { person: self.a_person(), typed: self.typed, taken_since: self.taken, taking }
+    }
+
+    fn wrote(&mut self, who: &PadAuthor, inserted: usize, lost: u64) {
+        self.taken += lost;
         if !self.writers.contains(who) {
             self.writers.push(who.clone());
         }
@@ -122,20 +149,54 @@ impl Since {
     }
 }
 
-/// A run of erasing: more taken out than typed since it began. Bit by bit it can take out as much as one
-/// big edit, so the text from where it began is held and kept once it adds up.
+/// A text held from before one writer began taking things out, as it would be without their removals, to be
+/// kept once they add up. Two kinds: their run of erasing (more taken out than they typed; bit by bit it
+/// can take out as much as one big edit), and what they take out of others' typing, whatever they type.
 #[derive(Clone)]
 struct Erasing {
-    text: String,
+    /// The text from where it began, with what others typed since put in.
+    held: String,
+    /// From `held` to the pad's text.
+    since: OperationSeq,
     by: Option<PadAuthor>,
     changed: u64,
     person: bool,
     typed: u64,
-    /// Characters taken out, less those typed.
+    /// A run: characters taken out, less those typed. Of others' typing: characters of it taken out.
     net: i64,
-    /// Whether anything was typed since it began.
-    added: bool,
+    /// Of those taken out, how many a person had typed.
+    lost: u64,
+    /// `held` is a version and has all it is there for: nothing typed into it since.
     kept: bool,
+}
+
+impl Erasing {
+    /// Another's edit: what they typed goes into the held text too, so that taking it out bit by bit loses
+    /// nothing of it; what they took out stays held. `None`: it can't be fitted, and this is given up.
+    fn took_in(mut self, op: &OperationSeq, text: &str) -> Option<Erasing> {
+        let (mut put, mut out) = (OperationSeq::default(), OperationSeq::default());
+        for o in op.ops() {
+            match o {
+                Operation::Retain(n) => {
+                    put.retain(*n);
+                    out.retain(*n);
+                }
+                Operation::Delete(n) => {
+                    put.retain(*n);
+                    out.delete(*n);
+                }
+                Operation::Insert(s) => {
+                    put.insert(s);
+                    out.retain(s.chars().count() as u64);
+                }
+            }
+        }
+        let (back_then, put_held) = self.since.invert(&self.held).transform(&put).ok()?;
+        let with = put.apply(text).ok()?;
+        self.held = put_held.apply(&self.held).ok()?;
+        self.since = back_then.invert(&with).compose(&out).ok()?;
+        Some(self)
+    }
 }
 
 struct Session {
@@ -145,11 +206,16 @@ struct Session {
     changed: u64,
     pinned: bool,
     text: String,
+    /// For each character of `text`, who typed it: a place in `authors` from 1, or 0 for a text read from
+    /// disk (not known who: taken for a person, and for someone else than whoever takes it out).
+    typed_by: Vec<u16>,
+    authors: Vec<PadAuthor>,
     by: Option<PadAuthor>,
     /// When a version was last cut because another took over.
     handover: Option<Instant>,
     since: Since,
-    erasing: Option<Erasing>,
+    /// By writer, and whether it is the one about others' typing.
+    erasing: Vec<((PadAuthor, bool), Erasing)>,
     revision: usize,
     epoch: String,
     /// The latest edits; the last one made `revision`.
@@ -278,9 +344,9 @@ pub struct Thinned {
 /// last day stays; then, for a person's and an agent's apart, the newest of each hour for a month and
 /// then the newest of each day. When all that is still more than `most` bytes or `MOST_VERSIONS`:
 /// agents' versions go first, the oldest first; then, of the hours that hold several of a person's, the
-/// one with the least typed into it (`typed`, asked only now), one an hour staying; then the oldest. So
+/// one worth least (`worth`, asked only now: see keep_version), one an hour staying; then the oldest. So
 /// an agent writing again and again can't push out what a person wrote. The newest always stays.
-pub fn thin(versions: &[Thinned], now: u64, most: u64, typed: impl Fn(u64) -> u64) -> Vec<u64> {
+pub fn thin(versions: &[Thinned], now: u64, most: u64, worth: impl Fn(u64) -> u64) -> Vec<u64> {
     let slot = |t: u64| {
         let age = now.saturating_sub(t);
         if age <= DAY { None } else if age <= MONTH { Some(t / 3600) } else { Some(t / DAY + u64::MAX / 2) }
@@ -307,8 +373,8 @@ pub fn thin(versions: &[Thinned], now: u64, most: u64, typed: impl Fn(u64) -> u6
     for v in keep.iter().filter(|v| !v.agent) {
         *hours.entry(v.at / 3600).or_default() += 1;
     }
-    let mut crowded: Vec<(u64, &Thinned)> = older.iter().filter(|v| !v.agent && hours[&(v.at / 3600)] > 1).map(|v| (typed(v.at), v)).collect();
-    crowded.sort_by_key(|(typed, v)| (*typed, v.at));
+    let mut crowded: Vec<(u64, &Thinned)> = older.iter().filter(|v| !v.agent && hours[&(v.at / 3600)] > 1).map(|v| (worth(v.at), v)).collect();
+    crowded.sort_by_key(|(worth, v)| (*worth, v.at));
     let mut gone = std::collections::HashSet::new();
     let first = older.iter().filter(|v| v.agent).map(|v| (v, false));
     let then = crowded.iter().map(|(_, v)| (*v, true));
@@ -337,8 +403,7 @@ pub fn thin(versions: &[Thinned], now: u64, most: u64, typed: impl Fn(u64) -> u6
 }
 
 /// Keeps `text` as a version (unless the newest version is the same text), then thins the history.
-/// `person`: a person wrote since the version before; `typed`: how much people typed since then.
-fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, before: Option<&PadAuthor>, (person, typed): (bool, u64), now: u64) -> Result<(), String> {
+fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, before: Option<&PadAuthor>, written: Written, now: u64) -> Result<(), String> {
     let before = before.filter(|b| Some(*b) != by);
     // (An empty text is nothing to go back to.)
     if text.is_empty() {
@@ -349,31 +414,42 @@ fn keep_version(dir: &Path, text: &str, by: Option<&PadAuthor>, changed: u64, be
     if let Some(last) = versions.last() {
         if last.size == text.len() as u64 && crate::sealed::own_text(&last.path).map(|t| t == text).unwrap_or(false) {
             // (Kept already: what is about to change it is noted there.)
-            if before.is_some() {
-                let mut who: Who = crate::sealed::own_text(&last.note()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Who { by: by.cloned(), changed, before: None, typed: None });
-                who.before = before.cloned();
+            if before.is_some() || written.taking > 0 {
+                let mut who: Who = crate::sealed::own_text(&last.note()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Who { by: by.cloned(), changed, before: None, typed: None, taken: 0 });
+                who.before = before.cloned().or(who.before);
+                who.taken = who.taken.max(written.taking);
                 write(&last.note(), serde_json::to_string(&who).map_err(|e| e.to_string())?.as_bytes())?;
             }
             return Ok(());
         }
     }
     std::fs::create_dir_all(&history).map_err(|e| e.to_string())?;
+    // (What was taken out since the version before is noted there: it may be the fullest copy of it.)
+    if let Some(last) = versions.last().filter(|_| written.taken_since > 0) {
+        if let Some(mut who) = crate::sealed::own_text(&last.note()).and_then(|t| serde_json::from_str::<Who>(&t).ok()) {
+            if who.taken < written.taken_since {
+                who.taken = written.taken_since;
+                write(&last.note(), serde_json::to_string(&who).map_err(|e| e.to_string())?.as_bytes())?;
+            }
+        }
+    }
     // (Never the same second twice: the name is what tells versions apart.)
     let at = versions.last().map(|last| now.max(last.at + 1)).unwrap_or(now);
     let path = history.join(format!("{at}_{}.txt", text.lines().count()));
     // (The note first: a version is never there without it.)
-    let who = serde_json::to_string(&Who { by: by.cloned(), changed, before: before.cloned(), typed: Some(typed) }).map_err(|e| e.to_string())?;
+    let who = serde_json::to_string(&Who { by: by.cloned(), changed, before: before.cloned(), typed: Some(written.typed), taken: written.taking }).map_err(|e| e.to_string())?;
     // (Never an agent's when a person wrote since the last one: it may be the only copy of their text.)
-    let agent = !person && by.is_some_and(|b| !b.agent.is_empty());
+    let agent = !written.person && by.is_some_and(|b| !b.agent.is_empty());
     write(&path.with_extension(if agent { "agent" } else { "by" }), who.as_bytes())?;
     write(&path, text.as_bytes())?;
     let all = kept_versions(dir);
     let sizes: Vec<Thinned> = all.iter().map(|v| Thinned { at: v.at, size: v.size, agent: v.agent }).collect();
-    let typed = |at: u64| {
+    // (What a version is worth: what was typed into it, or what was taken out after it, if that is more.)
+    let worth = |at: u64| {
         let note = all.iter().find(|v| v.at == at).and_then(|v| crate::sealed::own_text(&v.note()));
-        note.and_then(|t| serde_json::from_str::<Who>(&t).ok()).and_then(|w| w.typed).unwrap_or(u64::MAX)
+        note.and_then(|t| serde_json::from_str::<Who>(&t).ok()).and_then(|w| w.typed.map(|typed| typed.max(w.taken))).unwrap_or(u64::MAX)
     };
-    for gone in thin(&sizes, now, MOST_HISTORY, typed) {
+    for gone in thin(&sizes, now, MOST_HISTORY, worth) {
         if let Some(v) = all.iter().find(|v| v.at == gone) {
             let _ = std::fs::remove_file(&v.path);
             let _ = std::fs::remove_file(v.note());
@@ -424,6 +500,38 @@ fn added_chars(op: &OperationSeq) -> usize {
     op.ops().iter().map(|o| if let Operation::Insert(s) = o { s.chars().count() } else { 0 }).sum()
 }
 
+/// What `op` takes out, and who typed each character after it. `typed_by` as in `Session`, `me`: the
+/// writer's place in `authors`.
+struct Taken {
+    typed_by: Vec<u16>,
+    /// Characters a person had typed.
+    of_people: u64,
+    /// Characters someone else than the writer had typed.
+    of_others: u64,
+}
+
+fn taken_by(typed_by: &[u16], authors: &[PadAuthor], me: u16, op: &OperationSeq) -> Taken {
+    let mut t = Taken { typed_by: Vec::with_capacity(op.target_len()), of_people: 0, of_others: 0 };
+    let mut at = 0;
+    for o in op.ops() {
+        match o {
+            Operation::Retain(n) => {
+                t.typed_by.extend_from_slice(&typed_by[at..at + *n as usize]);
+                at += *n as usize;
+            }
+            Operation::Delete(n) => {
+                for &i in &typed_by[at..at + *n as usize] {
+                    t.of_people += (i == 0 || authors[i as usize - 1].agent.is_empty()) as u64;
+                    t.of_others += (i != me) as u64;
+                }
+                at += *n as usize;
+            }
+            Operation::Insert(s) => t.typed_by.extend(std::iter::repeat_n(me, s.chars().count())),
+        }
+    }
+    t
+}
+
 /// Whether taking `removed` of `total` characters out is much.
 fn much(removed: usize, total: usize) -> bool {
     removed >= BIG_REMOVAL || (total >= HALF_FROM && removed * 2 >= total)
@@ -450,7 +558,8 @@ impl Session {
             .unwrap_or_default();
         let now = Instant::now();
         let since = Since::loaded(kept.by.as_ref(), &text);
-        Ok(Session { dir: dir.to_path_buf(), title: kept.title, created: kept.created, changed: kept.changed, pinned: kept.pinned, text, since, erasing: None, by: kept.by, handover: None, revision: 0, epoch: crate::accounts::new_id("e"), edits: VecDeque::new(), seen: HashMap::new(), unsaved_since: None, unversioned_since: None, last_edit: now, used: now })
+        let typed_by = vec![0; text.chars().count()];
+        Ok(Session { dir: dir.to_path_buf(), title: kept.title, created: kept.created, changed: kept.changed, pinned: kept.pinned, text, typed_by, authors: Vec::new(), since, erasing: Vec::new(), by: kept.by, handover: None, revision: 0, epoch: crate::accounts::new_id("e"), edits: VecDeque::new(), seen: HashMap::new(), unsaved_since: None, unversioned_since: None, last_edit: now, used: now })
     }
 
     fn kept(&self) -> Kept {
@@ -461,30 +570,54 @@ impl Session {
         PadOpen { info: info(id, &self.title, self.changed, &self.text, self.pinned), text: self.text.clone(), revision: self.revision, epoch: self.epoch.clone() }
     }
 
-    /// The run of erasing as it stands with `op`, which is not applied yet.
-    fn erasing_with(&self, op: &OperationSeq) -> Option<Erasing> {
+    /// `who`'s place in `authors`, from 1.
+    fn author(&mut self, who: &PadAuthor) -> u16 {
+        let at = self.authors.iter().position(|a| a == who).unwrap_or_else(|| {
+            // (More writers than can be told apart: the last place is shared.)
+            if self.authors.len() < u16::MAX as usize - 1 {
+                self.authors.push(who.clone());
+            }
+            self.authors.len() - 1
+        });
+        at as u16 + 1
+    }
+
+    /// One of `who`'s held texts as it stands with `op`, which is not applied yet: their run of erasing, or
+    /// (`theirs`) what they take out of others' typing. The list is left as it is until the edit is taken.
+    fn erasing_with(&self, who: &PadAuthor, theirs: bool, op: &OperationSeq, taken: &Taken) -> Option<Erasing> {
         let (removed, added) = (removed_chars(op), added_chars(op));
+        let run = self.erasing.iter().find(|((w, t), _)| w == who && *t == theirs).map(|(_, r)| r.clone());
         // (Typing after a run was kept starts afresh: what is typed now can be erased bit by bit too.)
-        let mut run = self.erasing.clone().filter(|r| !(r.kept && added > 0));
-        if run.is_none() && removed > 0 && !self.text.is_empty() {
-            run = Some(Erasing { text: self.text.clone(), by: self.by.clone(), changed: self.changed, person: self.since.a_person(), typed: self.since.typed, net: 0, added: false, kept: false });
+        let mut run = run.filter(|r| theirs || !(r.kept && added > 0));
+        let begins = match theirs {
+            false => removed > 0,
+            true => taken.of_others > 0 && self.since.writers.iter().any(|w| w != who),
+        };
+        if run.is_none() && begins && !self.text.is_empty() {
+            let mut since = OperationSeq::default();
+            since.retain(self.text.chars().count() as u64);
+            run = Some(Erasing { held: self.text.clone(), since, by: self.by.clone(), changed: self.changed, person: self.since.a_person(), typed: self.since.typed, net: 0, lost: 0, kept: false });
         }
         let mut run = run?;
-        run.net += removed as i64 - added as i64;
-        run.added |= added > 0;
-        (run.net > 0).then_some(run)
+        run.net += if theirs { taken.of_others as i64 } else { removed as i64 - added as i64 };
+        run.lost += taken.of_people;
+        if !run.kept {
+            run.since = run.since.compose(op).ok()?;
+        }
+        (theirs || run.net > 0).then_some(run)
     }
 
     /// Whether the text as it is now is kept as a version before `who` changes it by `op`: at the start
-    /// of a burst of changes, before much is taken out, before anything is taken out that another wrote
-    /// into since the last version, and when another takes over. `covered`: all of it is in a version.
-    fn keeps_first(&mut self, who: &PadAuthor, op: &OperationSeq, covered: bool) -> bool {
+    /// of a burst of changes, before much is taken out (less is much of what someone else typed, where
+    /// another wrote since the last version), and when another takes over. `covered` and `theirs_covered`:
+    /// what is taken out is in a version already.
+    fn keeps_first(&mut self, who: &PadAuthor, op: &OperationSeq, of_others: u64, covered: bool, theirs_covered: bool) -> bool {
         if self.text.is_empty() {
             return false;
         }
         let removed = removed_chars(op);
         let big = !covered && (much(removed, self.text.chars().count()) || (op.target_len() == 0 && removed > 0));
-        let others = removed > 0 && self.since.writers.iter().any(|w| w != who);
+        let others = !covered && !theirs_covered && of_others as usize >= OTHERS_REMOVAL && self.since.writers.iter().any(|w| w != who);
         let other = self.by.as_ref().is_some_and(|b| b != who);
         let since = |least: Duration| self.handover.map_or(true, |t| t.elapsed() >= least);
         // (An agent taking over, also one that only adds: what was there before it is what one goes back to.)
@@ -522,26 +655,43 @@ impl Session {
             eprintln!("fileflop: a pad's version couldn't be kept: {e}");
             Ok(())
         };
-        let mut run = self.erasing_with(&op);
-        if let Some(r) = run.as_mut().filter(|r| !r.kept) {
-            if op.target_len() == 0 || much(r.net as usize, r.text.chars().count()) {
+        let me = self.author(who);
+        let taken = taken_by(&self.typed_by, &self.authors, me, &op);
+        let mut runs = [false, true].map(|theirs| (theirs, self.erasing_with(who, theirs, &op, &taken)));
+        for (theirs, run) in &mut runs {
+            let Some(r) = run.as_mut().filter(|r| !r.kept) else { continue };
+            let net = r.net.max(0) as usize;
+            let due = if *theirs { net >= 2 * OTHERS_REMOVAL } else { op.target_len() == 0 || much(net, r.held.chars().count()) };
+            if due {
                 let _disk = disk.lock().unwrap();
-                match keep_version(&self.dir, &r.text, r.by.as_ref(), r.changed, Some(who), (r.person, r.typed), crate::model::now()) {
+                let written = Written { person: r.person, typed: r.typed, taken_since: self.since.taken, taking: r.lost };
+                match keep_version(&self.dir, &r.held, r.by.as_ref(), r.changed, Some(who), written, crate::model::now()) {
                     Ok(()) => r.kept = true,
                     Err(e) => not_kept(e)?,
                 }
             }
         }
-        let covered = run.as_ref().is_some_and(|r| r.kept && !r.added);
-        if self.keeps_first(who, &op, covered) {
+        let [covered, theirs_covered] = [0, 1].map(|i| runs[i].1.as_ref().is_some_and(|r| r.kept));
+        if self.keeps_first(who, &op, taken.of_others, covered, theirs_covered) {
             let _disk = disk.lock().unwrap();
-            match keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, Some(who), (self.since.a_person(), self.since.typed), crate::model::now()) {
+            match keep_version(&self.dir, &self.text, self.by.as_ref(), self.changed, Some(who), self.since.written(taken.of_people), crate::model::now()) {
                 Ok(()) => self.since = Since::default(),
                 Err(e) => not_kept(e)?,
             }
         }
-        self.erasing = run;
-        self.since.wrote(who, added_chars(&op));
+        // (The others' held texts take in this edit; a kept one no longer has it all once something is typed.)
+        let (text_was, typing) = (&self.text, added_chars(&op) > 0);
+        self.erasing = std::mem::take(&mut self.erasing)
+            .into_iter()
+            .filter(|((w, _), _)| w != who)
+            .filter_map(|(key, r)| match r.kept {
+                true => (!typing).then_some((key, r)),
+                false => Some((key, r.took_in(&op, text_was)?)),
+            })
+            .collect();
+        self.erasing.extend(runs.into_iter().filter_map(|(theirs, r)| Some(((who.clone(), theirs), r?))));
+        self.since.wrote(who, added_chars(&op), taken.of_people);
+        self.typed_by = taken.typed_by;
         self.by = Some(who.clone());
         self.text = text;
         self.revision += 1;
@@ -665,7 +815,7 @@ impl Pads {
                 if mode == AgentEdit::Restore {
                     // Same lock order as write_all_then. A refused restore saves nothing.
                     let _disk = self.disk.lock().unwrap();
-                    keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(who), (s.since.a_person(), s.since.typed), crate::model::now()).map_err(refused)?;
+                    keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(who), s.since.written(0), crate::model::now()).map_err(refused)?;
                     s.since = Since::default();
                 }
                 let edit = s.take(&self.disk, who, pad, page, s.revision as u64 + 1, base.revision, op)?;
@@ -837,7 +987,7 @@ impl Pads {
             let Some(op) = fine_diff(&s.text, &old) else { return Ok(()) };
             {
                 let _disk = self.disk.lock().unwrap();
-                keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(&who), (s.since.a_person(), s.since.typed), crate::model::now()).map_err(refused)?;
+                keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, Some(&who), s.since.written(0), crate::model::now()).map_err(refused)?;
                 s.since = Since::default();
             }
             let edit = s.take(&self.disk, &who, pad, "", 0, s.revision, op)?;
@@ -885,7 +1035,7 @@ impl Pads {
                 failed.push(key);
             }
             if let Some(since) = version {
-                if let Err(e) = keep_version(&dir, &text, kept.by.as_ref(), kept.changed, None, (since.a_person(), since.typed), crate::model::now()) {
+                if let Err(e) = keep_version(&dir, &text, kept.by.as_ref(), kept.changed, None, since.written(0), crate::model::now()) {
                     eprintln!("fileflop: a pad's version couldn't be kept: {e}");
                 }
             }
@@ -931,7 +1081,7 @@ impl Pads {
                     continue;
                 }
             }
-            match keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, None, (s.since.a_person(), s.since.typed), crate::model::now()) {
+            match keep_version(&s.dir, &s.text, s.by.as_ref(), s.changed, None, s.since.written(0), crate::model::now()) {
                 Ok(()) => (s.unversioned_since, s.since) = (None, Since::default()),
                 Err(e) => eprintln!("fileflop: a version of the pad in {} couldn't be kept: {e}", s.dir.display()),
             }
@@ -1195,9 +1345,9 @@ mod tests {
         assert_eq!((versions.len(), versions[0].lines, versions[1].lines), (2, 2, 1));
         // The same text isn't kept twice.
         let dir = root.join("data/pads/alice01").join(&made.id);
-        keep_version(&dir, "one\ntwo\n", None, 0, None, (true, 0), crate::model::now() + 5).unwrap();
+        keep_version(&dir, "one\ntwo\n", None, 0, None, Since::default().written(0), crate::model::now() + 5).unwrap();
         assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), 2);
-        keep_version(&dir, "older text\n", None, crate::model::now(), None, (true, 0), crate::model::now() + 6).unwrap();
+        keep_version(&dir, "older text\n", None, crate::model::now(), None, Since::default().written(0), crate::model::now() + 6).unwrap();
         let versions = pads.versions("alice01", &made.id).unwrap();
         assert_eq!(pads.version_text("alice01", &made.id, &versions[0].id).unwrap(), "older text\n");
         // Bringing one back: an edit like any other, and what was there is kept first.
@@ -1281,7 +1431,7 @@ mod tests {
         agent_writes(&pads, &made.id, "agent's own");
         assert_eq!(texts(&pads, &made.id)[0], ("the first text\nand typing".to_string(), String::new()));
         // The person goes on, over the agent's text: that is kept too, said to be the agent's.
-        types(&pads, &made.id, "agent's ow");
+        types(&pads, &made.id, "a");
         assert_eq!(texts(&pads, &made.id)[0], ("agent's own".to_string(), "Helper".to_string()));
         // A long text emptied in one go can be had back.
         let long = "words ".repeat(100);
@@ -1456,6 +1606,230 @@ mod tests {
         let gone = thin(&v, now, MOST_HISTORY, |at| if big.contains(&at) { 400 } else { 1 });
         assert_eq!(gone.len(), 100);
         assert!(big.iter().all(|at| !gone.contains(at)));
+    }
+
+    /// Lets the time between two takeovers have passed.
+    fn later(pads: &Pads, id: &str) {
+        pads.open.lock().unwrap().get_mut(&("alice01".to_string(), id.to_string())).unwrap().handover = None;
+    }
+
+    #[test]
+    fn typos_by_two_writers_make_no_versions() {
+        let root = scratch("typos");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "a: \nb: \n").unwrap();
+        // Each types on a line of their own, and one letter in eight is wrong and put right.
+        let write = |who: &str, line: usize, c: Option<char>| {
+            let mut lines: Vec<String> = pads.text("alice01", &made.id).unwrap().1.split('\n').map(String::from).collect();
+            match c {
+                Some(c) => lines[line].push(c),
+                None => drop(lines[line].pop()),
+            }
+            types_as(&pads, who, &made.id, &lines.join("\n"));
+        };
+        for i in 0..300 {
+            for (who, line) in [("alice01", 0), ("riley01", 1)] {
+                write(who, line, Some('e'));
+                if i % 8 == 7 {
+                    write(who, line, None);
+                }
+            }
+        }
+        let made_versions = pads.versions("alice01", &made.id).unwrap().len();
+        assert!(made_versions <= 3, "{made_versions}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn one_holding_backspace_while_another_types_makes_few_versions_and_loses_nothing() {
+        let root = scratch("held");
+        let pads = Pads::default();
+        let long = "0123456789".repeat(15);
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, &format!("{long}\n"));
+        let mut theirs = String::new();
+        let mut left = long.clone();
+        for i in 0..100 {
+            theirs.push(char::from(b'A' + i % 26));
+            types_as(&pads, "riley01", &made.id, &format!("{left}\n{theirs}"));
+            left.pop();
+            types(&pads, &made.id, &format!("{left}\n{theirs}"));
+        }
+        let many = pads.versions("alice01", &made.id).unwrap().len();
+        assert!(many <= 8, "{many}");
+        assert!(held(&pads, &made.id, &long));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_another_types_and_one_erases_bit_by_bit_is_kept() {
+        let root = scratch("theirs");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, "start of it");
+        let now = || pads.text("alice01", &made.id).unwrap().1;
+        let back = |n: usize| {
+            for _ in 0..n {
+                let mut t = now();
+                t.pop();
+                types(&pads, &made.id, &t);
+            }
+        };
+        back(3);
+        types_as(&pads, "riley01", &made.id, &(now() + " and a sentence from Riley"));
+        back(26);
+        assert!(held(&pads, &made.id, "a sentence from Riley"), "{:?}", texts(&pads, &made.id));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_an_agent_adds_does_not_hide_how_much_is_erased() {
+        let root = scratch("adds");
+        let pads = Pads::default();
+        let mine: String = (0..80).map(|i| format!("word{i:03} ")).collect();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        // (The agent has had its turn before: no takeover keeps the text while it is being erased.)
+        types(&pads, &made.id, "+");
+        agent_writes(&pads, &made.id, "++");
+        types(&pads, &made.id, &format!("++{mine}"));
+        let mut added = "++".to_string();
+        let mut left = mine.clone();
+        for i in 0..640 {
+            // (Added at the top, more often than it takes to erase what a run needs to be kept.)
+            if i % 15 == 0 {
+                added.push_str(&"+".repeat(300));
+                agent_writes(&pads, &made.id, &format!("{added}{left}"));
+            }
+            left.pop();
+            types(&pads, &made.id, &format!("{added}{left}"));
+        }
+        assert!(held(&pads, &made.id, &mine), "{:?}", pads.versions("alice01", &made.id).unwrap().len());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_plan_written_slowly_outlives_a_full_history() {
+        let root = scratch("plan");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        let page = "x".repeat(MOST_TEXT / 2);
+        agent_writes(&pads, &made.id, &format!("status 0\n{page}\n"));
+        let plan = "First dig the beds, then sow the beans, then water them every other day. ".repeat(3);
+        let mut written = 0;
+        let turn = |i: usize, written: &str| {
+            later(&pads, &made.id);
+            agent_writes(&pads, &made.id, &format!("status {i}\n{page}\n{written}"));
+        };
+        for i in 0..plan.len() / 3 {
+            turn(i, &plan[..written]);
+            written += 3;
+            later(&pads, &made.id);
+            types(&pads, &made.id, &format!("status {i}\n{page}\n{}", &plan[..written]));
+        }
+        // The agent takes the plan out; both go on.
+        turn(1000, "");
+        for i in 0..80 {
+            // (More typed at each turn now than the plan ever got at one.)
+            turn(2000 + i, &"y".repeat(8 * i));
+            later(&pads, &made.id);
+            types(&pads, &made.id, &format!("status {}\n{page}\n{}", 2000 + i, "y".repeat(8 * i + 8)));
+        }
+        let kept = kept_versions(&pad_dir("alice01", &made.id).unwrap());
+        assert!(kept.iter().map(|v| v.size).sum::<u64>() <= MOST_HISTORY);
+        assert!(held(&pads, &made.id, &plan));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Replaces `old` by `new` in the pad, as `who`'s page does.
+    fn swaps(pads: &Pads, who: &str, id: &str, old: &str, new: &str) {
+        let text = pads.text("alice01", id).unwrap().1.replacen(old, new, 1);
+        types_as(pads, who, id, &text);
+    }
+
+    #[test]
+    fn anothers_typo_in_between_does_not_end_a_run_of_erasing() {
+        let root = scratch("between");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, "riley:\n");
+        types_as(&pads, "riley01", &made.id, "riley: hello there\n");
+        // A fresh paragraph, in no version yet.
+        let paragraph = "Nothing of this paragraph may get lost, whatever others put right meanwhile.";
+        types(&pads, &made.id, &format!("riley: hello there\n{paragraph}"));
+        for _ in 0..12 {
+            let mut t = pads.text("alice01", &made.id).unwrap().1;
+            t.truncate(t.len() - 5);
+            types(&pads, &made.id, &t);
+            types_as(&pads, "riley01", &made.id, &t.replacen("riley: ", "riley:", 1));
+            swaps(&pads, "riley01", &made.id, "riley:", "riley: ");
+        }
+        assert!(held(&pads, &made.id, paragraph), "{:?}", texts(&pads, &made.id));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_sentence_reworded_by_another_in_small_pieces_is_kept() {
+        let root = scratch("reword");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(&pads, &made.id, "x");
+        types_as(&pads, "riley01", &made.id, "x\n");
+        let sentence = "alpha bravo charlie delta echo foxtrot";
+        types(&pads, &made.id, &format!("x\n{sentence}"));
+        for (old, new) in [("alpha ", "ALPHA "), ("bravo ", "BRAVO "), ("charlie ", "CHARLIE "), ("delta ", "DELTA "), ("echo ", "ECHO ")] {
+            swaps(&pads, "riley01", &made.id, old, new);
+        }
+        assert!(held(&pads, &made.id, sentence), "{:?}", texts(&pads, &made.id));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_status_line_rewritten_between_typing_makes_few_versions() {
+        let root = scratch("statusline");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        // (Long enough that the line is less than half of it.)
+        types(&pads, &made.id, &format!("status: nothing\nmine: {}", "m".repeat(80)));
+        for i in 0..100u8 {
+            let t = pads.text("alice01", &made.id).unwrap().1;
+            let (_, rest) = t.split_once('\n').unwrap();
+            // (Every character of the line is another one each time.)
+            agent_writes(&pads, &made.id, &format!("{}\n{rest}", char::from(b'A' + i % 26).to_string().repeat(30)));
+            let t = pads.text("alice01", &made.id).unwrap().1;
+            types(&pads, &made.id, &format!("{t}e"));
+        }
+        let many = pads.versions("alice01", &made.id).unwrap().len();
+        assert!(many <= 3, "{many}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_plan_written_slowly_outlives_five_hundred_turns() {
+        let root = scratch("turns500");
+        let pads = Pads::default();
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        agent_writes(&pads, &made.id, "status 0\n");
+        let plan = "First dig the beds, then sow the beans, then water them every other day. ".repeat(5);
+        let turn = |i: usize, written: &str| {
+            later(&pads, &made.id);
+            agent_writes(&pads, &made.id, &format!("status {i}\n{written}"));
+        };
+        let person = |i: usize, written: &str| {
+            later(&pads, &made.id);
+            types(&pads, &made.id, &format!("status {i}\n{written}"));
+        };
+        for i in 0..plan.len() / 3 {
+            turn(i, &plan[..3 * i]);
+            person(i, &plan[..3 * i + 3]);
+        }
+        turn(1000, "");
+        for i in 0..500 {
+            turn(2000 + i, &"y".repeat(8 * i));
+            person(2000 + i, &"y".repeat(8 * i + 8));
+        }
+        assert_eq!(pads.versions("alice01", &made.id).unwrap().len(), MOST_VERSIONS);
+        assert!(held(&pads, &made.id, &plan[..plan.len() / 3 * 3]));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

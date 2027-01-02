@@ -68,9 +68,6 @@ fn changed(op: &OperationSeq) -> (usize, String, usize) {
 /// The edit from `before` to `after` whose new text ends at `at`, when there is such a one: where the
 /// cursor is left by typing, pasting and erasing.
 fn ending_at(before: &str, after: &str, at: usize) -> Option<OperationSeq> {
-    if before == after {
-        return None;
-    }
     let (a, b): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
     let rest = b.len().checked_sub(at)?;
     let end = a.len().checked_sub(rest)?;
@@ -126,7 +123,12 @@ impl PadUndo {
     /// `did`, with where the cursor stands after it (characters). Among equal characters (blank lines)
     /// the two texts alone don't say where the change was made.
     pub fn did_at(&mut self, before: &str, after: &str, cursor: Option<usize>, made: Made, when: f64) {
-        let Some(op) = cursor.and_then(|at| ending_at(before, after, at)).or_else(|| diff(before, after)) else { return };
+        let Some(mut op) = diff(before, after) else { return };
+        // The cursor may have moved on since the change (End, in the same frame): it is believed only
+        // where it takes out no more than has to be.
+        if let Some(there) = cursor.and_then(|at| ending_at(before, after, at)).filter(|there| changed(there).2 == changed(&op).2) {
+            op = there;
+        }
         let back = op.invert(before);
         self.redo.clear();
         let (at, put, out) = changed(&op);
@@ -366,6 +368,62 @@ mod tests {
     }
 
     /// Whatever another writer does meanwhile, taking everything back never takes away what they wrote.
+    #[test]
+    fn a_cursor_that_has_moved_on_never_lets_undo_touch_what_others_did() {
+        for seed in 1..400u64 {
+            let mut dice = seed;
+            let mut roll = move |below: usize| {
+                dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((dice >> 33) as usize) % below.max(1)
+            };
+            // Every character is different: mine from one range, theirs from another.
+            let (mut mine_next, mut theirs_next) = (0x4e00u32, 0x0100u32);
+            let theirs = |c: &char| (*c as u32) < 0x4e00;
+            let (mut undo, mut text) = (PadUndo::default(), String::new());
+            let mut removed_by_them = std::collections::HashSet::new();
+            for turn in 0..60 {
+                let chars: Vec<char> = text.chars().collect();
+                let at = roll(chars.len() + 1);
+                let others = |t: &str| t.chars().filter(theirs).collect::<String>();
+                match roll(5) {
+                    // I type, or erase what I typed, and the cursor may have moved on by the time it is read.
+                    0 | 1 => {
+                        let take = chars[at..].iter().take(roll(4)).take_while(|c| !theirs(c)).count();
+                        let put: String = (0..roll(3)).map(|_| {
+                            mine_next += 1;
+                            char::from_u32(mine_next).unwrap()
+                        }).collect();
+                        let new: String = chars[..at].iter().collect::<String>() + &put + &chars[at + take..].iter().collect::<String>();
+                        let cursor = if roll(2) == 0 { at + put.chars().count() } else { roll(new.chars().count() + 1) };
+                        undo.did_at(&text, &new, Some(cursor), Made::Keys, turn as f64);
+                        text = new;
+                    }
+                    2 => {
+                        let take = roll(4).min(chars.len() - at);
+                        let put = (0..roll(3)).map(|_| {
+                            theirs_next += 1;
+                            char::from_u32(theirs_next).unwrap()
+                        }).collect::<String>();
+                        removed_by_them.extend(chars[at..at + take].iter().copied());
+                        let new: String = chars[..at].iter().collect::<String>() + &put + &chars[at + take..].iter().collect::<String>();
+                        if let Some(op) = diff(&text, &new) {
+                            undo.theirs(&op);
+                            text = new;
+                        }
+                    }
+                    n => {
+                        let step = if n == 3 { undo.undo(&text, MOST) } else { undo.redo(&text, MOST) };
+                        if let Some((new, _)) = step {
+                            assert_eq!(others(&new), others(&text), "seed {seed}, turn {turn}");
+                            assert!(!new.chars().any(|c| removed_by_them.contains(&c)), "seed {seed}, turn {turn}: brought back");
+                            text = new;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn undo_never_takes_another_writers_characters() {
         for seed in 1..200u64 {
