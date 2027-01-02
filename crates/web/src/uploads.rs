@@ -5,7 +5,9 @@
 //! lives beside the page's frames, so a file that arrives starts the next at once, also in a tab in the
 //! background. The card shows only after half a second, so small uploads look as before (a folder dropped
 //! shows at once: it is read while the first files go); a finished batch says so in a toast, one that failed
-//! or was stopped stays on the card until it is dismissed. While files arrive, the folder shown is read again
+//! or was stopped stays on the card until it is dismissed. The card can list a batch's files, each with how
+//! far it is and what can be done with it (Cancel, Try again, Show); only the rows in sight are drawn, and the
+//! finished ones are counted until they are asked for, so thousands of files cost no more than a few. While files arrive, the folder shown is read again
 //! every few seconds, and once when a batch is over.
 //!
 //! A file bigger than `pieces::FROM` goes up in pieces (plan 051, `Chain`): the server says what it has, each
@@ -14,10 +16,12 @@
 //! again after a reload, the same file goes on too. Such a file keeps its place among `AT_ONCE` from its start to
 //! its finish, so never two pieces of one file go at once.
 //!
+//! Onto external storage such a file goes in pieces to the server, which then passes it on: `finish` answers how
+//! far that is (202) and is asked again until it answers the end. It goes on also when the page is gone.
+//!
 //! A file sent whole (`Whole`) whose connection breaks is waited for in the same way and sent again, also one of
 //! which every byte had gone and only the answer was lost: it carries a name of its own (`once=`), under which
-//! the server stores it once and answers the same again. Bigger files that go whole (to an FTP server, a bucket
-//! or a share) are not sent again.
+//! the server stores it once and answers the same again.
 
 use crate::app::{FileflopApp, Place};
 use crate::lang::{t, tf};
@@ -26,7 +30,7 @@ use crate::net::{self, Body};
 use crate::theme::{font, Pal};
 use crate::widgets::*;
 use eframe::egui::{self, Align2, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui};
-use fileflop_shared::pieces::{self, Heard, Held, Next, Pieces};
+use fileflop_shared::pieces::{self, Heard, Held, Next, Passing, Pieces};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -34,6 +38,26 @@ use web_time::{Duration, Instant};
 
 /// What the server says of a temporary file it could not remove (`remote.rs`).
 const LEFT_THERE: &str = " could not be removed from the server";
+
+/// The end of what the server says of a name that may hold half of an upload (`may_be_half` there).
+const HALF_THERE: &str = "\" is there; it may be half of this upload.";
+
+/// The server's words with that sentence in the person's language.
+fn in_my_words(text: &str) -> String {
+    half_said(text, |name| tf("A file \"{name}\" is there; it may be half of this upload.", &[("name", &name)]))
+}
+
+/// `text` with each of those sentences replaced by what `say` gives for its name.
+fn half_said(text: &str, say: impl Fn(&str) -> String) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(end) = rest.find(HALF_THERE) {
+        let Some(start) = rest[..end].rfind("A file \"") else { break };
+        out.push_str(&rest[..start]);
+        out.push_str(&say(&rest[start + "A file \"".len()..end]));
+        rest = &rest[end + HALF_THERE.len()..];
+    }
+    out + rest
+}
 
 /// Files of one batch on their way at the same time,
 const AT_ONCE: usize = 3;
@@ -51,10 +75,15 @@ const WINDOW: f64 = 5.0;
 const STEADY_AFTER: f64 = 3.0;
 /// and changes on the card at most this often.
 const SHOWN_EVERY: f64 = 1.0;
+/// While the server passes a file on to external storage, it is asked this often how far it is (seconds).
+const ASK_PASSING: f64 = 1.0;
 /// "Going on at 62 %" shows this many seconds after the connection is back.
 const GOING_ON_FOR: f64 = 4.0;
 /// After this long without getting anything through, the card says so.
 const KEEPS_FAILING: f64 = 180.0;
+/// The height of a file's row in the list, and of the list at most.
+const ROW: f32 = 66.0;
+const LIST: f32 = 300.0;
 
 /// What becomes of the page when a batch is over.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +141,8 @@ pub struct Batch {
     pub gap: Option<Gap>,
     /// The files that lost their connection and aren't moving again yet.
     waiting: Vec<usize>,
+    /// Files that are all at the server, which is passing them on to external storage: how much has gone.
+    passing: Vec<(usize, u64)>,
     /// The files that have lost their connection and not arrived since.
     troubled: Vec<usize>,
     /// Since when no file that waited has arrived, nor a piece of one got through (seconds since the start).
@@ -119,7 +150,25 @@ pub struct Batch {
     /// Files the server may have although no answer said so: a try broke off or was stopped, and it isn't certain
     /// that not all of it had gone (`cut_short`).
     maybe: Vec<usize>,
+    /// The server's ids of the files in pieces that failed: it keeps what was sent until the card is dismissed.
+    unfinished: Vec<String>,
     line: Rc<RefCell<Line>>,
+    /// The address and the content of each file, to send one again.
+    items: Vec<(String, Body)>,
+    /// Where an arrived file is (its path in Fileflop), where the server said.
+    made: Vec<Option<std::path::PathBuf>>,
+    /// The name an arrived file was kept under, when it isn't its own ("name (2)").
+    kept: Vec<Option<String>>,
+    /// Since when a file on its way is measured (seconds since the start), and what had gone then.
+    begun: Vec<Option<(f64, u64)>>,
+    /// Files going on after a break: at which percentage, since when.
+    goings: Vec<(usize, u32, f64)>,
+    /// The list of the files is open; and it has the finished ones too.
+    pub list: bool,
+    show_done: bool,
+    /// The files listed, in order. Kept as it is while the pointer is over the list.
+    rows: Vec<usize>,
+    hovered: bool,
 }
 
 /// What sends the files of one batch. It lives outside the page's frames, shared with the answers' callbacks:
@@ -129,6 +178,8 @@ pub struct Batch {
 struct Line {
     /// Not started yet: (index in the batch, address, what, size).
     queue: VecDeque<(usize, String, Body, u64)>,
+    /// The address a file sent whole went to (with its `once=`), so that it is sent there again.
+    named: std::collections::HashMap<usize, String>,
     /// Files going up whole, started; let go once the page has taken their answer.
     running: Vec<(usize, Rc<RefCell<Whole>>)>,
     /// Files going up in pieces, started; let go the same way.
@@ -192,7 +243,7 @@ fn pump(line: &Rc<RefCell<Line>>, id: u64, later: &Later) {
             continue;
         }
         let again = sent_again(size, &url);
-        let url = if again { format!("{url}&once={}", new_once()) } else { url };
+        let url = if again { line.borrow_mut().named.entry(i).or_insert_with(|| format!("{url}&once={}", new_once())).clone() } else { url };
         let whole = Rc::new(RefCell::new(Whole { batch: id, i, url, file: body, again, failed: 0, now: None, reported: None, stopped: false, done: Some(Box::new(done)), later: later.clone() }));
         line.borrow_mut().running.push((i, whole.clone()));
         send_whole(whole);
@@ -397,7 +448,7 @@ impl Chain {
             s.stop();
         }
         if let Some(id) = self.plan.id.clone().or_else(|| self.last_id.clone()) {
-            forget(&id);
+            forget(&id, &self.later);
         }
     }
 
@@ -407,13 +458,19 @@ impl Chain {
     }
 }
 
-/// Tells the server to forget an upload in pieces (Cancel).
-fn forget(id: &str) {
+/// Tells the server to forget an upload in pieces (Cancel). It may answer with something to be said: half a
+/// file a stopped send left behind.
+fn forget(id: &str, later: &Later) {
     #[cfg(test)]
     FORGOTTEN.with(|f| f.borrow_mut().push(id.to_string()));
     let url = net::url("/api/upload/drop", &[("id", id)]);
+    let later = later.clone();
     net::spawn(async move {
-        let _ = net::fetch("POST", &url, Body::Empty).await;
+        if let Ok((200, bytes)) = net::fetch("POST", &url, Body::Empty).await {
+            if let Ok(Some(left)) = serde_json::from_slice::<Option<String>>(&bytes) {
+                later(Box::new(move |app: &mut FileflopApp| app.toast(in_my_words(&left))));
+            }
+        }
     });
 }
 
@@ -552,6 +609,7 @@ fn sort(asked: Asked, answer: &Result<(u16, Vec<u8>), String>) -> Option<Heard> 
     let held = |b: &[u8]| serde_json::from_slice::<Held>(b).ok();
     match (answer, asked) {
         (Ok((200, _)), Asked::Finish) => None,
+        (Ok((202, b)), Asked::Finish) => Some(if serde_json::from_slice::<Passing>(b).is_ok() { Heard::Passing } else { Heard::Cut }),
         (Ok((200, b)), _) => Some(held(b).map(Heard::Held).unwrap_or(Heard::Cut)),
         (Ok((409, b)), _) => Some(held(b).map(|h| Heard::Behind(h.have)).unwrap_or(Heard::Cut)),
         (Ok((404, _)), Asked::Piece(_) | Asked::Finish) => Some(Heard::Gone),
@@ -569,7 +627,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
         // (Cancelled while `start` was on its way: what the server made for it goes too.)
         if let (Asked::Start, Ok((200, b))) = (asked, &answer) {
             if let Ok(h) = serde_json::from_slice::<Held>(b) {
-                forget(&h.id);
+                forget(&h.id, &ch.later);
             }
         }
         return;
@@ -586,7 +644,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
     // A piece that added nothing: the file is shorter now than when it was chosen (changed on the computer).
     if let (Asked::Piece(at), Heard::Held(h)) = (asked, &what) {
         if h.have <= at {
-            forget(&h.id);
+            forget(&h.id, &ch.later);
             let done = ch.done.take();
             ch.now_is(None);
             drop(ch);
@@ -610,6 +668,19 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
                 pump(&queue, ch.batch, &ch.later);
             }
         }
+    }
+    if what == Heard::Passing {
+        let passed = answer.as_ref().ok().and_then(|(_, b)| serde_json::from_slice::<Passing>(b).ok()).map_or(0, |p| p.passed);
+        ch.plan.heard(what);
+        let (batch, i, later) = (ch.batch, ch.i, ch.later.clone());
+        later(Box::new(move |app: &mut FileflopApp| app.upload_passing(batch, i, passed)));
+        drop(ch);
+        let c = c.clone();
+        net::spawn(async move {
+            net::pause((ASK_PASSING * 1000.0) as i32).await;
+            step(&c);
+        });
+        return;
     }
     let was_waiting = ch.plan.failed > 0;
     if let Heard::Held(h) = &what {
@@ -640,7 +711,7 @@ fn heard(c: &Rc<RefCell<Chain>>, asked: Asked, answer: Result<(u16, Vec<u8>), St
 impl Batch {
     pub fn new(id: u64, after: After, names: Vec<String>, sizes: Vec<u64>) -> Batch {
         let n = names.len();
-        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), troubled: Vec::new(), line: Rc::default() }
+        Batch { id, after, names, sizes, sent: vec![0; n], states: vec![State::Waiting; n], samples: VecDeque::new(), shown_rate: None, started: Instant::now(), stopped: false, said: None, reading: false, ended: false, gap: None, waiting: Vec::new(), failing_since: None, maybe: Vec::new(), passing: Vec::new(), troubled: Vec::new(), unfinished: Vec::new(), line: Rc::default(), items: Vec::new(), made: vec![None; n], kept: vec![None; n], begun: vec![None; n], goings: Vec::new(), list: false, show_done: false, rows: Vec::new(), hovered: false }
     }
 
     pub fn total(&self) -> u64 {
@@ -698,6 +769,131 @@ impl Batch {
         self.stopped = true;
         self.gap = None;
         self.waiting.clear();
+    }
+
+    /// All of a file has gone: it is left to finish, Cancel or not.
+    fn all_sent(&self, i: usize) -> bool {
+        self.sizes[i] > 0 && self.sent[i] >= self.sizes[i]
+    }
+
+    /// May this one file be cancelled?
+    pub fn can_stop(&self, i: usize) -> bool {
+        self.states[i] == State::Waiting || self.states[i] == State::Sending && !self.all_sent(i)
+    }
+
+    /// Cancel of one file; the others go on. False: it is past that.
+    pub fn stop_file(&mut self, i: usize) -> bool {
+        if !self.can_stop(i) {
+            return false;
+        }
+        {
+            let mut line = self.line.borrow_mut();
+            line.queue.retain(|q| q.0 != i);
+            let mut was_on_way = false;
+            if let Some(at) = line.running.iter().position(|(j, _)| *j == i) {
+                let w = line.running[at].1.clone();
+                // (Its answer is on the way to the page: that counts.)
+                if w.borrow().done.is_none() {
+                    return false;
+                }
+                w.borrow_mut().stop();
+                if !cut_short(w.borrow().reported, self.sizes[i]) && !self.maybe.contains(&i) {
+                    self.maybe.push(i);
+                }
+                line.running.remove(at);
+                was_on_way = true;
+            }
+            if let Some(at) = line.chains.iter().position(|(j, _)| *j == i) {
+                let c = line.chains[at].1.clone();
+                if c.borrow().done.is_none() {
+                    return false;
+                }
+                c.borrow_mut().stop();
+                line.chains.remove(at);
+                was_on_way = true;
+            }
+            // (Its place among those on their way is free: it will never answer.)
+            if was_on_way {
+                line.on_way = line.on_way.saturating_sub(1);
+                line.big_on_way = line.big_on_way.saturating_sub(usize::from(self.sizes[i] > SMALL));
+            }
+        }
+        self.states[i] = State::Stopped;
+        self.waiting.retain(|j| *j != i);
+        self.troubled.retain(|j| *j != i);
+        if self.waiting.is_empty() {
+            self.gap = None;
+            self.failing_since = None;
+        }
+        true
+    }
+
+    /// A file that failed is put back into the line, under the same `once=`: what the server may have of it
+    /// already isn't stored a second time.
+    fn try_again(&mut self, i: usize) -> bool {
+        if !matches!(self.states[i], State::Failed(_)) {
+            return false;
+        }
+        let Some((url, body)) = self.items.get(i).cloned() else { return false };
+        let mut line = self.line.borrow_mut();
+        line.stopped = false;
+        line.queue.push_back((i, url, body, self.sizes[i]));
+        self.states[i] = State::Waiting;
+        self.sent[i] = 0;
+        self.begun[i] = None;
+        self.goings.retain(|g| g.0 != i);
+        self.stopped = false;
+        self.rows.clear();
+        true
+    }
+
+    fn going(&mut self, i: usize, percent: u32, now: f64) {
+        self.goings.retain(|g| g.0 != i);
+        self.goings.push((i, percent, now));
+    }
+
+    /// What a file's row says of it at `now`, and whether that is bad news.
+    pub fn row_words(&self, i: usize, now: f64) -> (String, bool) {
+        let name = self.names[i].rsplit('/').next().unwrap_or_default();
+        let may = || tf("\"{name}\" may have arrived. Look in the folder before sending it again.", &[("name", &name)]);
+        match &self.states[i] {
+            State::Waiting => (t("Waiting").into(), false),
+            State::Arrived => match &self.kept[i] {
+                Some(kept) => (tf("Done, kept as \"{name}\"", &[("name", kept)]), false),
+                None => (t("Done").into(), false),
+            },
+            State::Failed(why) if self.maybe.contains(&i) => (format!("{why} {}", may()), true),
+            State::Failed(why) => (why.clone(), true),
+            State::Stopped if self.maybe.contains(&i) => (may(), false),
+            State::Stopped => (tf("\"{name}\" didn't arrive; nothing of it was kept.", &[("name", &name)]), false),
+            State::Sending if self.waiting.contains(&i) => (t("Waiting for the connection…").into(), false),
+            State::Sending if self.passing.iter().any(|p| p.0 == i) && !self.waiting.contains(&i) => (self.passing.iter().filter(|p| p.0 == i).map(|p| passing_text(p.1, self.sizes[i])).collect(), false),
+            State::Sending if self.all_sent(i) => (t("Finishing…").into(), false),
+            State::Sending => {
+                if let Some((_, percent, _)) = self.goings.iter().find(|g| g.0 == i && now - g.2 < GOING_ON_FOR) {
+                    return (tf("Going on at {n} %", &[("n", percent)]), false);
+                }
+                let (sent, size) = (self.sent[i].min(self.sizes[i]), self.sizes[i]);
+                let mut out = format!("{} %", if size == 0 { 0 } else { sent * 100 / size });
+                if let Some((since, had)) = self.begun[i].filter(|b| now - b.0 >= STEADY_AFTER && sent > b.1) {
+                    let rate = (sent - had) as f64 / (now - since);
+                    out = format!("{out}  ·  {}  ·  {}", speed(rate), time_left((size - sent) as f64 / rate));
+                }
+                (out, false)
+            }
+        }
+    }
+
+    /// The files of the list: those that failed first, then the others as they were chosen; the finished ones
+    /// only when asked for.
+    fn list_rows(&mut self) {
+        if self.hovered && !self.rows.is_empty() {
+            return;
+        }
+        let failed = |s: &State| matches!(s, State::Failed(_));
+        let mut rows: Vec<usize> = (0..self.states.len()).filter(|i| failed(&self.states[*i])).collect();
+        rows.extend((0..self.states.len()).filter(|i| !failed(&self.states[*i]) && (self.show_done || self.states[*i] != State::Arrived)));
+        self.rows = rows;
     }
 
     /// Everything has been sent; the server is still putting it in place.
@@ -773,6 +969,14 @@ impl Batch {
         }
     }
 
+    /// The card's title while it runs. (Several files are a plural, which "{what}" of one name isn't.)
+    pub fn uploading_text(&self) -> String {
+        match (&self.after, self.names.len()) {
+            (After::Tree(_), _) | (_, 1) => tf("Uploading {what}", &[("what", &self.what())]),
+            (_, n) => tf("Uploading {n} files", &[("n", &count(n))]),
+        }
+    }
+
     /// What a stopped batch says: what arrived and what didn't.
     pub fn stopped_text(&self) -> String {
         let not: Vec<&str> = self.states.iter().zip(&self.names).filter(|(s, _)| **s != State::Arrived).map(|(_, n)| n.as_str()).collect();
@@ -807,6 +1011,20 @@ impl Batch {
             (_, f) => tf("{arrived} of {files} arrived; {failed} didn't.", &[("arrived", &self.arrived()), ("files", &files(n)), ("failed", &f)]),
         }
     }
+}
+
+/// A value of an address as it was said, before `net::url` made it safe for one.
+fn unescaped(value: &str) -> String {
+    let mut out = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let hex = (first == b'%').then(|| tail.get(..2).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        match hex {
+            Some(byte) => (out.push(byte), rest = &tail[2..]),
+            None => (out.push(first), rest = tail),
+        };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// "1 file", "12 files", "3,000 files".
@@ -981,10 +1199,7 @@ impl FileflopApp {
 
     /// More files for a batch; they start as soon as there is room.
     fn add_to_upload(&mut self, id: u64, items: Vec<(String, String, Body)>) {
-        let later: Later = {
-            let l = self.later();
-            Rc::new(move |job| l(job))
-        };
+        let later = self.later_jobs();
         let Some(b) = self.uploads.find(id) else { return };
         if b.stopped || b.ended {
             return;
@@ -993,7 +1208,11 @@ impl FileflopApp {
             let mut line = b.line.borrow_mut();
             for (name, url, body) in items {
                 let size = size_of(&body);
-                line.queue.push_back((b.names.len(), url, body, size));
+                line.queue.push_back((b.names.len(), url.clone(), body.clone(), size));
+                b.items.push((url, body));
+                b.made.push(None);
+                b.kept.push(None);
+                b.begun.push(None);
                 b.names.push(name);
                 b.sizes.push(size);
                 b.sent.push(0);
@@ -1015,6 +1234,9 @@ impl FileflopApp {
         let Some(b) = self.uploads.find(id) else { return };
         if b.states[i] == State::Sending {
             b.sent[i] = sent;
+            if sent > 0 && b.begun[i].is_none() {
+                b.begun[i] = Some((b.started.elapsed().as_secs_f64(), sent));
+            }
             // (A file that never lost its connection is going: nothing keeps failing. One that did sends some
             // bytes with every try, so its bytes say nothing.)
             if sent > 0 && !b.troubled.contains(&i) {
@@ -1025,9 +1247,29 @@ impl FileflopApp {
                 b.waiting.retain(|j| *j != i);
                 let now = b.started.elapsed().as_secs_f64();
                 b.gap = Some(Gap::GoingOn((b.fraction() * 100.0).floor() as u32, now));
+                let percent = (sent.min(b.sizes[i]) as f64 * 100.0 / b.sizes[i].max(1) as f64).floor() as u32;
+                b.going(i, percent, now);
             }
             let now = b.started.elapsed().as_secs_f64();
             b.note(now);
+        }
+    }
+
+    /// A file is all at the server, and `passed` bytes of it have gone on to the storage.
+    fn upload_passing(&mut self, id: u64, i: usize, passed: u64) {
+        let Some(b) = self.uploads.find(id) else { return };
+        if b.states[i] != State::Sending {
+            return;
+        }
+        b.sent[i] = b.sizes[i];
+        b.passing.retain(|(j, _)| *j != i);
+        b.passing.push((i, passed));
+        if b.waiting.contains(&i) {
+            b.waiting.retain(|j| *j != i);
+        }
+        if b.waiting.is_empty() {
+            b.gap = None;
+            b.failing_since = None;
         }
     }
 
@@ -1044,6 +1286,8 @@ impl FileflopApp {
             if !b.waiting.contains(&i) {
                 b.waiting.push(i);
             }
+            b.begun[i] = None;
+            b.goings.retain(|g| g.0 != i);
             // (One sent whole starts over: not counted as there, and Cancel stops it.)
             if b.line.borrow().running.iter().any(|(j, _)| *j == i) {
                 if !cut_short(reported, b.sizes[i]) && !b.maybe.contains(&i) {
@@ -1063,6 +1307,7 @@ impl FileflopApp {
             b.failing_since = None;
             let now = b.started.elapsed().as_secs_f64();
             b.gap = Some(Gap::GoingOn(percent, now));
+            b.going(i, percent, now);
             b.note(now);
         }
     }
@@ -1071,14 +1316,20 @@ impl FileflopApp {
         // (409 is also what the page says itself of a file it can't read any more.)
         let refused = matches!(answer, Ok((400..=408 | 410..=428 | 430..=499 | 507, _)));
         let (signed_out, result) = crate::app::answer_of(answer);
+        let result = result.map_err(|why| in_my_words(&why));
         let Some(b) = self.uploads.find(id) else { return };
         {
             let mut line = b.line.borrow_mut();
             line.running.retain(|(j, _)| *j != i);
+            if result.is_err() {
+                let its = line.chains.iter().find(|(j, _)| *j == i).and_then(|(_, c)| c.try_borrow().ok().and_then(|c| c.plan.id.clone().or_else(|| c.last_id.clone())));
+                b.unfinished.extend(its);
+            }
             line.chains.retain(|(j, _)| *j != i);
         }
         let waited = b.waiting.contains(&i);
         b.waiting.retain(|j| *j != i);
+        b.passing.retain(|(j, _)| *j != i);
         // (A file stopped by Cancel whose answer was already on its way: what the server said counts.)
         if !matches!(b.states[i], State::Sending | State::Stopped) {
             return;
@@ -1101,12 +1352,18 @@ impl FileflopApp {
                 }
                 let said = serde_json::from_slice::<fileflop_shared::api::OpResult>(&bytes).ok().map(|r| r.text);
                 let one = b.names.len() == 1;
+                let stored = serde_json::from_slice::<fileflop_shared::api::OpResult>(&bytes).ok();
+                if let Some(r) = stored {
+                    b.made[i] = r.select.into_iter().next();
+                    let own = b.names[i].rsplit('/').next().unwrap_or_default();
+                    b.kept[i] = r.text.split('"').nth(1).filter(|name| *name != own).map(str::to_string);
+                }
                 let counts = b.after != After::Remote;
                 let mut left = None;
                 if one {
-                    b.said = said;
+                    b.said = said.map(|text| in_my_words(&text));
                 } else {
-                    left = said.filter(|text| text.contains(LEFT_THERE));
+                    left = said.filter(|text| text.contains(LEFT_THERE) || text.contains(HALF_THERE)).map(|text| in_my_words(&text));
                 }
                 if counts {
                     self.uploads.arrived += 1;
@@ -1148,7 +1405,9 @@ impl FileflopApp {
     fn upload_over(&mut self, id: u64) {
         let Some(b) = self.uploads.find(id) else { return };
         b.ended = true;
-        let (after, failed, n, stopped) = (b.after.clone(), b.failure().is_some(), b.names.len(), b.stopped);
+        let (after, failed, n, stopped) = (b.after.clone(), b.failure().is_some(), b.names.len(), b.stopped || b.states.contains(&State::Stopped));
+        // (A list that is open stays, to look at and to go from.)
+        let listed = b.list;
         let said = b.said.clone();
         self.busy = self.busy.saturating_sub(1);
         if n == 0 {
@@ -1158,13 +1417,17 @@ impl FileflopApp {
                 self.toast(t("That folder is empty: nothing to upload"));
             }
         } else if !failed && !stopped {
-            self.uploads.batches.retain(|b| b.id != id);
+            if !listed {
+                self.uploads.batches.retain(|b| b.id != id);
+            }
             let text = match &after {
                 After::Tree(top) => tf("Uploaded \"{name}\" ({files})", &[("name", top), ("files", &files(n))]),
                 _ if n == 1 => said.unwrap_or_else(|| t("Uploaded 1 file").into()),
                 _ => tf("Uploaded {files}", &[("files", &files(n))]),
             };
-            self.toast(text);
+            if !listed {
+                self.toast(text);
+            }
         }
         net::leaving_asks(self.uploads.running());
         match after {
@@ -1190,6 +1453,25 @@ impl FileflopApp {
         }
         b.stop_sending();
         self.check_over(id);
+    }
+
+    /// "Dismiss": the card goes, and the server drops what it has of the files that failed, so that their room
+    /// is free. (Not of one that is being sent again, by choosing the same file once more.)
+    pub fn dismiss_upload(&mut self, id: u64) {
+        let Some(at) = self.uploads.batches.iter().position(|b| b.id == id) else { return };
+        let gone = self.uploads.batches.remove(at);
+        let later: Later = {
+            let l = self.later();
+            Rc::new(move |job| l(job))
+        };
+        for its in &gone.unfinished {
+            let sent_again = self.uploads.batches.iter().any(|b| {
+                b.line.borrow().chains.iter().any(|(_, c)| c.borrow().plan.id.as_deref() == Some(its) || c.borrow().last_id.as_deref() == Some(its))
+            });
+            if !sent_again {
+                forget(its, &later);
+            }
+        }
     }
 
     /// While files arrive into the folders of a place, the folder shown is read again every few seconds.
@@ -1289,6 +1571,61 @@ impl FileflopApp {
         }
     }
 
+    fn stop_file(&mut self, id: u64, i: usize) {
+        let later = self.later_jobs();
+        let Some(b) = self.uploads.find(id) else { return };
+        if !b.stop_file(i) {
+            return;
+        }
+        let line = b.line.clone();
+        pump(&line, id, &later);
+        net::leaving_asks(self.uploads.running());
+        self.check_over(id);
+    }
+
+    fn try_file_again(&mut self, id: u64, i: usize) {
+        let later = self.later_jobs();
+        let Some(b) = self.uploads.find(id) else { return };
+        if !b.try_again(i) {
+            return;
+        }
+        let line = b.line.clone();
+        if std::mem::replace(&mut b.ended, false) {
+            self.busy += 1;
+            net::leaving_asks(true);
+        }
+        pump(&line, id, &later);
+    }
+
+    /// To where an arrived file is, with it selected.
+    fn show_uploaded(&mut self, id: u64, i: usize) {
+        let Some(b) = self.uploads.find(id) else { return };
+        let (made, url) = (b.made[i].clone(), b.items.get(i).map(|item| item.0.clone()).unwrap_or_default());
+        if let Some(path) = made {
+            let Some(folder) = path.parent() else { return };
+            self.go(Place::Files(folder.to_path_buf()));
+            self.selection.insert(path);
+            return;
+        }
+        // (Onto external storage: its folder.)
+        let said = |key: &str| url.split_once('?').and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix(key)?.strip_prefix('='))).map(unescaped).unwrap_or_default();
+        let (mount, folder) = (said("mount"), said("path"));
+        if !mount.is_empty() {
+            self.open_remote(&mount);
+            self.remote_go(folder);
+        }
+    }
+
+    /// May the row of this file offer to go to it?
+    fn can_show(b: &Batch, i: usize) -> bool {
+        b.states[i] == State::Arrived && (b.made[i].is_some() || b.after == After::Remote)
+    }
+
+    fn later_jobs(&mut self) -> Later {
+        let l = self.later();
+        Rc::new(move |job| l(job))
+    }
+
     /// The card at the foot of the page, in the middle, one part per batch. Toasts and "Undo" go above it
     /// (`above_uploads`).
     pub fn uploads_ui(&mut self, ctx: &egui::Context) {
@@ -1306,6 +1643,7 @@ impl FileflopApp {
         let width = 480.0f32.min(ctx.content_rect().width() - 32.0).max(200.0);
         let mut stop = None;
         let mut dismiss = None;
+        let mut asked = None;
         let card = egui::Area::new(egui::Id::unique("uploads")).anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(14)).show(ui, |ui| {
                 ui.set_width(width - 28.0);
@@ -1321,6 +1659,7 @@ impl FileflopApp {
                     match batch_ui(ui, b, &pal) {
                         Some(Press::Stop) => stop = Some(*id),
                         Some(Press::Dismiss) => dismiss = Some(*id),
+                        Some(other) => asked = Some((*id, other)),
                         None => {}
                     }
                 }
@@ -1331,7 +1670,15 @@ impl FileflopApp {
             self.stop_upload(id);
         }
         if let Some(id) = dismiss {
-            self.uploads.batches.retain(|b| b.id != id);
+            self.dismiss_upload(id);
+        }
+        match asked {
+            Some((id, Press::StopFile(i))) => self.stop_file(id, i),
+            Some((id, Press::Again(i))) => self.try_file_again(id, i),
+            Some((id, Press::Show(i))) => self.show_uploaded(id, i),
+            // (One list at a time: the card stays a card.)
+            Some((id, Press::List)) => self.uploads.batches.iter_mut().for_each(|b| b.list = b.id == id && !b.list),
+            _ => {}
         }
     }
 }
@@ -1351,9 +1698,27 @@ pub fn above_uploads(ctx: &egui::Context, own: f32) -> f32 {
     }
 }
 
+/// Rows drawn beyond those in view.
+const BEYOND: usize = 8;
+/// The list holds its order this many seconds after the pointer over it last moved.
+const HELD: f32 = 2.0;
+#[cfg(test)]
+thread_local! {
+    /// The file whose button the keyboard is on.
+    static FOCUSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The least room the title has beside the card's buttons.
+const TITLE: f32 = 220.0;
+
+#[derive(Clone, Copy)]
 enum Press {
     Stop,
     Dismiss,
+    List,
+    StopFile(usize),
+    Again(usize),
+    Show(usize),
 }
 
 /// One batch on the card.
@@ -1361,48 +1726,77 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
     let mut press = None;
     let now = b.started.elapsed().as_secs_f64();
     let failure = b.failure().map(|(n, w)| (n.to_string(), w.to_string()));
-    let (title, ink) = if b.stopped {
+    let one_stopped = b.states.contains(&State::Stopped);
+    let (title, ink) = if b.stopped || b.over() && failure.is_none() && one_stopped {
         (t("Upload stopped").to_string(), pal.text)
     } else if let Some((name, _)) = &failure {
         let name = name.rsplit('/').next().unwrap_or(name);
         (tf("Couldn't upload \"{name}\"", &[("name", &name)]), pal.danger)
+    } else if b.over() {
+        (tf("Uploaded {files}", &[("files", &files(b.arrived()))]), pal.text)
     } else {
-        (tf("Uploading {what}", &[("what", &b.what())]), pal.text)
+        (b.uploading_text(), pal.text)
     };
-    // The title, and the button on its right.
+    // The title, and the buttons on its right: under it on a narrow card, so that it can be read.
     let over = b.over();
-    button_row(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if over {
-            if soft_button(ui, t("Dismiss"), None, pal, false).clicked() {
-                press = Some(Press::Dismiss);
+    let second = if b.names.len() > 1 {
+        Some((if b.list { t("Hide files") } else { t("Show files") }, Press::List))
+    } else {
+        (failure.is_some() && over).then(|| (t("Try again"), Press::Again(0)))
+    };
+    let first = if over {
+        Some((t("Dismiss"), Press::Dismiss))
+    } else {
+        (!b.finishing()).then(|| (t("Cancel"), Press::Stop))
+    };
+    let buttons = [first, second];
+    let wide: f32 = buttons.iter().flatten().map(|(label, _)| text_width(ui.painter(), label, font(13.5)) + 34.0).sum();
+    let under = ui.available_width() - wide < TITLE;
+    let draw = |ui: &mut Ui, press: &mut Option<Press>| {
+        for (label, asks) in buttons.iter().flatten() {
+            if soft_button(ui, label, None, pal, false).clicked() {
+                *press = Some(*asks);
             }
-        } else if !b.finishing() && soft_button(ui, t("Cancel"), None, pal, false).clicked() {
-            press = Some(Press::Stop);
         }
+    };
+    let titled = |ui: &mut Ui| {
         let room = ui.available_width();
         let g = elided(ui.painter(), &title, font(14.0), ink, room);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(room, 36.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(egui::vec2(room, if under { 22.0 } else { 36.0 }), Sense::hover());
         ui.painter().galley(egui::pos2(r.min.x, r.center().y - g.size().y / 2.0), g, ink);
+    };
+    if under {
+        titled(ui);
+    }
+    button_row(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        draw(ui, &mut press);
+        if !under {
+            titled(ui);
+        }
     });
     if over {
-        let words = if b.stopped {
-            b.stopped_text()
+        let reason = failure.map(|(_, why)| why);
+        let words = if b.stopped || one_stopped {
+            [reason.unwrap_or_default(), b.stopped_text()].join(" ").trim().to_string()
         } else {
-            let mut out = failure.map(|(_, why)| why).unwrap_or_default();
-            let more = b.failed_text();
-            if !more.is_empty() {
-                out = format!("{out} {more}");
+            match reason {
+                Some(why) => format!("{why} {}", b.failed_text()).trim().to_string(),
+                None => String::new(),
             }
-            out
         };
-        ui.add(egui::Label::new(RichText::new(words).font(font(12.5)).color(pal.subtle)).wrap());
+        if !words.is_empty() {
+            ui.add(egui::Label::new(RichText::new(words).font(font(12.5)).color(pal.subtle)).wrap());
+        }
+        if b.list {
+            list_ui(ui, b, pal, now).inspect(|p| press = Some(*p));
+        }
         return press;
     }
     // (Noted at every frame too, so the speed falls when nothing moves.)
     b.note(now);
     // A batch of several: the file on its way now.
-    if b.names.len() > 1 {
+    if b.names.len() > 1 && !b.list {
         if let Some(name) = b.current() {
             let g = elided(ui.painter(), name, font(12.5), pal.faint, ui.available_width());
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), g.size().y), Sense::hover());
@@ -1423,10 +1817,12 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
         reading_text(b.names.len())
     } else if b.total() > 0 { format!("{} %  ·  {}", (fraction * 100.0).floor() as u32, tf("{sent} of {total}", &[("sent", &human_size(b.sent_total())), ("total", &human_size(b.total()))])) } else { tf("{arrived} of {files}", &[("arrived", &b.arrived()), ("files", &files(b.names.len()))]) };
     // Everything sent, the answer not there yet: the server is putting the file in its place.
-    let right_words = if b.finishing() {
-        t("Finishing…").to_string()
-    } else if let Some(words) = gap_words(b.gap.as_ref(), b.failing_since, now) {
+    let right_words = if let Some(words) = gap_words(b.gap.as_ref(), b.failing_since, now) {
         words
+    } else if let Some((i, passed)) = b.passing.first() {
+        passing_text(*passed, b.sizes[*i])
+    } else if b.finishing() {
+        t("Finishing…").to_string()
     } else {
         match (b.rate(now), b.left(now)) {
             (Some(r), Some(l)) => format!("{}  ·  {}", speed(r), time_left(l)),
@@ -1437,7 +1833,114 @@ fn batch_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal) -> Option<Press> {
     let right = ui.painter().text(line.right_center(), Align2::RIGHT_CENTER, right_words, font(12.5), pal.subtle);
     let g = elided(ui.painter(), &left_words, font(12.5), pal.subtle, line.width() - right.width() - 8.0);
     ui.painter().galley(egui::pos2(line.min.x, line.center().y - g.size().y / 2.0), g, pal.subtle);
+    if b.list {
+        list_ui(ui, b, pal, now).inspect(|p| press = Some(*p));
+    }
     press
+}
+
+/// The files of a batch, each with its own line. Only the rows in sight are made.
+fn list_ui(ui: &mut Ui, b: &mut Batch, pal: &Pal, now: f64) -> Option<Press> {
+    let mut press = None;
+    ui.add_space(6.0);
+    let done = b.arrived();
+    if done > 0 {
+        button_row(ui, |ui| {
+            if soft_button(ui, if b.show_done { t("Hide finished") } else { t("Show finished") }, None, pal, false).clicked() {
+                b.show_done = !b.show_done;
+                b.rows.clear();
+            }
+            let words = if done == 1 { t("1 done").to_string() } else { tf("{n} done", &[("n", &count(done))]) };
+            ui.label(RichText::new(words).font(font(12.5)).color(pal.subtle));
+        });
+    }
+    b.list_rows();
+    // (Never so high that the card leaves the window.)
+    let most = LIST.min(ui.ctx().content_rect().height() * 0.4).max(ROW);
+    let rows = std::mem::take(&mut b.rows);
+    let shown = egui::ScrollArea::vertical().id_salt(("upload-list", b.id)).max_height(most).min_scrolled_height(most).auto_shrink([false, true]).show_viewport(ui, |ui, view| {
+        let pitch = ROW + ui.spacing().item_spacing.y;
+        ui.set_height((rows.len() as f32 * pitch - ui.spacing().item_spacing.y).max(0.0));
+        let (left, top, width) = (ui.max_rect().left(), ui.max_rect().top(), ui.available_width());
+        // (A few rows beyond what shows are there too, for Tab to go on to.)
+        let first = ((view.min.y / pitch) as usize).saturating_sub(BEYOND);
+        let last = ((view.max.y / pitch).ceil() as usize + BEYOND).min(rows.len());
+        // (And the very first and last, where Tab and Shift+Tab come into the list from outside.)
+        let ends = rows.len().saturating_sub(1);
+        let top_one = (first > 0).then_some(0);
+        let bottom_one = (last <= ends && !rows.is_empty()).then_some(ends);
+        for k in top_one.into_iter().chain(first..last).chain(bottom_one) {
+            let row = egui::Rect::from_min_size(egui::pos2(left, top + k as f32 * pitch), egui::vec2(width, ROW));
+            if let Some(p) = file_row(ui, b, rows[k], row, pal, now) {
+                press = Some(p);
+            }
+        }
+    });
+    // (The rows hold still under a pointer that is moving to a button, not under one that only rests there.)
+    b.hovered = ui.rect_contains_pointer(shown.inner_rect) && ui.input(|i| i.pointer.time_since_last_movement()) < HELD;
+    b.rows = rows;
+    press
+}
+
+fn file_row(ui: &mut Ui, b: &Batch, i: usize, row: egui::Rect, pal: &Pal, now: f64) -> Option<Press> {
+    let mut press = None;
+    ui.painter().hline(row.x_range(), row.top(), Stroke::new(1.0, pal.border));
+    // The button on the right.
+    let what = match &b.states[i] {
+        _ if b.can_stop(i) => Some((t("Cancel"), Press::StopFile(i))),
+        State::Failed(_) => Some((t("Try again"), Press::Again(i))),
+        _ if FileflopApp::can_show(b, i) => Some((t("Show"), Press::Show(i))),
+        _ => None,
+    };
+    let mut right = row.right();
+    if let Some((label, asks)) = what {
+        let width = text_width(ui.painter(), label, font(13.5)) + 26.0;
+        let at = egui::Rect::from_min_size(egui::pos2(row.right() - width, row.top() + 6.0), egui::vec2(width, 32.0));
+        // (Known by its file, not by how many rows are drawn before it: the keyboard stays on it as the list scrolls.)
+        // (A child that takes no room of its own: the row has its room already, and the next row comes after it.)
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).scope_id(egui::Id::unique(("upload-file", b.id, i))));
+        let button = soft_button(&mut child, label, None, pal, false);
+        if button.gained_focus() {
+            // (The list follows the keyboard, and shows the rows next to it too: Tab only goes on to one in view.)
+            ui.scroll_to_rect(row.expand2(egui::vec2(0.0, ROW)), None);
+        }
+        #[cfg(test)]
+        if button.has_focus() {
+            FOCUSED.with(|f| f.set(Some(i)));
+        }
+        if button.clicked() {
+            press = Some(asks);
+        }
+        right = at.left() - 8.0;
+    }
+    // The name, and the folder it is in (a folder dropped can hold the same name many times).
+    let (folder, name) = b.names[i].rsplit_once('/').unwrap_or(("", &b.names[i]));
+    let width = right - row.left();
+    let g = elided(ui.painter(), name, font(13.0), pal.text, width);
+    ui.painter().galley(egui::pos2(row.left(), row.top() + 5.0), g, pal.text);
+    let size = human_size(b.sizes[i]);
+    let under = if folder.is_empty() { size } else { format!("{folder}  ·  {size}") };
+    let g = elided_left(ui.painter(), &under, font(11.5), pal.faint, width);
+    ui.painter().galley(egui::pos2(row.left(), row.top() + 23.0), g, pal.faint);
+    let (words, bad) = b.row_words(i, now);
+    let ink = if bad { pal.danger } else { pal.subtle };
+    let mut job = egui::text::LayoutJob::simple(words.clone(), font(11.5), ink, row.width());
+    job.wrap.max_rows = 2;
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(row.left(), row.top() + 39.0), g, ink);
+    // (A long reason is all there for the pointer that rests on it.)
+    ui.interact(egui::Rect::from_min_max(egui::pos2(row.left(), row.top() + 39.0), row.right_bottom()), ui.scope_id().with(("upload-words", b.id, i)), Sense::hover()).on_hover_text(words);
+    if b.states[i] == State::Sending && b.sizes[i] > 0 {
+        let bar = egui::Rect::from_min_size(egui::pos2(row.left(), row.bottom() - 7.0), egui::vec2(row.width() * (b.sent[i].min(b.sizes[i]) as f32 / b.sizes[i] as f32), 3.0));
+        ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
+    }
+    press
+}
+
+/// "Passing it on to the storage… 40 %".
+pub fn passing_text(passed: u64, size: u64) -> String {
+    let percent = if size == 0 { 0 } else { (passed.min(size) as f64 * 100.0 / size as f64).floor() as u32 };
+    tf("Passing it on to the storage… {n} %", &[("n", &percent)])
 }
 
 /// What the card says of a file in pieces that lost its connection, in place of the speed.
@@ -1672,6 +2175,77 @@ mod tests {
 
     fn whole() -> Rc<RefCell<Whole>> {
         Rc::new(RefCell::new(Whole { batch: 0, i: 0, url: String::new(), file: Body::Empty, again: true, failed: 0, now: None, reported: None, stopped: false, done: None, later: Rc::new(|_| {}) }))
+    }
+
+    #[test]
+    fn each_row_of_the_list_has_its_own_room() {
+        let ctx = egui::Context::default();
+        let pal = FileflopApp::new(&ctx).pal;
+        let mut b = batch(&[1, 2, 3]);
+        b.states = vec![State::Failed("No room.".into()); 3];
+        let mut high = 0.0;
+        // (Where each name is drawn.)
+        let mut names = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let top = ui.cursor().top();
+                list_ui(ui, &mut b, &pal, 0.0);
+                high = ui.min_rect().bottom() - top;
+            });
+            out.textures_delta.clear();
+            names = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text().ends_with(".bin") => Some(t.pos.y), _ => None }).collect();
+        }
+        // (The buttons of the rows once pulled each next row up over the one before it.)
+        assert!(high >= 3.0 * ROW, "{high}");
+        assert!(names.len() == 3 && names.windows(2).all(|w| w[1] - w[0] >= ROW), "{names:?}");
+    }
+
+    #[test]
+    fn tab_reaches_every_row_of_the_list() {
+        let ctx = egui::Context::default();
+        let pal = FileflopApp::new(&ctx).pal;
+        let mut b = batch(&[1; 40]);
+        b.states = vec![State::Failed("No room.".into()); 40];
+        let mut reached = std::collections::BTreeSet::new();
+        // (A person's pace: a few frames, in which the list scrolls along, between one Tab and the next.)
+        for frame in 0..600 {
+            let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let events = if frame % 10 == 0 { vec![tab] } else { Vec::new() };
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                list_ui(ui, &mut b, &pal, 0.0);
+            });
+            out.textures_delta.clear();
+            reached.extend(FOCUSED.with(|f| f.take()));
+        }
+        assert_eq!(reached, (0..40).collect(), "every row's button");
+    }
+
+    #[test]
+    fn shift_tab_from_below_starts_at_the_last_row() {
+        let ctx = egui::Context::default();
+        let pal = FileflopApp::new(&ctx).pal;
+        let mut b = batch(&[1; 40]);
+        b.states = vec![State::Failed("No room.".into()); 40];
+        let mut reached = Vec::new();
+        for frame in 0..100 {
+            // (The keyboard starts on a button under the list.)
+            let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+            let events = if frame > 2 && frame % 30 == 0 { vec![tab] } else { Vec::new() };
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                list_ui(ui, &mut b, &pal, 0.0);
+                let below = ui.button("below");
+                if frame == 0 {
+                    below.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            if let Some(i) = FOCUSED.with(|f| f.take()) {
+                if reached.last() != Some(&i) {
+                    reached.push(i);
+                }
+            }
+        }
+        assert_eq!(reached, [39, 38, 37]);
     }
 
     #[test]
@@ -1942,6 +2516,112 @@ mod tests {
         assert_eq!(gap_words(Some(&Gap::GoingOn(62, 10.0)), None, 10.0 + GOING_ON_FOR), None, "then the speed again");
     }
 
+    fn listed(sizes: &[u64]) -> (FileflopApp, u64) {
+        let mut app = signed_in();
+        let items = sizes.iter().enumerate().map(|(i, n)| (format!("Trip/Day {i}/a.bin"), format!("/api/upload?root=home-u1&dir=%2F&name=a.bin&sub=Day%20{i}"), Body::Json("x".repeat(*n as usize)))).collect();
+        app.start_upload(After::Folder, items);
+        let id = app.uploads.batches[0].id;
+        (app, id)
+    }
+
+    /// Cancel of one file frees its place for the next, and the others go on.
+    #[test]
+    fn one_file_is_cancelled_and_the_others_go_on() {
+        let (mut app, id) = listed(&[10, 10, 10, 10, 10]);
+        let line = app.uploads.batches[0].line.clone();
+        assert_eq!((line.borrow().on_way, line.borrow().queue.len()), (4, 1));
+        for i in 0..4 {
+            app.upload_started(id, i);
+        }
+        app.stop_file(id, 0);
+        assert_eq!((line.borrow().on_way, line.borrow().queue.len()), (4, 0), "the fifth took its place");
+        app.upload_started(id, 4);
+        app.stop_file(id, 4);
+        let b = &app.uploads.batches[0];
+        assert_eq!((b.states[0].clone(), b.states[1].clone(), b.states[4].clone()), (State::Stopped, State::Sending, State::Stopped));
+        assert!(!b.stopped, "not the whole batch");
+        // Nothing reported yet, so it may be there; and not "nothing of it was kept".
+        assert_eq!(b.row_words(0, 1.0).0, "\"a.bin\" may have arrived. Look in the folder before sending it again.");
+        for i in 1..4 {
+            arrived(&mut app, id, i);
+        }
+        let b = &app.uploads.batches[0];
+        assert!(b.over() && b.ended && app.busy == 0);
+        assert_eq!(b.stopped_text(), "3 of 5 files arrived for certain. These may have too: \"Trip/Day 0/a.bin\", \"Trip/Day 4/a.bin\". Look in the folder before sending them again.");
+        assert!(toasts(&app).is_empty(), "no \"Uploaded\" for a batch with one cancelled");
+    }
+
+    /// A file that failed is sent again under the same `once=`; the batch comes alive again and ends again.
+    #[test]
+    fn a_failed_file_is_tried_again_and_says_what_the_server_said() {
+        let (mut app, id) = listed(&[10, 10]);
+        let line = app.uploads.batches[0].line.clone();
+        let first = line.borrow().named[&0].clone();
+        app.upload_started(id, 0);
+        app.upload_done(id, 0, Ok((403, b"That doesn't fit.".to_vec())));
+        arrived(&mut app, id, 1);
+        line.borrow_mut().on_way = 0;
+        let b = &app.uploads.batches[0];
+        assert!(b.ended && app.busy == 0);
+        assert_eq!(b.row_words(0, 1.0), ("That doesn't fit.".to_string(), true));
+        app.try_file_again(id, 0);
+        assert_eq!(app.busy, 1);
+        assert_eq!(line.borrow().named[&0], first, "the same once=");
+        app.upload_started(id, 0);
+        let kept = serde_json::to_vec(&fileflop_shared::api::OpResult { text: "Added \"a (2).bin\"".into(), problems: Vec::new(), select: vec![std::path::PathBuf::from("/home/a (2).bin")], meta: Default::default() }).unwrap();
+        app.uploads.batches[0].list = true;
+        app.upload_done(id, 0, Ok((200, kept)));
+        let b = &app.uploads.batches[0];
+        assert_eq!(b.row_words(0, 1.0).0, "Done, kept as \"a (2).bin\"");
+        assert!(FileflopApp::can_show(b, 0) && app.busy == 0, "the open list stays, with the way to the file");
+    }
+
+    /// Thousands of files: the list holds the ones not finished, those that failed first.
+    #[test]
+    fn the_list_counts_the_finished_files_until_they_are_asked_for() {
+        let mut b = batch(&[1; 5000]);
+        for i in 0..4000 {
+            b.states[i] = State::Arrived;
+        }
+        b.states[4500] = State::Failed("no".into());
+        b.list_rows();
+        assert_eq!((b.rows.len(), b.rows[0], b.rows[1]), (1000, 4500, 4000));
+        // Kept as it is under the pointer.
+        b.hovered = true;
+        b.states[4000] = State::Arrived;
+        b.list_rows();
+        assert_eq!(b.rows.len(), 1000);
+        (b.hovered, b.show_done) = (false, true);
+        b.list_rows();
+        assert_eq!(b.rows.len(), 5000);
+    }
+
+    #[test]
+    fn an_address_says_the_folder_of_storage_outside_again() {
+        assert_eq!(unescaped(net::url("", &[("path", "Fotos & more/é %")]).trim_start_matches("?path=")), "Fotos & more/é %");
+    }
+
+    #[test]
+    fn a_big_file_onto_external_storage_goes_in_pieces_and_says_how_far_it_is_passed_on() {
+        let url = "/api/remote/upload?mount=m&path=docs&name=big.bin";
+        assert!(pieces::in_pieces(pieces::FROM + 1, url) && !pieces::in_pieces(pieces::FROM, url));
+        assert_eq!(pieces::start_url(url, 40_000_000, 7), "/api/upload/start?mount=m&path=docs&name=big.bin&size=40000000&changed=7");
+        let passing = serde_json::to_vec(&Passing { passed: 10, size: 40 }).unwrap();
+        assert_eq!(sort(Asked::Finish, &Ok((202, passing.clone()))), Some(Heard::Passing));
+        assert_eq!(passing_text(10, 40), "Passing it on to the storage… 25 %");
+        let mut c = batch(&[40]);
+        c.states = vec![State::Sending];
+        let mut app = signed_in();
+        let id = c.id;
+        app.uploads.batches.push(c);
+        app.upload_waiting(id, 0, None);
+        app.upload_passing(id, 0, 10);
+        let b = &app.uploads.batches[0];
+        assert_eq!((b.gap.clone(), b.sent[0], b.passing.clone()), (None, 40, vec![(0, 10)]));
+        assert!(b.finishing(), "all is at the server: Cancel is not offered");
+        assert_eq!((b.row_words(0, 1.0).0.as_str(), b.can_stop(0)), ("Passing it on to the storage… 25 %", false));
+    }
+
     #[test]
     fn big_files_go_in_pieces_and_small_ones_whole() {
         let mut app = signed_in();
@@ -1992,6 +2672,54 @@ mod tests {
         assert!(chain.borrow().stopped);
         assert!(app.uploads.batches[0].states.iter().all(|s| *s == State::Stopped), "{:?}", app.uploads.batches[0].states);
         assert!(app.uploads.batches[0].over() && app.busy == 0, "the batch is over");
+    }
+
+    #[test]
+    fn dismissing_a_failed_file_in_pieces_drops_what_the_server_has_of_it() {
+        let mut app = signed_in();
+        let big = "b".repeat(pieces::FROM as usize + 10);
+        let up = net::url("/api/upload", &[("root", "home"), ("dir", "/"), ("name", "big.bin")]);
+        let start = |app: &mut FileflopApp| app.start_upload(After::Folder, vec![("big.bin".into(), up.clone(), file(&big))]);
+        let fail = |app: &mut FileflopApp, id: u64| {
+            app.upload_started(id, 0);
+            app.uploads.find(id).unwrap().line.borrow().chains[0].1.borrow_mut().last_id = Some("u7".into());
+            app.upload_done(id, 0, Ok((507, b"The server's disk has no room for that.".to_vec())));
+        };
+        start(&mut app);
+        fail(&mut app, 0);
+        FORGOTTEN.with(|f| f.borrow_mut().clear());
+        app.dismiss_upload(0);
+        assert_eq!(FORGOTTEN.with(|f| f.borrow().clone()), ["u7"]);
+        assert!(app.uploads.batches.is_empty());
+        // The same file chosen again meanwhile goes on with what is there: dismissing the old card leaves it.
+        start(&mut app);
+        fail(&mut app, 1);
+        start(&mut app);
+        app.uploads.batches[1].line.borrow().chains[0].1.borrow_mut().last_id = Some("u7".into());
+        FORGOTTEN.with(|f| f.borrow_mut().clear());
+        app.dismiss_upload(1);
+        assert!(FORGOTTEN.with(|f| f.borrow().is_empty()));
+    }
+
+    #[test]
+    fn a_name_that_may_hold_half_of_an_upload_is_said() {
+        let text = "Sent \"a (2)\" to the server. A file \"a\" is there; it may be half of this upload. A file \"b\" is there; it may be half of this upload.";
+        assert_eq!(in_my_words(text), text, "English as the server says it");
+        // (German by the table, not by the page's language, which all tests share.)
+        let table = crate::lang::table();
+        let german = half_said(text, |name| {
+            let words = fileflop_shared::words::translate(&table, 2, "A file \"{name}\" is there; it may be half of this upload.").unwrap();
+            words.replace("{name}", name)
+        });
+        assert_eq!(german, "Sent \"a (2)\" to the server. Eine Datei „a“ ist vorhanden; sie kann die Hälfte dieses Uploads sein. Eine Datei „b“ ist vorhanden; sie kann die Hälfte dieses Uploads sein.");
+        let mut app = signed_in();
+        let mut b = batch(&[10, 20]);
+        b.states = vec![State::Sending, State::Sending];
+        let id = b.id;
+        app.uploads.batches.push(b);
+        let said = serde_json::to_vec(&fileflop_shared::api::OpResult { text: text.into(), problems: Vec::new(), select: Vec::new(), meta: Default::default() }).unwrap();
+        app.upload_done(id, 0, Ok((200, said)));
+        assert!(app.toasts.iter().any(|t| t.text == text), "also in a batch of several");
     }
 
     #[test]

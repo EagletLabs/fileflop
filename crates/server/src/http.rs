@@ -52,12 +52,12 @@ impl<T> Lock<T> {
     }
 }
 
-/// Files that a stop left half sent on an FTP server or a share are removed, now and every hour: on a thread
-/// of its own, as a server that doesn't answer takes its time.
+/// Files that a stop left half sent on an FTP server or a share are removed, and multipart uploads left in a
+/// bucket aborted: now, every hour, and as soon as an upload is given up. On a thread of its own, as a server that doesn't answer takes its time.
 fn watch_unfinished(app: Arc<App>) {
     let _ = std::thread::Builder::new().name("fileflop-sending".into()).spawn(move || loop {
         crate::remote::clean_left(|id| app.accounts.lock().unwrap().mounts.iter().find(|m| m.id == id).cloned());
-        std::thread::sleep(std::time::Duration::from_secs(60 * 60));
+        crate::remote::until_the_next_clean(std::time::Duration::from_secs(60 * 60));
     });
 }
 

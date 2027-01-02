@@ -13,6 +13,8 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 
 use crate::accounts::{Mount, MountKind};
@@ -197,6 +199,74 @@ pub struct Candidate {
     _mine: Name,
 }
 
+/// What one who waits for a long send hears of it, on the thread that sends.
+pub struct Watch {
+    /// The bytes of the file that have gone to the storage.
+    pub sent: Arc<AtomicU64>,
+    /// A file that is whole under a temporary name is about to get its own: (temporary path, path).
+    /// (In a bucket: the mark the object will carry and its path, just before it is completed.)
+    pub naming: Box<dyn Fn(&str, &str)>,
+    /// A multipart upload is started: the name of its note.
+    pub multipart: Box<dyn Fn(&str)>,
+}
+
+thread_local! {
+    static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tells `watch` of everything this thread sends from now on, until `unwatch`.
+pub fn watch(watch: Watch) {
+    WATCH.with(|w| *w.borrow_mut() = Some(watch));
+}
+
+pub fn unwatch() {
+    WATCH.with(|w| w.borrow_mut().take());
+}
+
+/// (From the senders.) A send of the file starts from its beginning.
+pub(crate) fn from_the_start() {
+    WATCH.with(|w| w.borrow().as_ref().map(|w| w.sent.store(0, Ordering::Relaxed)));
+}
+
+pub(crate) fn went(bytes: u64) {
+    WATCH.with(|w| w.borrow().as_ref().map(|w| w.sent.fetch_add(bytes, Ordering::Relaxed)));
+}
+
+pub(crate) fn naming(temp: &str, path: &str) {
+    WATCH.with(|w| {
+        if let Some(w) = w.borrow().as_ref() {
+            (w.naming)(temp, path);
+        }
+    });
+}
+
+/// Whether the file a send named `path` from the temporary name `temp` (in a bucket: with the mark `temp`) is
+/// there. An error: the storage couldn't be reached or asked, which says nothing either way.
+pub fn arrived(m: &Mount, temp: &str, path: &str, size: u64) -> Result<bool, String> {
+    if m.kind == MountKind::S3 {
+        return s3::arrived(&m.s3, path, temp, size);
+    }
+    if there(m, temp)? {
+        return Ok(false);
+    }
+    Ok(match m.kind {
+        MountKind::Ftp => ftp::size_of(&m.ftp, path)? == Some(size),
+        _ => {
+            let (dir, name) = split(path);
+            there(m, path)? && list_stored(m, dir)?.iter().any(|e| e.name == name && !e.is_dir && e.size == size)
+        }
+    })
+}
+
+/// Whether there is something of that path on FTP or SMB storage.
+pub fn there(m: &Mount, path: &str) -> Result<bool, String> {
+    match m.kind {
+        MountKind::Ftp => ftp::there(&m.ftp, path),
+        MountKind::Smb => smb::there(&m.smb, path),
+        _ => Ok(false),
+    }
+}
+
 /// Sends a local file into the folder `dir` under `name`, or when that is taken under the next free one
 /// ("name (2)"): nothing that is there is ever replaced. Gives the name it has now. Only the names tried are
 /// asked for, never the whole folder (but an FTP server too old to be asked about one name). Where
@@ -223,7 +293,7 @@ pub fn upload_noting(m: &Mount, from: &Path, dir: &str, name: &str) -> Result<(S
         MountKind::S3 => {
             let mut next = candidates(m, dir, name);
             while let Some(c) = next() {
-                if s3::upload(&m.s3, from, &c.path, c.other.as_deref())? {
+                if s3::upload(&m.s3, &m.id, from, &c.path, c.other.as_deref())? {
                     return Ok((c.shown, None));
                 }
             }
@@ -408,6 +478,9 @@ pub fn is_temporary(name: &str) -> bool {
 struct Left {
     mount: String,
     path: String,
+    /// In a bucket: the id of the multipart upload that is to be aborted (`path`: the file it was for).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upload: Option<String>,
 }
 
 /// The notes of sends this server knows have ended, and could not clean up after.
@@ -431,6 +504,14 @@ fn left_dir() -> PathBuf {
 /// The folder of those notes, inside the parts folder (which `upload_pieces::clean` leaves alone).
 pub const SENDING_DIR: &str = ".sending";
 
+/// A note that couldn't be written, in words (a full disk is said as one).
+fn no_note(e: String) -> String {
+    if e.contains("(os error 28)") {
+        return "The server's disk has no room for that.".into();
+    }
+    format!("The server has no room to work: {e}")
+}
+
 struct Temporary {
     path: String,
     note: PathBuf,
@@ -443,7 +524,7 @@ impl Temporary {
         let note = left_dir().join(&id);
         WRITING.lock().unwrap_or_else(|e| e.into_inner()).push(note.clone());
         let t = Temporary { path: path.clone(), note };
-        crate::store::write_own_json(&t.note, &Left { mount: m.id.clone(), path }).map_err(|e| format!("The server has no room to work: {e}"))?;
+        crate::store::write_own_json(&t.note, &Left { mount: m.id.clone(), path, upload: None }).map_err(no_note)?;
         Ok(t)
     }
 
@@ -451,7 +532,15 @@ impl Temporary {
     /// that can't be done now, the note stays and it is tried again later. Gives the words for a file the
     /// server won't let go of.
     fn done(self, m: &Mount, renamed: bool) -> Option<String> {
-        let removed = if renamed { Ok(true) } else { discard(m, &self.path) };
+        // (One that was there to be removed never got its name: nothing of this send is to be looked for.)
+        // When that can't be asked it isn't removed now: gone unseen, it would pass for renamed later.
+        let asked = if renamed { Ok(false) } else { there(m, &self.path) };
+        let unnamed = asked == Ok(true);
+        // (Forgotten before it is removed: an answer to the removal that gets lost must not leave it noted.)
+        if unnamed {
+            naming("", "");
+        }
+        let removed = if renamed { Ok(true) } else { asked.and_then(|_| discard(m, &self.path)) };
         if removed == Ok(true) {
             let _ = std::fs::remove_file(&self.note);
             return None;
@@ -466,6 +555,91 @@ impl Drop for Temporary {
     fn drop(&mut self) {
         WRITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| n != &self.note);
     }
+}
+
+/// The note of a multipart upload to a bucket, kept from its start until it is completed or aborted: what a
+/// stopped server left is aborted by `clean_left`, as the parts would stay (and be paid for) otherwise.
+pub(crate) struct Multipart(Temporary);
+
+impl Multipart {
+    pub(crate) fn new(mount: &str, path: &str, upload: &str) -> Result<Multipart, String> {
+        let id = crate::share::new_token();
+        let note = left_dir().join(&id);
+        WRITING.lock().unwrap_or_else(|e| e.into_inner()).push(note.clone());
+        let t = Temporary { path: path.to_string(), note };
+        crate::store::write_own_json(&t.note, &Left { mount: mount.to_string(), path: path.to_string(), upload: Some(upload.to_string()) }).map_err(no_note)?;
+        // (An upload in pieces keeps the note's name, to have it aborted as soon as it is given up.)
+        WATCH.with(|w| {
+            if let Some(w) = w.borrow().as_ref() {
+                (w.multipart)(&id);
+            }
+        });
+        Ok(Multipart(t))
+    }
+
+    /// `gone`: completed or aborted, nothing of it is left. Else it is tried again later.
+    pub(crate) fn ended(self, gone: bool) {
+        if gone {
+            let _ = std::fs::remove_file(&self.0.note);
+        } else {
+            ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(self.0.note.clone());
+        }
+    }
+}
+
+/// Aborts now what the note of that name tells of, before the file is sent again. No such note: it was settled.
+pub fn settle(m: &Mount, note: &str) -> Result<(), String> {
+    let at = left_dir().join(note);
+    if !at.is_file() {
+        return Ok(());
+    }
+    let left = crate::store::own_json::<Left>(&at).map_err(|_| "The server can't read its note of the send before this one.".to_string())?;
+    if let (MountKind::S3, Some(upload)) = (m.kind, &left.upload) {
+        match s3::abort(&m.s3, &left.path, upload) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&at);
+            }
+            // (A key that may never abort: the file is sent all the same. The note stays for the cleaning, and
+            // the parts for the bucket's own rule.)
+            Err(why) if why == s3::NOT_ALLOWED => {}
+            Err(why) => return Err(why),
+        }
+    }
+    Ok(())
+}
+
+static AGAIN: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// The upload that note belonged to was cancelled or given up: it is aborted now, by the cleaning thread.
+pub fn give_up(note: &str) {
+    let at = left_dir().join(note);
+    if !at.is_file() {
+        return;
+    }
+    ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(at);
+    *AGAIN.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    AGAIN.1.notify_all();
+}
+
+/// (For the cleaning thread.) Waits that long, or until something is given up.
+pub fn until_the_next_clean(most: std::time::Duration) {
+    let asked = AGAIN.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut asked = AGAIN.1.wait_timeout_while(asked, most, |asked| !*asked).unwrap_or_else(|e| e.into_inner()).0;
+    *asked = false;
+}
+
+/// (For tests: the notes of multipart uploads of one mount.)
+#[cfg(test)]
+pub fn test_uploads_noted(mount: &str) -> Vec<String> {
+    let all = std::fs::read_dir(left_dir()).into_iter().flatten().flatten();
+    all.filter(|e| crate::store::own_json::<Left>(&e.path()).is_ok_and(|l| l.mount == mount && l.upload.is_some())).map(|e| e.file_name().to_string_lossy().to_string()).collect()
+}
+
+/// (For tests: makes that note old enough for any clean-up.)
+#[cfg(test)]
+pub fn test_age(note: &str) {
+    let old = std::time::SystemTime::now() - LEFT_FOR * 2;
+    std::fs::File::options().write(true).open(left_dir().join(note)).unwrap().set_modified(old).unwrap();
 }
 
 /// (For tests: one name to try.)
@@ -491,7 +665,7 @@ fn discard(m: &Mount, path: &str) -> Result<bool, String> {
     }
 }
 
-/// Removes the temporary files that a stop or a lost connection left. `mount`: the one of that id, if it is
+/// Removes the temporary files that a stop or a lost connection left, and aborts such multipart uploads. `mount`: the one of that id, if it is
 /// still there (if not, its note goes: nothing can be reached any more). Gives how many notes are settled.
 pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
     let mut gone = 0;
@@ -511,10 +685,28 @@ pub fn clean_left(mount: impl Fn(&str) -> Option<Mount>) -> usize {
         // (One that can't be read now, for want of a key, is kept.)
         let Ok(left) = crate::store::own_json::<Left>(&note) else { continue };
         let name = left.path.rsplit('/').next().unwrap_or_default();
-        if !is_temporary(name) {
+        if left.upload.is_none() && !is_temporary(name) {
             continue;
         }
-        if mount(&left.mount).is_none_or(|m| discard(&m, &left.path) == Ok(true)) && std::fs::remove_file(&note).is_ok() {
+        let m = mount(&left.mount);
+        // (Tests share one folder of notes: another test's note is left alone.)
+        if cfg!(test) && m.is_none() {
+            continue;
+        }
+        let settled = m.is_none_or(|m| match &left.upload {
+            Some(upload) => m.kind == MountKind::S3 && s3::abort(&m.s3, &left.path, upload).is_ok(),
+            None => {
+                // (Not asked, not removed: see `Temporary::done`.)
+                let Ok(unnamed) = there(&m, &left.path) else { return false };
+                // (An upload in pieces that waits to ask after it: it never got its name. Forgotten before it
+                // is removed, as the answer to the removal may get lost.)
+                if unnamed {
+                    crate::upload_pieces::never_named(&left.mount, &left.path);
+                }
+                discard(&m, &left.path) == Ok(true)
+            }
+        });
+        if settled && std::fs::remove_file(&note).is_ok() {
             gone += 1;
         }
     }

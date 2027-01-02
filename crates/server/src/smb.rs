@@ -231,8 +231,8 @@ pub fn download(t: &Target, path: &str, to: &Path) -> Result<u64, String> {
 /// Sends a local file to the share under the temporary name `temp`, then renames it to the first name of `next`
 /// that is free; the server refuses a name that is there, in one step with the rename. None: none was free.
 /// When it fails, what was written under `temp` may stay (a lost connection can't remove it): the caller does.
-pub fn upload(t: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Option<Candidate>) -> Result<Option<String>, String> {
-    let temp = item_path(t, temp)?;
+pub fn upload(t: &Target, from: &Path, temp_path: &str, next: &mut dyn FnMut() -> Option<Candidate>) -> Result<Option<String>, String> {
+    let temp = item_path(t, temp_path)?;
     let mut local = fs::File::open(from).ok().filter(|f| f.metadata().map(|m| m.is_file()).unwrap_or(false)).ok_or_else(|| CANT_READ.to_string())?;
     let c = Conn::open(t)?;
     let no = "The SMB server did not take the file. You may not be allowed to put files there.";
@@ -244,6 +244,7 @@ pub fn upload(t: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Opt
     let sent = (|| {
         let mut buffer = vec![0u8; BLOCK];
         let mut bytes = 0u64;
+        crate::remote::from_the_start();
         loop {
             let count = match local.read(&mut buffer) {
                 Ok(0) => break,
@@ -260,6 +261,7 @@ pub fn upload(t: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Opt
                 done += n;
             }
             bytes += count as u64;
+            crate::remote::went(count as u64);
         }
         while let Some(candidate) = next() {
             let item = item_path(t, &candidate.path)?;
@@ -268,6 +270,7 @@ pub fn upload(t: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Opt
             if c.there(&item)? || other.map(|o| c.there(&o)).transpose()? == Some(true) {
                 continue;
             }
+            crate::remote::naming(temp_path, &candidate.path);
             match file.set_info(FileRenameInformation { replace_if_exists: false.into(), root_directory: 0, file_name: item.as_str().into() }) {
                 Ok(()) => return Ok(Some(candidate.shown)),
                 Err(e) if status_of(&e) == Some(NAME_COLLISION) => {}
@@ -284,6 +287,12 @@ pub fn upload(t: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Opt
 /// Whether the temporary file has gone to `item`, asked over a new connection.
 fn renamed(t: &Target, temp: &str, item: &str) -> bool {
     Conn::open(t).is_ok_and(|c| c.there(temp) == Ok(false) && c.there(item) == Ok(true))
+}
+
+/// Whether there is a file or folder of that path; false also where its folder is gone.
+pub fn there(t: &Target, path: &str) -> Result<bool, String> {
+    let item = item_path(t, path)?;
+    Conn::open(t)?.there(&item)
 }
 
 /// Removes what a send left under a temporary name. True: nothing is there (any more); false: the server won't

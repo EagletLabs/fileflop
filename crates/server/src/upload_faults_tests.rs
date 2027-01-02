@@ -141,13 +141,109 @@ pub(crate) fn uploads_hold(port: u16, session: &str, member: &str) {
     assert_eq!(ask(port, "POST", &remote("other.txt", &o), &riley, b"there").0, 409);
     assert_eq!(store.objects.lock().unwrap().keys().collect::<Vec<_>>(), ["r.txt"]);
 
+    // ── Onto storage outside, in pieces: held here, then passed on ──
+    let ftp = crate::ftp::tests::StandIn::start();
+    let add = format!(r#"{{"AddMount":{{"name":"Pieces server","kind":"Ftp","folder":"","nfs_source":"","ftp_host":"127.0.0.1","ftp_port":"{}","ftp_user":"{}","ftp_password":"{}","ftp_dir":"","writable":true,"everyone":true}}}}"#, ftp.port(), crate::ftp::tests::StandIn::USER, crate::ftp::tests::StandIn::PASSWORD);
+    assert_eq!(ask(port, "POST", "/api/admin", &admin_json, add.as_bytes()).0, 200);
+    let state: serde_json::Value = serde_json::from_slice(&ask(port, "GET", "/api/state", &[("Cookie", member)], b"").2).unwrap();
+    let server = id_of(&state, "Pieces server").expect("the mount");
+    let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let begin = |mount: &str, name: &str, size: usize| ask(port, "POST", &format!("/api/upload/start?mount={mount}&path=&name={name}&size={size}&changed=7"), &riley, b"");
+    let held = |b: &[u8]| serde_json::from_slice::<fileflop_shared::pieces::Held>(b).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(b)));
+    // Asked until it isn't on its way any more.
+    let finished = |id: &str| loop {
+        let (status, _, b) = ask(port, "POST", &format!("/api/upload/finish?id={id}"), &riley, b"");
+        if status != 202 {
+            return (status, String::from_utf8_lossy(&b).to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let send_all = |mount: &str, name: &str| {
+        let id = held(&begin(mount, name, body.len()).2).id;
+        for at in [0, 100_000] {
+            let end = if at == 0 { 100_000 } else { body.len() };
+            assert_eq!(ask(port, "POST", &format!("/api/upload/piece?id={id}&at={at}"), &riley, &body[at..end]).0, 200);
+            // (Gone and back: what is there is said, and it goes on from it.)
+            assert_eq!(held(&begin(mount, name, body.len()).2).have, end as u64);
+        }
+        id
+    };
+    for (mount, name) in [(&server, "big.bin"), (&mount, "big.bin")] {
+        let id = send_all(mount, name);
+        let (status, said) = finished(&id);
+        assert!(status == 200 && said.contains("Sent \\\"big.bin"), "{status} {said}");
+        // The answer was lost: the same one, and no second file.
+        assert_eq!(finished(&id), (200, said));
+        // The same name again: kept beside it.
+        let (status, said) = finished(&send_all(mount, name));
+        assert!(status == 200 && said.contains("big (2).bin"), "{status} {said}");
+    }
+    assert_eq!(std::fs::read(ftp.dir().join("big.bin")).unwrap(), body);
+    assert_eq!(std::fs::read(ftp.dir().join("big (2).bin")).unwrap(), body);
+    assert_eq!(std::fs::read_dir(ftp.dir()).unwrap().count(), 2, "no temporary file stays");
+    assert_eq!(store.objects.lock().unwrap().get("big.bin"), Some(&body));
+    // Stopped as the file got its name, before the answer was noted: looked up, not sent twice.
+    let id = send_all(&server, "named.bin");
+    std::fs::write(ftp.dir().join("named.bin"), &body).unwrap();
+    crate::upload_pieces::test_naming(&id, "fileflop-unfinished-gone.part", "named.bin");
+    let (status, said) = finished(&id);
+    assert!(status == 200 && said.contains("Sent \\\"named.bin"), "{status} {said}");
+    assert!(!ftp.dir().join("named (2).bin").exists());
+    // A bucket that completes an upload in parts and whose answer is lost: looked up, not sent twice.
+    let large = vec![b'L'; 17 * 1024 * 1024];
+    let id = held(&begin(&mount, "lost.bin", large.len()).2).id;
+    for (i, part) in large.chunks(8 * 1024 * 1024).enumerate() {
+        assert_eq!(ask(port, "POST", &format!("/api/upload/piece?id={id}&at={}", i * 8 * 1024 * 1024), &riley, part).0, 200);
+    }
+    store.lose_complete.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, said) = finished(&id);
+    assert_eq!(status, 500, "{said}");
+    let (status, said) = finished(&id);
+    assert!(status == 200 && said.contains("Sent \\\"lost.bin"), "{status} {said}");
+    assert_eq!(store.objects.lock().unwrap().keys().filter(|k| k.starts_with("lost")).collect::<Vec<_>>(), ["lost.bin"]);
+    assert!(store.unfinished.lock().unwrap().is_empty());
+    // A storage that says no: said, the pieces stay, and it is tried again from them.
+    std::fs::create_dir(ftp.dir().join("sub")).unwrap();
+    let id = held(&ask(port, "POST", &format!("/api/upload/start?mount={server}&path=nowhere&name=x.bin&size=3&changed=7"), &riley, b"").2).id;
+    assert_eq!(ask(port, "POST", &format!("/api/upload/piece?id={id}&at=0"), &riley, b"abc").0, 200);
+    let (status, said) = finished(&id);
+    assert_eq!(status, 500, "{said}");
+    std::fs::create_dir(ftp.dir().join("nowhere")).unwrap();
+    assert_eq!(finished(&id).0, 200);
+    assert_eq!(std::fs::read(ftp.dir().join("nowhere").join("x.bin")).unwrap(), b"abc");
+    // A storage that takes its time: `finish` says how far it is and goes on by itself; Cancel and a page that
+    // comes back meanwhile don't send it a second time.
+    let slow = crate::ftp::tests::StandIn::slow(Duration::from_secs(3));
+    let add = format!(r#"{{"AddMount":{{"name":"Slow server","kind":"Ftp","folder":"","nfs_source":"","ftp_host":"127.0.0.1","ftp_port":"{}","ftp_user":"{}","ftp_password":"{}","ftp_dir":"","writable":true,"everyone":true}}}}"#, slow.port(), crate::ftp::tests::StandIn::USER, crate::ftp::tests::StandIn::PASSWORD);
+    assert_eq!(ask(port, "POST", "/api/admin", &admin_json, add.as_bytes()).0, 200);
+    let state: serde_json::Value = serde_json::from_slice(&ask(port, "GET", "/api/state", &[("Cookie", member)], b"").2).unwrap();
+    let away = id_of(&state, "Slow server").expect("the mount");
+    let id = send_all(&away, "late.bin");
+    let (status, _, b) = ask(port, "POST", &format!("/api/upload/finish?id={id}"), &riley, b"");
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&b));
+    let passing: fileflop_shared::pieces::Passing = serde_json::from_slice(&b).unwrap();
+    assert_eq!(passing.size, body.len() as u64);
+    assert_eq!(ask(port, "POST", &format!("/api/upload/drop?id={id}"), &riley, b"").0, 503);
+    let again = held(&begin(&away, "late.bin", body.len()).2);
+    assert_eq!((again.id.as_str(), again.have), (id.as_str(), body.len() as u64));
+    std::thread::sleep(Duration::from_secs(5));
+    // (Nobody asked meanwhile: it arrived all the same, once.)
+    assert_eq!(std::fs::read(slow.dir().join("late.bin")).unwrap(), body);
+    let (status, said) = finished(&id);
+    assert!(status == 200 && said.contains("late.bin"), "{status} {said}");
+    assert_eq!(std::fs::read_dir(slow.dir()).unwrap().count(), 1);
+
+    // Not another's, and not a storage that isn't theirs.
+    assert_eq!(begin("nowhere", "a.bin", 3).0, 404);
+    assert_eq!(ask(port, "POST", &format!("/api/upload/start?root={}{server}&dir=&name=a.bin&size=3", "mount:"), &riley, b"").0, 404);
+
     // ── Only so many answers are kept for a person ──
     let numbered = |i: usize| format!("{i:022}");
     for i in 0..crate::upload_pieces::RECEIPTS_EACH + 5 {
         assert_eq!(ask(port, "POST", &once(&format!("many-{i}.txt"), &numbered(i)), &riley, b"x").0, 200);
     }
     // (Young ones are all kept; once they are older, only so many.)
-    let count = || std::fs::read_dir(crate::store::parts_dir().join(".completed")).unwrap().count();
+    let count = || std::fs::read_dir(crate::store::parts_dir().join(".completed")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("-once-")).count();
     assert!(count() > crate::upload_pieces::RECEIPTS_EACH, "{}", count());
     std::thread::sleep(crate::upload_pieces::KEPT_ANYWAY);
     assert_eq!(ask(port, "POST", &once("many-last.txt", &numbered(999)), &riley, b"x").0, 200);

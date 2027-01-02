@@ -16,11 +16,12 @@ use crate::accounts::User;
 use crate::api::{self, bad, gone, reply};
 use crate::http::{self, problem, Answer, App};
 use fileflop_shared::api::OpResult;
-use fileflop_shared::pieces::Held;
+use fileflop_shared::pieces::{Held, Passing};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tiny_http::Request;
@@ -43,8 +44,14 @@ const SEALING_LEFT: Duration = Duration::from_secs(10 * 60);
 
 const TOO_MUCH: &str = "That is more than the size the upload started with.";
 const STILL_COMING: &str = "The last piece of that file is still arriving. Try again in a moment.";
+const CHANGED: &str = "Encryption settings changed. Restart the upload.";
 const STILL_FINISHING: &str = "That file is still being put in place. Try again in a moment.";
 const NO_DISK: &str = "The server's disk has no room for that.";
+const NO_DISK_KEPT: &str = "The server's disk has no room for that. What was sent is kept.";
+
+/// An unfinished upload keeps the room it still needs from others while something happens with it: this long
+/// after its last piece. One left alone doesn't hold the disk for the days it is kept; it asks again when it goes on.
+const ACTIVE: Duration = Duration::from_secs(10 * 60);
 
 /// The note kept beside the bytes of an unfinished upload.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -73,6 +80,18 @@ struct Note {
     digest: String,
     #[serde(default)]
     sealed: bool,
+    /// Onto external storage: the temporary name (in a bucket: the mark the object carries) and the name a send
+    /// asked for last, so that one stopped in between is looked up rather than sent twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    naming: Option<(String, String)>,
+    /// Into a bucket: the note (remote.rs) of the multipart upload a send started, to abort it when this is
+    /// given up or sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    multipart: Option<String>,
+    /// Paths under which a send straight to them that was stopped may have left part of this file. Nothing there
+    /// is ever removed or taken for ours by a later try: the person is told.
+    #[serde(default)]
+    half: Vec<String>,
 }
 
 /// What `start` is asked: where, what, how big.
@@ -86,7 +105,12 @@ pub(crate) struct Ask {
     pub changed: u64,
     pub no_notes: bool,
     pub digest: String,
+    /// The tab that asks.
+    pub page: String,
 }
+
+/// In `Note.root`: the upload goes onto this external storage, into the folder `dir` of it.
+pub(crate) const ONTO: &str = "mount:";
 
 // ───────────────────────── where they are kept ─────────────────────────
 
@@ -143,7 +167,15 @@ fn all_of(dir: &Path) -> Vec<(String, Note)> {
 mod reservations;
 use reservations::held_for;
 
+/// An upload that goes away takes the multipart upload it may have left in a bucket with it.
+fn give_up_multipart(dir: &Path, id: &str) {
+    if let Some(note) = read_note(dir, id).and_then(|n| n.multipart) {
+        crate::remote::give_up(&note);
+    }
+}
+
 fn remove(dir: &Path, id: &str) {
+    give_up_multipart(dir, id);
     let _ = std::fs::remove_file(dir.join(id));
     let _ = std::fs::remove_dir_all(dir.join(id));
     let _ = std::fs::remove_file(note_path(dir, id));
@@ -460,18 +492,387 @@ fn write_unforced(path: &Path, ack: &Receipt) -> bool {
 
 // ───────────────────────── room ─────────────────────────
 
-/// Refuses when `adding` more bytes (with what the person holds in other unfinished uploads into the same place)
-/// don't fit in the place's quota, or on the disk of the parts folder.
-fn room_for(app: &App, p: &api::Place, others: u64, total: u64, adding: u64) -> Result<(), Answer> {
+/// Refuses when a file of `total` bytes (with what the person holds in other unfinished uploads into the same
+/// place) doesn't fit in the place's quota.
+fn room_for(app: &App, p: &api::Place, others: u64, total: u64) -> Result<(), Answer> {
     if let Some((left, limit)) = api::room_for_upload(app, p, Some(total.saturating_add(others)))? {
         if total.saturating_add(others) > left {
             return Err(api::no_room(p, left.saturating_sub(others), limit));
         }
     }
-    if crate::store::disk_of(&crate::store::parts_dir()).is_some_and(|d| adding > d.free) {
+    Ok(())
+}
+
+// The disk of the parts folder: every upload in pieces waits there, whoever it is from and wherever it goes.
+
+#[cfg(test)]
+thread_local! {
+    /// (Free and total bytes a test says its disk has.)
+    pub(crate) static DISK: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+fn parts_disk() -> Option<fileflop_shared::api::Disk> {
+    // (Before the first upload the parts folder isn't made yet: the data folder's disk is asked.)
+    let disk = crate::store::disk_of(&crate::store::parts_dir()).or_else(|| crate::store::disk_of(&crate::store::data_dir()));
+    // (How full the machine that runs the tests is says nothing of them: where there is a disk to ask, a test
+    // sees the numbers it names, else those of a huge one.)
+    #[cfg(test)]
+    let disk = disk.map(|_| {
+        let (free, total) = DISK.get().unwrap_or((1 << 50, 1 << 51));
+        fileflop_shared::api::Disk { free, total }
+    });
+    disk
+}
+
+/// How much of the disk uploads in pieces never take, so that the settings, the small files and the notes
+/// still have room: 5 %, at least 2 GB and at most 10 GB (a big disk that is mostly full still takes files),
+/// and never more than a tenth of a small disk.
+fn kept_free(total: u64) -> u64 {
+    (total / 20).clamp(2 << 30, 10 << 30).min(total / 10)
+}
+
+/// What an upload still needs of the disk: the bytes to come, and for encrypted storage the one sealed file
+/// its pieces are put together into (what of that is written is taken already).
+fn need(dir: &Path, id: &str, size: u64, sealed: bool) -> u64 {
+    let to_come = size.saturating_sub(have_of(dir, id).unwrap_or(0));
+    let written = std::fs::metadata(dir.join(format!("{id}.sealing"))).map_or(0, |m| m.len());
+    to_come.saturating_add(if sealed { size.saturating_sub(written) } else { 0 })
+}
+
+/// Something happens with it: a piece is coming, it is being passed on, or one came not long ago.
+fn in_use(dir: &Path, id: &str) -> bool {
+    let key = format!("{}/{id}", dir.file_name().unwrap_or_default().to_string_lossy());
+    let lately = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok().is_some_and(|t| t.elapsed().unwrap_or_default() < ACTIVE);
+    busy(&key) || passing(&key) || lately(dir.join(id)) || lately(note_path(dir, id))
+}
+
+/// What the unfinished uploads of everyone, but `except`, still need.
+fn claimed(except: Option<(&Path, &str)>) -> u64 {
+    let mut sum = 0u64;
+    for person in std::fs::read_dir(crate::store::parts_dir()).into_iter().flatten().flatten() {
+        let name = person.file_name();
+        if name == ".completed" || name == crate::remote::SENDING_DIR {
+            continue;
+        }
+        let dir = person.path();
+        for (id, note) in all_of(&dir) {
+            if except != Some((dir.as_path(), id.as_str())) && in_use(&dir, &id) {
+                sum = sum.saturating_add(need(&dir, &id, note.size, note.sealed));
+            }
+        }
+    }
+    sum
+}
+
+/// Refuses an upload that needs `needed` more bytes when the disk can't hold them beside what everyone else's
+/// unfinished uploads still need.
+fn admit(needed: u64, except: Option<(&Path, &str)>) -> Result<(), Answer> {
+    if needed > 0 && parts_disk().is_some_and(|d| needed.saturating_add(claimed(except)).saturating_add(kept_free(d.total)) > d.free) {
         return Err(problem(507, NO_DISK));
     }
     Ok(())
+}
+
+/// Refuses `coming` more bytes when they would eat into what is kept free.
+fn keeps_free(coming: u64) -> Result<(), Answer> {
+    if parts_disk().is_some_and(|d| coming.saturating_add(kept_free(d.total)) > d.free) {
+        return Err(problem(507, NO_DISK));
+    }
+    Ok(())
+}
+
+/// A failure to write, in words: a full disk is said as one, not as the system says it.
+fn not_written(e: impl std::fmt::Display) -> Answer {
+    let said = e.to_string();
+    if said.contains("(os error 28)") {
+        return problem(507, NO_DISK);
+    }
+    problem(500, &format!("The server has no room to work: {said}"))
+}
+
+/// Where an upload in pieces goes, checked as an upload there is.
+enum Spot {
+    /// A place of Fileflop's own, and the folder in it.
+    Local(api::Place, PathBuf),
+    /// External storage, and the name asked for on it.
+    Remote(crate::accounts::Mount, String),
+}
+
+impl Spot {
+    fn of(app: &App, user: &User, root: &str, dir: &str, name: &str) -> Result<Spot, Answer> {
+        match root.strip_prefix(ONTO) {
+            Some(id) => api::remote_target(app, user, id, name).map(|(m, name)| Spot::Remote(m, name)),
+            None => api::upload_target(app, user, root, dir, name).map(|(p, top)| Spot::Local(p, top)),
+        }
+    }
+
+    /// `room_for` the place; external storage has no quota.
+    fn room(&self, app: &App, others: u64, total: u64) -> Result<(), Answer> {
+        match self {
+            Spot::Local(p, _) => room_for(app, p, others, total),
+            Spot::Remote(..) => Ok(()),
+        }
+    }
+}
+
+// ───────────────────────── passing on to external storage ─────────────────────────
+
+/// One file on its way from here to external storage.
+struct Job {
+    passed: Arc<AtomicU64>,
+    size: u64,
+    /// How it ended; None: it is on its way.
+    end: Mutex<Option<Result<OpResult, String>>>,
+}
+
+static JOBS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Job>>>> = std::sync::LazyLock::new(Default::default);
+
+/// How long a `finish` waits for the send to end before it answers how far it is.
+const WAITED: Duration = Duration::from_millis(500);
+
+fn job(key: &str) -> Option<Arc<Job>> {
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned()
+}
+
+fn passing(key: &str) -> bool {
+    job(key).is_some_and(|j| j.end.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+}
+
+fn forget_failed(key: &str) {
+    if job(key).is_some_and(|j| matches!(*j.end.lock().unwrap_or_else(|e| e.into_inner()), Some(Err(_)))) {
+        JOBS.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    }
+}
+
+/// What to answer a `finish` of a file that is being passed on, or was; None: none is. An end is told once.
+fn heard_of(key: &str) -> Option<Result<Ended, Answer>> {
+    let job = job(key)?;
+    let end = job.end.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(end) = end else {
+        let passed = job.passed.load(Ordering::Relaxed).min(job.size);
+        return Some(Ok(Ended::Passing(Passing { passed, size: job.size })));
+    };
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    // (500, not 502: the page waits and asks again on 502, which a proxy says, not on the storage's no.)
+    Some(end.map(Ended::Done).map_err(|why| problem(500, &why)))
+}
+
+/// Starts sending the whole file, which is here, to the storage, on a thread of its own: it goes on when the
+/// page that asked is gone. The pieces stay until it has arrived, so that a send that failed, or was stopped
+/// with the server, is made again from here.
+fn pass_on(user: &User, id: &str, m: crate::accounts::Mount, name: String, note: Note, key_for_it: Option<crate::sealed::Key>, turn: Turn) -> Result<Ended, Answer> {
+    let k = key(user, id);
+    let job = Arc::new(Job { passed: Default::default(), size: note.size, end: Mutex::new(None) });
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).insert(k.clone(), job.clone());
+    let (user, id, its, running) = (user.clone(), id.to_string(), k.clone(), job.clone());
+    // (A test's data folder is its thread's.)
+    #[cfg(test)]
+    let root = crate::store::TEST_ROOT.with(|r| r.borrow().clone());
+    let spawned = std::thread::Builder::new().name("fileflop-pass-on".into()).spawn(move || {
+        #[cfg(test)]
+        crate::store::TEST_ROOT.with(|r| *r.borrow_mut() = root);
+        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send_on(&user, &id, &m, &name, note, key_for_it.as_ref(), &turn, running.passed.clone())));
+        crate::remote::unwatch();
+        let end = end.unwrap_or_else(|_| Err("It couldn't be passed on to the storage.".into()));
+        *running.end.lock().unwrap_or_else(|e| e.into_inner()) = Some(end);
+        drop(turn);
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&its);
+    });
+    if let Err(e) = spawned {
+        JOBS.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
+        return Err(problem(500, &format!("The server has no room to work: {e}")));
+    }
+    let from = Instant::now();
+    loop {
+        match heard_of(&k) {
+            Some(Ok(Ended::Passing(_))) if from.elapsed() < WAITED => std::thread::sleep(Duration::from_millis(20)),
+            Some(ended) => return ended,
+            // (Another asked in between and was told the end.)
+            None => return Ok(Ended::Passing(Passing { passed: 0, size: job.size })),
+        }
+    }
+}
+
+/// On the thread of a pass-on: the pieces put together and checked, then sent as a file sent whole is.
+fn send_on(user: &User, id: &str, m: &crate::accounts::Mount, name: &str, mut note: Note, own_key: Option<&crate::sealed::Key>, turn: &Turn, passed: Arc<AtomicU64>) -> Result<OpResult, String> {
+    let dir = person_dir(user).map_err(sentence)?;
+    let (k, receipt) = (key(user, id), format!("{}-{id}", user.id));
+    let part = dir.join(id);
+    let sealing = dir.join(format!("{id}.sealing"));
+    if note.sealed || !note.digest.is_empty() {
+        if let Err(e) = verify(&part, &sealing, &part, own_key, turn, &note) {
+            if e.status_code().0 == 422 {
+                crate::performance::VERIFY_ERRORS.fetch_add(1, Ordering::Relaxed);
+                remove(&dir, id);
+            } else {
+                let _ = std::fs::remove_file(&sealing);
+            }
+            return Err(sentence(e));
+        }
+    }
+    let source = if note.sealed { sealing.clone() } else { part };
+    let stored = source.metadata().map(|about| about.len()).map_err(|_| "The server has no room to work.".to_string())?;
+    let done = |shown: &str, besides: Option<String>| {
+        let result = api::sent_out(user, m, &note.dir, shown, besides);
+        remember(&k, &receipt, &result, None);
+        remove(&dir, id);
+        result
+    };
+    // What a send before this one started in a bucket is aborted first, so that it can't complete any more.
+    if let Some(left) = &note.multipart {
+        crate::remote::settle(m, left)?;
+    }
+    // A send before this one was stopped as the file got its name: looked up, not sent again. (A storage that
+    // can't be asked ends this try, and the note stays for the next.)
+    if let Some((temp, path)) = note.naming.clone() {
+        let shown = shown_of(m, &path);
+        if temp.is_empty() {
+            // (Sent straight to its own name: what is there may be half of it, or another's file, whatever its
+            // size. It is left, and this file goes under the next free name.)
+            if !note.half.contains(&path) {
+                note.half.push(path.clone());
+            }
+        } else if crate::remote::arrived(m, &temp, &path, stored)? {
+            keep_there(m, &mut note.half);
+            return Ok(done(shown, may_be_half(m, &note.half, shown)));
+        }
+        // (It did not arrive: a file of that name and size found later is another one.)
+        if m.kind != crate::accounts::MountKind::S3 {
+            note.naming = None;
+            let _ = crate::store::write_own_json(&note_path(&dir, id), &note);
+        }
+    }
+    // (Named again only while something is there.)
+    let kept_before = note.half.len();
+    keep_there(m, &mut note.half);
+    if note.half.len() != kept_before {
+        let _ = crate::store::write_own_json(&note_path(&dir, id), &note);
+    }
+    let (at, kept) = (note_path(&dir, id), std::rc::Rc::new(std::cell::RefCell::new(note.clone())));
+    let (its_at, its, after) = (at.clone(), kept.clone(), kept.clone());
+    crate::remote::watch(crate::remote::Watch {
+        sent: passed,
+        naming: Box::new(move |temp, path| {
+            let mut kept = kept.borrow_mut();
+            // (No path: what was noted is taken back.)
+            kept.naming = (!path.is_empty()).then(|| (temp.to_string(), path.to_string()));
+            let _ = crate::store::write_own_json(&at, &*kept);
+        }),
+        multipart: Box::new(move |name| {
+            let mut kept = its.borrow_mut();
+            kept.multipart = Some(name.to_string());
+            let _ = crate::store::write_own_json(&its_at, &*kept);
+        }),
+    });
+    let sent = crate::remote::upload_noting(m, &source, &note.dir, name);
+    crate::remote::unwatch();
+    let _ = std::fs::remove_file(&sealing);
+    // A send that ended with an error, and the server can still be asked: the name it noted is forgotten unless
+    // the file is there after all. (A bucket's object carries a mark of its own, so its note can't mistake.)
+    if sent.is_err() && m.kind != crate::accounts::MountKind::S3 {
+        let mut kept = after.borrow_mut();
+        // (A send straight to the name takes its note back itself; nothing is removed here.)
+        let gone = kept.naming.as_ref().is_some_and(|(temp, path)| !temp.is_empty() && crate::remote::arrived(m, temp, path, stored) == Ok(false));
+        if gone {
+            kept.naming = None;
+            let _ = crate::store::write_own_json(&note_path(&dir, id), &*kept);
+        }
+    }
+    // (Never the name this file got: that one is all of it.)
+    let half = may_be_half(m, &note.half, sent.as_ref().map_or("", |(shown, _)| shown));
+    let with_half = |words: String| match &half {
+        Some(half) => format!("{words} {half}"),
+        None => words,
+    };
+    match sent {
+        Ok((shown, besides)) => Ok(done(&shown, match (besides, half.clone()) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
+        })),
+        Err(why) => Err(with_half(why)),
+    }
+}
+
+/// The name as the person knows it (a sealed file without its ending).
+fn shown_of<'a>(m: &crate::accounts::Mount, path: &'a str) -> &'a str {
+    let stored = path.rsplit('/').next().unwrap_or(path);
+    if m.sealed { crate::sealed::shown_name(stored).unwrap_or(stored) } else { stored }
+}
+
+/// What is said of names that may hold half of an upload. (The page says it in the person's language: keep in
+/// step with `HALF_THERE` there.)
+fn may_be_half(m: &crate::accounts::Mount, paths: &[String], ours: &str) -> Option<String> {
+    let names = paths.iter().map(|p| shown_of(m, p)).filter(|n| *n != ours);
+    let all: Vec<String> = names.map(|n| format!("A file \"{n}\" is there; it may be half of this upload.")).collect();
+    (!all.is_empty()).then(|| all.join(" "))
+}
+
+/// Of the paths that may hold half of an upload, those where something is still, or may be: when the storage
+/// can't be asked.
+fn keep_there(m: &crate::accounts::Mount, paths: &mut Vec<String>) {
+    paths.retain(|path| crate::remote::there(m, path) != Ok(false));
+}
+
+/// For the cleaning: the temporary file at `temp` on that storage was there and is removed, so the upload that
+/// noted it never got its name.
+pub(crate) fn never_named(mount: &str, temp: &str) {
+    let root = format!("{ONTO}{mount}");
+    for person in std::fs::read_dir(crate::store::parts_dir()).into_iter().flatten().flatten() {
+        let dir = person.path();
+        for (id, mut note) in all_of(&dir) {
+            if note.root == root && note.naming.as_ref().is_some_and(|(t, _)| t == temp) {
+                note.naming = None;
+                let _ = crate::store::write_own_json(&note_path(&dir, &id), &note);
+            }
+        }
+    }
+}
+
+/// What to tell someone who gives up an upload that may have left half a file under its name.
+pub(crate) fn left_behind(app: &App, user: &User, id: &str) -> Option<String> {
+    let dir = person_dir(user).ok()?;
+    if !valid_id(id) {
+        return None;
+    }
+    let note = read_note(&dir, id)?;
+    let mount = note.root.strip_prefix(ONTO)?;
+    let (m, _) = api::remote_target(app, user, mount, &note.name).ok()?;
+    let mut paths = note.half;
+    if let Some((temp, path)) = note.naming {
+        if temp.is_empty() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    keep_there(&m, &mut paths);
+    may_be_half(&m, &paths, "")
+}
+
+fn sentence(a: Answer) -> String {
+    let mut words = String::new();
+    let _ = a.into_reader().read_to_string(&mut words);
+    words
+}
+
+/// (For tests: as if a send into a bucket in parts had been stopped, with this note of it.)
+#[cfg(test)]
+pub(crate) fn test_multipart(id: &str, note_name: &str) {
+    for person in std::fs::read_dir(crate::store::parts_dir()).unwrap().flatten() {
+        if let Some(mut note) = read_note(&person.path(), id) {
+            note.multipart = Some(note_name.into());
+            crate::store::write_own_json(&note_path(&person.path(), id), &note).unwrap();
+        }
+    }
+}
+
+/// (For tests: as if a send had been stopped as the file got its name.)
+#[cfg(test)]
+pub(crate) fn test_naming(id: &str, temp: &str, path: &str) {
+    for person in std::fs::read_dir(crate::store::parts_dir()).unwrap().flatten() {
+        if let Some(mut note) = read_note(&person.path(), id) {
+            note.naming = Some((temp.into(), path.into()));
+            crate::store::write_own_json(&note_path(&person.path(), id), &note).unwrap();
+        }
+    }
 }
 
 // ───────────────────────── the four routes ─────────────────────────
@@ -490,7 +891,13 @@ fn number(req: &Request, name: &str) -> Result<u64, Answer> {
 
 pub fn start(req: Request, app: &App, user: &User) {
     let r = (|| {
-        let ask = Ask { digest: q(&req, "sha256"), root: q(&req, "root"), dir: q(&req, "dir"), name: q(&req, "name"), sub: q(&req, "sub"), size: number(&req, "size")?, changed: q(&req, "changed").parse().unwrap_or(0), no_notes: q(&req, "notes") == "no" };
+        // (Onto external storage the request says `mount` and `path`, as an upload sent whole there does.)
+        let mount = q(&req, "mount");
+        let (root, dir) = if mount.is_empty() { (q(&req, "root"), q(&req, "dir")) } else { (format!("{ONTO}{mount}"), q(&req, "path")) };
+        if mount.is_empty() && root.starts_with(ONTO) {
+            return Err(gone());
+        }
+        let ask = Ask { digest: q(&req, "sha256"), root, dir, name: q(&req, "name"), sub: q(&req, "sub"), size: number(&req, "size")?, changed: q(&req, "changed").parse().unwrap_or(0), no_notes: q(&req, "notes") == "no", page: http::page_of(&req) };
         if !q(&req, "into").is_empty() {
             return Err(bad("Pasted files go up in one piece."));
         }
@@ -503,42 +910,67 @@ pub fn start(req: Request, app: &App, user: &User) {
 pub(crate) fn begin(app: &App, user: &User, ask: Ask) -> Result<Held, Answer> {
     // A file of a folder uploaded: behind the switch for folders (control.rs).
     crate::control::gate(app, "upload", &ask.sub)?;
-    let (p, top) = api::upload_target(app, user, &ask.root, &ask.dir, &ask.name)?;
-    // (The folders inside are made at the finish; their names are checked now.)
-    for part in ask.sub.split('/').filter(|s| !s.trim().is_empty()) {
-        crate::ops::valid_name(part).map_err(bad)?;
-        crate::ops::allowed_at(&top.join(part.trim())).map_err(bad)?;
-    }
-    let mut shown = top.clone();
-    for part in ask.sub.split('/').filter(|s| !s.trim().is_empty()) {
-        shown.push(part.trim());
-    }
-    // Asked before anything arrives: a name that can't be there, or an encrypted place without a key.
-    let like = crate::sealed::target(&shown.join(ask.name.trim())).map_err(bad)?;
-    let sealed = crate::model::is_sealed_name(&like);
+    let spot = Spot::of(app, user, &ask.root, &ask.dir, &ask.name)?;
+    let sealed = match &spot {
+        Spot::Local(_, top) => {
+            // (The folders inside are made at the finish; their names are checked now.)
+            let mut shown = top.clone();
+            for part in ask.sub.split('/').filter(|s| !s.trim().is_empty()) {
+                crate::ops::valid_name(part).map_err(bad)?;
+                crate::ops::allowed_at(&top.join(part.trim())).map_err(bad)?;
+                shown.push(part.trim());
+            }
+            // Asked before anything arrives: a name that can't be there, or an encrypted place without a key.
+            let like = crate::sealed::target(&shown.join(ask.name.trim())).map_err(bad)?;
+            crate::model::is_sealed_name(&like)
+        }
+        Spot::Remote(m, _) => {
+            if !ask.sub.is_empty() {
+                return Err(bad("Folders can't be uploaded to external storage."));
+            }
+            if m.kind == crate::accounts::MountKind::S3 && ask.size > crate::s3::MOST {
+                return Err(problem(413, crate::s3::TOO_BIG));
+            }
+            m.encrypt
+        }
+    };
     if !ask.digest.is_empty() && (ask.digest.len() != 64 || !ask.digest.bytes().all(|c| c.is_ascii_hexdigit())) {
         return Err(bad("Invalid SHA-256 digest."));
     }
     let dir = person_dir(user)?;
+    // Arrived through another tab after this one was told it failed: this one is told that, not sent again.
+    if let Some(id) = arrived_elsewhere(user, &ask) {
+        return Ok(Held { id, have: ask.size });
+    }
+    // (One start at a time: what is let in counts for the next.)
+    static ADMITTING: Mutex<()> = Mutex::new(());
+    let _admitting = ADMITTING.lock().unwrap_or_else(|e| e.into_inner());
     let all = reservations::starting(&dir);
     let same = all.iter().find(|(_, n)| n.root == ask.root && n.dir == ask.dir && n.name == ask.name && n.sub == ask.sub && n.size == ask.size && n.changed == ask.changed && n.digest == ask.digest && n.sealed == sealed);
     if let Some((id, _)) = same {
         if let Some(have) = have_of(&dir, id) {
-            room_for(app, &p, held_for(&dir, &ask.root, id), ask.size, ask.size.saturating_sub(have))?;
+            spot.room(app, held_for(&dir, &ask.root, id), ask.size)?;
+            admit(need(&dir, id, ask.size, sealed), Some((&dir, id))).map_err(|e| if have > 0 { problem(507, NO_DISK_KEPT) } else { e })?;
+            // (It goes on: it counts again from now.)
+            let _ = std::fs::File::options().write(true).open(note_path(&dir, id)).and_then(|f| f.set_modified(SystemTime::now()));
+            // (A try to pass it on that failed and that nobody heard of is forgotten: it is tried anew.)
+            forget_failed(&key(user, id));
             if have > 0 { crate::performance::RESUMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
             return Ok(Held { id: id.clone(), have });
         }
     }
-    room_for(app, &p, held_for(&dir, &ask.root, ""), ask.size, ask.size)?;
+    spot.room(app, held_for(&dir, &ask.root, ""), ask.size)?;
+    admit(ask.size.saturating_add(if sealed { ask.size } else { 0 }), None)?;
     // At most so many at once: the oldest goes.
     let mut all = all;
+    all.retain(|(id, _)| !passing(&key(user, id)));
     all.sort_by_key(|(_, n)| n.started);
     while all.len() >= MOST_EACH {
         let (id, _) = all.remove(0);
         stop_working(&key(user, &id));
         remove(&dir, &id);
     }
-    let room = |e: std::io::Error| problem(500, &format!("The server has no room to work: {e}"));
+    let room = |e: std::io::Error| not_written(e);
     std::fs::create_dir_all(&dir).map_err(room)?;
     let id = new_id();
     if !valid_id(&id) { return Err(problem(500, "Could not allocate an upload ID.")); }
@@ -547,10 +979,10 @@ pub(crate) fn begin(app: &App, user: &User, ask: Ask) -> Result<Held, Answer> {
     } else {
         std::fs::File::create_new(dir.join(&id)).map_err(room)?;
     }
-    let note = Note { sealed, digest: ask.digest, root: ask.root, dir: ask.dir, name: ask.name, sub: ask.sub, size: ask.size, changed: ask.changed, started: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0), no_notes: ask.no_notes };
+    let note = Note { sealed, digest: ask.digest, root: ask.root, dir: ask.dir, name: ask.name, sub: ask.sub, size: ask.size, changed: ask.changed, started: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0), no_notes: ask.no_notes, naming: None, multipart: None, half: Vec::new() };
     if let Err(e) = crate::store::write_own_json(&note_path(&dir, &id), &note) {
         remove(&dir, &id);
-        return Err(problem(500, &format!("The server has no room to work: {e}")));
+        return Err(not_written(e));
     }
     Ok(Held { id, have: 0 })
 }
@@ -580,6 +1012,8 @@ pub(crate) fn add(app: &App, user: &User, id: &str, at: u64, said: Option<u64>, 
     }
     let note = read_note(&dir, id).ok_or_else(gone)?;
     crate::control::gate(app, "upload", &note.sub)?;
+    // (Asked before this piece counts it as in use.)
+    let left_alone = !in_use(&dir, id);
     let turn = Turn::take(&key(user, id), false)?;
     let have = have_of(&dir, id).ok_or_else(gone)?;
     if at != have {
@@ -590,20 +1024,42 @@ pub(crate) fn add(app: &App, user: &User, id: &str, at: u64, said: Option<u64>, 
         return Err(bad(TOO_MUCH));
     }
     // Still the person's place, and still allowed (an admin may have taken the right away meanwhile).
-    let (p, top) = api::upload_target(app, user, &note.root, &note.dir, &note.name)?;
-    let like = crate::sealed::target(&top.join(note.name.trim())).map_err(bad)?;
-    if crate::model::is_sealed_name(&like) != note.sealed {
-        return Err(problem(422, "Encryption settings changed. Restart the upload."));
+    let spot = Spot::of(app, user, &note.root, &note.dir, &note.name)?;
+    // (Pieces of a file for encrypting storage wait sealed, each under the server's key.)
+    let (like, own_key) = match &spot {
+        Spot::Local(_, top) => {
+            let like = crate::sealed::target(&top.join(note.name.trim())).map_err(bad)?;
+            (like, None)
+        }
+        Spot::Remote(m, _) => (dir.join(id), if m.encrypt { Some(app.keys.for_sealing().map_err(|e| problem(409, e))?) } else { None }),
+    };
+    let sealed = match &spot {
+        Spot::Local(..) => crate::model::is_sealed_name(&like),
+        Spot::Remote(m, _) => m.encrypt,
+    };
+    if sealed != note.sealed {
+        return Err(problem(422, CHANGED));
     }
     let coming = said.unwrap_or(left);
     let total = have.saturating_add(coming);
-    let _piece = reservations::reserve(&dir, &note.root, id, total, &turn, |others| room_for(app, &p, others, total, coming))?;
-    let room = |e: std::io::Error| problem(500, &format!("The server has no room to work: {e}"));
+    let _piece = reservations::reserve(&dir, &note.root, id, total, &turn, |others| {
+        spot.room(app, others, total)?;
+        // (One left alone a while held no room meanwhile: it is let in again only if all of it still fits.)
+        if !left_alone {
+            return keeps_free(coming);
+        }
+        admit(need(&dir, id, note.size, note.sealed), Some((&dir, id))).map_err(|e| if have > 0 { problem(507, NO_DISK_KEPT) } else { e })
+    })?;
+    let room = |e: std::io::Error| not_written(e);
     if note.sealed {
         let folder = dir.join(id);
         let tmp = folder.join(format!("pending-{}", turn.turn));
         let result = (|| {
-            let mut out = crate::sealed::create(&tmp, &like).map_err(|e| problem(500, &e))?;
+            let mut out = match own_key {
+                Some(key) => crate::sealed::create_under(&tmp, key),
+                None => crate::sealed::create(&tmp, &like),
+            }
+            .map_err(not_written)?;
             let mut take = body.take(coming.saturating_add(1));
             let mut buffer = vec![0; 256 * 1024];
             let mut got = 0;
@@ -620,7 +1076,7 @@ pub(crate) fn add(app: &App, user: &User, id: &str, at: u64, said: Option<u64>, 
             let mut committed = Ok(());
             if !turn.while_mine(|| {
                 committed = std::fs::rename(&tmp, folder.join(at.to_string())).map_err(room)
-                    .and_then(|_| crate::store::write_own_json(&folder.join("offset"), &(at + got)).map_err(|e| problem(500, &e)));
+                    .and_then(|_| crate::store::write_own_json(&folder.join("offset"), &(at + got)).map_err(not_written));
             }) { return Err(gone()); }
             committed?;
             Ok(Held { id: id.into(), have: at + got })
@@ -673,14 +1129,99 @@ pub(crate) fn add(app: &App, user: &User, id: &str, at: u64, said: Option<u64>, 
 
 pub fn finish(req: Request, app: &App, user: &User) {
     let page = http::page_of(&req);
-    let r = end(app, user, &q(&req, "id"), &page);
-    reply(req, r);
+    match ended(app, user, &q(&req, "id"), &page) {
+        Ok(Ended::Done(result)) => reply(req, Ok(result)),
+        Ok(Ended::Passing(passing)) => crate::http::respond(req, http::json(&passing).with_status_code(202)),
+        Err(a) => crate::http::respond(req, a),
+    }
+}
+
+/// (For tests: `ended` of a place of Fileflop's own, which is done at once.)
+#[cfg(test)]
+pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResult, Answer> {
+    match ended(app, user, id, page)? {
+        Ended::Done(result) => Ok(result),
+        Ended::Passing(_) => Err(problem(500, "still being passed on")),
+    }
+}
+
+/// What came of asking for a finish.
+pub(crate) enum Ended {
+    Done(OpResult),
+    /// External storage: the file is on its way there. Asked again, it says how far that is, and then the end.
+    Passing(Passing),
 }
 
 /// Puts the whole file in place, as an upload is: the same checks again (the place, the right, the folder after
 /// links, the name), a free name when the name is taken, encrypted where the place is, the quota, the news, the
 /// log and the authors.
-pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResult, Answer> {
+pub(crate) fn ended(app: &App, user: &User, id: &str, page: &str) -> Result<Ended, Answer> {
+    let end = end_of(app, user, id, page);
+    match &end {
+        Err(a) if a.status_code().0 >= 500 => told_failed(user, id, page),
+        Ok(Ended::Done(_)) => told_done(user, id, page),
+        _ => {}
+    }
+    end
+}
+
+/// An upload a tab was told had failed: which file it is, and the tabs told so.
+struct Told {
+    file: (String, String, String, String, String, u64, u64, String),
+    id: String,
+    pages: HashSet<String>,
+    arrived: bool,
+    at: Instant,
+}
+
+static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
+
+fn told() -> std::sync::MutexGuard<'static, Vec<Told>> {
+    let mut all = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|t| t.at.elapsed() < REMEMBERED);
+    all
+}
+
+fn told_failed(user: &User, id: &str, page: &str) {
+    let Some(n) = person_dir(user).ok().and_then(|dir| read_note(&dir, id)) else { return };
+    let mut all = told();
+    match all.iter_mut().find(|t| t.id == id) {
+        Some(t) => {
+            t.pages.insert(page.into());
+        }
+        None => {
+            if all.len() >= 200 {
+                all.remove(0);
+            }
+            let file = (user.id.clone(), n.root, n.dir, n.name, n.sub, n.size, n.changed, n.digest);
+            all.push(Told { file, id: id.into(), pages: HashSet::from([page.to_string()]), arrived: false, at: Instant::now() });
+        }
+    }
+}
+
+fn told_done(user: &User, id: &str, page: &str) {
+    let mut all = told();
+    if let Some(t) = all.iter_mut().find(|t| t.id == id && t.file.0 == user.id) {
+        t.pages.remove(page);
+        t.arrived = true;
+    }
+    all.retain(|t| !t.pages.is_empty());
+}
+
+/// The id of the upload of this very file that arrived without this tab hearing of it. Said once.
+fn arrived_elsewhere(user: &User, ask: &Ask) -> Option<String> {
+    let mut all = told();
+    let t = all.iter_mut().find(|t| {
+        let f = &t.file;
+        t.arrived && t.pages.contains(&ask.page) && (&f.0, &f.1, &f.2, &f.3, &f.4, f.5, f.6, &f.7) == (&user.id, &ask.root, &ask.dir, &ask.name, &ask.sub, ask.size, ask.changed, &ask.digest)
+    })?;
+    t.pages.remove(&ask.page);
+    let id = t.id.clone();
+    all.retain(|t| !t.pages.is_empty());
+    Some(id)
+}
+
+fn end_of(app: &App, user: &User, id: &str, page: &str) -> Result<Ended, Answer> {
     let dir = person_dir(user)?;
     if !valid_id(id) {
         return Err(gone());
@@ -689,7 +1230,11 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     // Asked again after its answer was lost: the same answer, never the file twice.
     let receipt = format!("{}-{id}", user.id);
     if let Some(r) = remembered(&k, &receipt)? {
-        return Ok(r.result);
+        JOBS.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
+        return Ok(Ended::Done(r.result));
+    }
+    if let Some(ended) = heard_of(&k) {
+        return ended;
     }
     let note = read_note(&dir, id).ok_or_else(gone)?;
     let turn = Turn::take(&k, true)?;
@@ -699,7 +1244,16 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
         return Err(held_answer(409, &Held { id: id.into(), have }));
     }
     crate::control::gate(app, "upload", &note.sub)?;
-    let (p, top) = api::upload_target(app, user, &note.root, &note.dir, &note.name)?;
+    let (p, top) = match Spot::of(app, user, &note.root, &note.dir, &note.name)? {
+        Spot::Local(p, top) => (p, top),
+        Spot::Remote(m, name) => {
+            if m.encrypt != note.sealed {
+                return Err(problem(422, CHANGED));
+            }
+            let key = if m.encrypt { Some(app.keys.for_sealing().map_err(|e| problem(409, e))?.clone()) } else { None };
+            return pass_on(user, id, m, name, note, key, turn);
+        }
+    };
     // Taken for as long as the file is put together: nothing else gets this room meanwhile.
     let taken = api::take_room(app, &p, &dir.join(id).to_string_lossy(), note.size, held_for(&dir, &note.root, id))?;
     if let Some(t) = &taken {
@@ -710,11 +1264,11 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
     let like = crate::sealed::target(&into.join(name)).map_err(bad)?;
     let part = dir.join(id);
     if note.sealed != crate::model::is_sealed_name(&like) {
-        return Err(problem(422, "Encryption settings changed. Restart the upload."));
+        return Err(problem(422, CHANGED));
     }
     let sealing = dir.join(format!("{id}.sealing"));
     if note.sealed || !note.digest.is_empty() {
-        if let Err(e) = verify(&part, &sealing, &like, &turn, &note) {
+        if let Err(e) = verify(&part, &sealing, &like, None, &turn, &note) {
             if e.status_code().0 == 422 {
                 crate::performance::VERIFY_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 remove(&dir, id);
@@ -726,23 +1280,27 @@ pub(crate) fn end(app: &App, user: &User, id: &str, page: &str) -> Result<OpResu
         }
     }
     let source = if note.sealed { &sealing } else { &part };
-    let made = crate::ops::place_written(source, &into, name).map_err(|e| problem(500, &e))?;
+    let made = crate::ops::place_written(source, &into, name).map_err(not_written)?;
     api::came_into(&p, taken, note.size);
     let result = api::uploaded(app, user, page, &p, &into, &made, made_in, !note.no_notes);
     remember(&k, &receipt, &result, None);
     remove(&dir, id);
     drop(turn);
     SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
-    Ok(result)
+    Ok(Ended::Done(result))
 }
 
 /// Check the plaintext digest as we assemble sealed pieces, or read the plain upload once.
-fn verify(part: &Path, sealing: &Path, like: &Path, turn: &Turn, note: &Note) -> Result<(), Answer> {
+fn verify(part: &Path, sealing: &Path, like: &Path, own_key: Option<&crate::sealed::Key>, turn: &Turn, note: &Note) -> Result<(), Answer> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut out = if note.sealed {
-        if crate::store::disk_of(part).is_some_and(|d| note.size > d.free) { return Err(problem(507, NO_DISK)); }
-        Some(crate::sealed::create(sealing, like).map_err(|e| problem(500, &e))?)
+        keeps_free(note.size)?;
+        Some(match own_key {
+            Some(key) => crate::sealed::create_under(sealing, key),
+            None => crate::sealed::create(sealing, like),
+        }
+        .map_err(not_written)?)
     } else { None };
     let mut buf = vec![0; 256 * 1024];
     let mut at = 0;
@@ -769,19 +1327,25 @@ fn verify(part: &Path, sealing: &Path, like: &Path, turn: &Turn, note: &Note) ->
             at += n as u64;
             if at > note.size { return Err(damaged()); }
             if !note.digest.is_empty() { hash.update(&buf[..n]); }
-            if let Some(w) = &mut out { w.write_all(&buf[..n]).map_err(|e| problem(500, &e.to_string()))?; }
+            if let Some(w) = &mut out { w.write_all(&buf[..n]).map_err(not_written)?; }
         }
         if at == before || !note.sealed && at != note.size { return Err(damaged()); }
     }
     if !note.digest.is_empty() && !note.digest.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
         return Err(damaged());
     }
-    if let Some(w) = out { w.finish_kept().map_err(|e| problem(500, &e.to_string()))?; }
+    if let Some(w) = out { w.finish_kept().map_err(not_written)?; }
     Ok(())
 }
 
-pub fn drop_it(req: Request, _app: &App, user: &User) {
-    let r = cancel(user, &q(&req, "id"));
+pub fn drop_it(req: Request, app: &App, user: &User) {
+    let id = q(&req, "id");
+    let r = (|| {
+        // (Looked up first: the note goes with the upload. Not while it is being passed on.)
+        let left = if passing(&key(user, &id)) { None } else { left_behind(app, user, &id) };
+        cancel(user, &id)?;
+        Ok(left)
+    })();
     reply(req, r);
 }
 
@@ -790,6 +1354,10 @@ pub(crate) fn cancel(user: &User, id: &str) -> Result<bool, Answer> {
     let dir = person_dir(user)?;
     if !valid_id(id) || read_note(&dir, id).is_none() && have_of(&dir, id).is_none() {
         return Err(gone());
+    }
+    // (All of it is here and on its way to the storage: it is left to finish.)
+    if passing(&key(user, id)) {
+        return Err(problem(503, STILL_FINISHING));
     }
     stop_working(&key(user, id));
     remove(&dir, id);
@@ -802,6 +1370,8 @@ pub(crate) fn cancel(user: &User, id: &str) -> Result<bool, Answer> {
 /// and a note without bytes, and what an encryption that a stopped server left behind. Not one being worked on.
 pub fn clean(now: SystemTime) -> usize {
     let mut gone = 0;
+    // (Ends of passing on that nobody asked for.)
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, job| job.end.lock().unwrap_or_else(|e| e.into_inner()).is_none());
     // A caller can hold the slot just before marking it working. Keep it until the last
     // borrower leaves so a second writer cannot acquire an independent slot.
     SLOTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| Arc::strong_count(s) > 1);
@@ -840,6 +1410,7 @@ pub fn clean(now: SystemTime) -> usize {
             let whole = valid_id(&id) && (bytes.is_file() || bytes.is_dir()) && note.is_file();
             let untouched = [age(&bytes), age(&note)].into_iter().flatten().min().unwrap_or_default();
             if whole && untouched >= UNTOUCHED || !whole && (bytes.exists() || note.exists()) && untouched >= SEALING_LEFT {
+                give_up_multipart(&dir, &id);
                 let _ = std::fs::remove_file(&bytes);
                 if valid_id(&id) { let _ = std::fs::remove_dir_all(&bytes); }
                 let _ = std::fs::remove_file(&note);

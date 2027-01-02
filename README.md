@@ -691,15 +691,23 @@ and SMB storage a file arrives under a temporary name (`fileflop-unfinished-….
 its own name only when it is whole. An FTP account that may not rename gets files sent straight to their own name
 (asked again after a day, or 30 days where a try leaves a file behind),
 so there a send that breaks off can leave half a file if the account may not remove it either; Fileflop says so, and
-names a temporary file it could not remove. What a stop or a lost connection leaves under a temporary name is removed
+names a temporary file it could not remove. Where a send straight to its own name was stopped, the next try never
+removes or replaces what is under that name: it may be someone else's. The file goes up beside it, and Fileflop says
+that the other may be half of it. What a stop or a lost connection leaves under a temporary name is removed
 at once when possible, else by a later hourly clean-up once it is a few hours old. Names of the temporary form are
-refused for uploads and renames. Files dragged in from your computer land in the folder they are dropped on.
+refused for uploads and renames. A big file goes to an S3 bucket in parts; what a stopped server left of such an
+upload is aborted by the same clean-up (at once when the upload is cancelled, given up or sent again). A server
+stopped in the very moment an upload is begun can't note it, so a bucket rule that expires unfinished multipart
+uploads after some days is a good extra. The key should have `s3:AbortMultipartUpload`: without it files still go
+up, but the parts of a send that was stopped or failed stay in the bucket until that rule removes them. Files dragged in from your computer land in the folder they are dropped on.
 You can also copy files on your computer and paste them into the open folder with Ctrl+V or ⌘V
 when your browser provides clipboard files. Pasting text in a field still inserts text.
 An upload that takes more than a moment shows a card at the bottom right with how far it is, the speed and the
 time left, and Cancel (a file cut off is not kept, except on an FTP account as above; where all or nearly all of it had gone, the card says it
-may have arrived); leaving the page while one runs asks first. Files bigger than
-32 MB use resumable uploads. A smaller file, and any file sent to FTP, S3 or SMB storage that is at most 32 MB, is
+may have arrived); leaving the page while one runs asks first. For more than one file, "Show files" on the card lists
+each with its size, how far it is and why it was refused, with Cancel for one, Try again for one that failed and Show
+for one that arrived; finished files are counted until you ask for them. Files bigger than
+32 MB use resumable uploads. A smaller file is
 sent again whole when the connection drops, and is not stored twice if only the answer was lost. The browser first reads the file in small slices to calculate SHA-256,
 which the server checks before publishing. Pieces vary from 1 to 16 MB, with fewer simultaneous files on
 slow connections. When the connection drops, the card says "Waiting for
@@ -707,9 +715,18 @@ the connection…" and the upload goes on by itself once it is back; after a rel
 the same folder again and it goes on from where it was. A completion receipt kept for 24 hours lets a
 retry recover after a server restart. Across volumes the server copies to a hidden staging file and
 publishes it only when complete. The destination must support exclusive rename or hard links.
+Big files to FTP, S3 and SMB storage go in pieces too: they wait whole in
+`/data/parts`, and the server then passes the file on, the card saying how far that is. That goes on when the page is
+closed; the disk of `/data` needs room for the big files on their way (twice their size where the storage is
+encrypted), and Cancel no longer stops one once the server has it all. A server stopped meanwhile sends it again when
+the page asks or the same file is chosen again; with the browser closed nothing is sent by itself after a restart, and
+what waits is removed after three days. A file of at most 160 GB goes to S3; to FTP and SMB the server's disk is the limit.
 What has arrived of an unfinished file waits in
 `/data/parts`, outside everyone's files, counts towards the quota of the place it goes to, and is removed after
-three days untouched (Cancel removes it at once; at most 20 unfinished files per person). When you upload several files to the same place at once, each
+three days untouched (Cancel, or "Dismiss" on a failed one, removes it at once; at most 20 unfinished files per
+person). The disk is shared: an upload starts only when it fits beside what the other uploads in progress still need
+(one left alone for ten minutes holds no room until it goes on), and pieces never take the last 5 % (at least 2 GB,
+at most 10 GB, and never more than a tenth of a small disk). When you upload several files to the same place at once, each
 piece reserves room while it arrives. After an interruption only the bytes received count. A folder dropped
 on the page starts going while it is still being read (the card counts the files found), files keep going while
 the tab is in the background, and the folder shown fills in every few seconds as they arrive.
@@ -778,7 +795,7 @@ this each page keeps one connection to the server open (`/api/events`). A proxy 
 that answer on as it comes (no buffering) and not cut it within half a minute; if it can't, the page looks again
 by itself every half minute. Fileflop runs as one server: two copies behind one address wouldn't tell each other.
 Uploads are big requests: a proxy must let `/api/upload`, `/api/upload/piece` (pieces up to 16 MB), `/api/remote/upload`,
-`/api/edit/save` and `/api/text/save` (a drawing with pictures) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
+`/api/edit/save`, `/api/text/save` (a drawing with pictures) and `/mcp/upload` (agents) through without a small body limit, as `deploy/kubernetes/ingress.yaml` does.
 
 **Audit log access.** Only Admins have access by default. In Control panel → Users or Groups, an Admin can
 turn on “Allow viewing the audit log” for a person or group. A direct grant or any group grant is enough.

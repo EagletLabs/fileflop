@@ -656,6 +656,14 @@ pub fn create(at: &Path, stored: &Path) -> Result<Writer, String> {
     Ok(Writer::Sealed(Box::new(SealWriter::new(io::BufWriter::new(file), key).map_err(room)?)))
 }
 
+/// Starts a file at `at` sealed under `key`, for what waits in Fileflop's own folder to be sent on: it is in no
+/// folder that says how it is kept.
+pub fn create_under(at: &Path, key: &Key) -> Result<Writer, String> {
+    let room = |e: io::Error| e.to_string();
+    let file = std::fs::File::create(at).map_err(room)?;
+    Ok(Writer::Sealed(Box::new(SealWriter::new(io::BufWriter::new(file), key).map_err(room)?)))
+}
+
 /// After a file was written at `stored`: the other kind of the same name goes (see `model::sealed_twin`), so
 /// a name is there once.
 pub fn settle(stored: &Path) {

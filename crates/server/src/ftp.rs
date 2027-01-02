@@ -204,11 +204,12 @@ pub enum Sent {
 /// Sends a local file to the server under the temporary name `temp`, then renames it to the first name of
 /// `next` that is free. FTP has no "rename only if new": something
 /// put there from outside between the question and the rename would still be replaced.
-pub fn upload(target: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -> Option<Candidate>) -> Result<Sent, String> {
-    let temp = item_path(target, temp)?;
+pub fn upload(target: &Target, from: &Path, temp_path: &str, next: &mut dyn FnMut() -> Option<Candidate>) -> Result<Sent, String> {
+    let temp = item_path(target, temp_path)?;
     let mut file = to_send(from)?;
     // (The name a rename is asking for: an answer that gets lost leaves it unknown whether it was done.)
     let mut renaming: Option<(String, String)> = None;
+    let temp_said = temp_path;
     let sent = session(target, |ftp| {
         store(ftp, &temp, &mut file, &mut || {})?;
         while let Some(c) = next() {
@@ -218,6 +219,7 @@ pub fn upload(target: &Target, from: &Path, temp: &str, next: &mut dyn FnMut() -
                 continue;
             }
             renaming = Some((item.clone(), c.shown.clone()));
+            crate::remote::naming(temp_said, &c.path);
             match ftp.rename(temp.as_str(), item.as_str()) {
                 Ok(()) => return Ok(Sent::As(c.shown)),
                 // (A refusal for good. "Try again later", a 4xx, says nothing of what this account may do.)
@@ -261,13 +263,28 @@ pub fn upload_direct(target: &Target, from: &Path, next: &mut dyn FnMut() -> Opt
                 continue;
             }
             // (Only what the server took is removed after: never a file something else put there.)
+            // (Noted before anything is sent: a server stopped now leaves part of it under this name.)
+            crate::remote::naming("", &c.path);
             store(ftp, &item, &mut file, &mut || started = Some((item.clone(), c.shown.clone())))?;
             return Ok(Some(c.shown));
         }
         Ok(None)
     });
     match (sent, started) {
-        (Err(why), Some((item, shown))) if discard_item(target, &item) == Ok(false) => Err(format!("{why} A half file \"{shown}\" may be left on the server: this account can't remove it.")),
+        (Err(why), Some((item, shown))) => match discard_item(target, &item) {
+            Ok(true) => {
+                crate::remote::naming("", "");
+                Err(why)
+            }
+            Ok(false) => Err(format!("{why} A half file \"{shown}\" may be left on the server: this account can't remove it.")),
+            // (Can't be asked now: the name stays noted, for the next try.)
+            Err(_) => Err(why),
+        },
+        (Err(why), None) => {
+            // (Nothing was taken: whatever has the name is not ours.)
+            crate::remote::naming("", "");
+            Err(why)
+        }
         (sent, _) => sent,
     }
 }
@@ -285,6 +302,7 @@ fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File, took: &mut dyn Fn
     let no = said_no("The FTP server did not take the file. You may not be allowed to put files there.");
     let mut data = ftp.put_with_stream(item).map_err(&no)?;
     took();
+    crate::remote::from_the_start();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let count = match file.read(&mut buffer) {
@@ -295,8 +313,39 @@ fn store(ftp: &mut FtpStream, item: &str, file: &mut fs::File, took: &mut dyn Fn
         };
         data.write_all(&buffer[..count])
             .map_err(|error| no(FtpError::ConnectionError(error)))?;
+        crate::remote::went(count as u64);
     }
     ftp.finalize_put_stream(data).map_err(&no)
+}
+
+/// How big the file of that path is; None when there is none. An error: the server couldn't be reached or asked.
+/// (A folder that is gone holds no file.)
+pub fn size_of(target: &Target, path: &str) -> Result<Option<u64>, String> {
+    let item = item_path(target, path)?;
+    session(target, |ftp| {
+        let no = said_no("The FTP server could not say how big that file is.");
+        match ftp.size(&item) {
+            Ok(size) => Ok(Some(size as u64)),
+            Err(FtpError::UnexpectedResponse(_)) => {
+                if !taken(ftp, &item)? {
+                    return Ok(None);
+                }
+                // (A server without SIZE, or a folder of that name.)
+                let (folder, name) = item.rsplit_once('/').map(|(f, n)| (if f.is_empty() { "/" } else { f }, n)).unwrap_or((".", item.as_str()));
+                let home = ftp.pwd().map_err(&no)?;
+                let size = read_folder(ftp, folder)?.iter().find(|l| l.name == name && !l.is_dir).map(|l| l.size);
+                ftp.cwd(home.as_str()).map_err(&no)?;
+                Ok(size)
+            }
+            Err(error) => Err(no(error)),
+        }
+    })
+}
+
+/// Whether there is a file or folder of that path.
+pub fn there(target: &Target, path: &str) -> Result<bool, String> {
+    let item = item_path(target, path)?;
+    session(target, |ftp| taken(ftp, &item))
 }
 
 /// Removes what a send left. True: nothing is there (any more); false: the server won't remove it; an error:
@@ -807,6 +856,37 @@ pub(crate) mod tests {
         pub(crate) fn start() -> StandIn {
             StandIn(Server::start(Setup::new(Feat::Mlsd)))
         }
+        /// One that renames, loses the answer and then can't be reached, until the flag is cleared.
+        pub(crate) fn rename_answer_lost() -> (StandIn, Arc<AtomicBool>) {
+            let mut setup = Setup::new(Feat::Mlsd);
+            (setup.lose_rename, setup.then_away) = (true, true);
+            let away = setup.away.clone();
+            (StandIn(Server::start(setup)), away)
+        }
+        /// One whose first rename fails.
+        pub(crate) fn naming_fails_once() -> StandIn {
+            let setup = Setup::new(Feat::Mlsd);
+            setup.busy_once.store(true, Ordering::SeqCst);
+            StandIn(Server::start(setup))
+        }
+        /// An account that may not rename, on a server that refuses a file just as another's takes its name.
+        pub(crate) fn refuses_direct() -> StandIn {
+            let mut setup = Setup::new(Feat::Mlsd);
+            (setup.no_rename, setup.refuse_direct) = (true, true);
+            StandIn(Server::start(setup))
+        }
+        /// An account that may upload, and neither rename nor delete.
+        pub(crate) fn upload_only() -> StandIn {
+            let mut setup = Setup::new(Feat::Mlsd);
+            (setup.no_rename, setup.no_delete) = (true, true);
+            StandIn(Server::start(setup))
+        }
+        /// One that answers a file stored only after this long.
+        pub(crate) fn slow(time: Duration) -> StandIn {
+            let mut setup = Setup::new(Feat::Mlsd);
+            setup.stall_stor = Some(time);
+            StandIn(Server::start(setup))
+        }
         pub(crate) fn port(&self) -> u16 {
             self.0.port
         }
@@ -905,6 +985,11 @@ pub(crate) mod tests {
         /// One RNFR is refused; with `vanish` the file is taken away just then.
         refuse_once: Arc<AtomicBool>,
         vanish: bool,
+        /// With `lose_rename`: after it, connections are closed at once for as long as `away` says so.
+        then_away: bool,
+        away: Arc<AtomicBool>,
+        /// One RNFR or RNTO is refused for the moment.
+        busy_once: Arc<AtomicBool>,
         /// A STOR to a name that isn't a temporary one: refused just as something else puts a file there, or
         /// broken off half way.
         refuse_direct: bool,
@@ -913,7 +998,7 @@ pub(crate) mod tests {
 
     impl Setup {
         fn new(feat: Feat) -> Setup {
-            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false, refuse_once: Default::default(), vanish: false, refuse_direct: false, break_direct: false }
+            Setup { feat, extra_names: Vec::new(), pasv_host: [127, 0, 0, 1], stall_retr: None, break_stor: false, stall_stor: None, no_rename: false, busy_rename: false, no_delete: false, lose_rename: false, refuse_once: Default::default(), vanish: false, then_away: false, away: Default::default(), busy_once: Default::default(), refuse_direct: false, break_direct: false }
         }
     }
 
@@ -945,6 +1030,9 @@ pub(crate) mod tests {
                             break;
                         }
                         let Ok(control) = control else { continue };
+                        if setup.away.load(Ordering::SeqCst) {
+                            continue;
+                        }
                         let session = Session {
                             control,
                             root: root.clone(),
@@ -1143,7 +1231,7 @@ pub(crate) mod tests {
                     }
                     self.say("550 Being used by another process.")
                 }
-                "RNFR" | "RNTO" if self.setup.busy_rename => self.say("450 Not now."),
+                "RNFR" | "RNTO" if self.setup.busy_rename || self.setup.busy_once.swap(false, std::sync::atomic::Ordering::SeqCst) => self.say("450 Not now."),
                 "RNFR" | "RNTO" if self.setup.no_rename => self.say("550 Permission denied."),
                 "DELE" if self.setup.no_delete => self.say("550 Permission denied."),
                 "DELE" => match self.find(argument) {
@@ -1165,6 +1253,7 @@ pub(crate) mod tests {
                         if !parts.is_empty() && fs::rename(&from, &to).is_ok() =>
                     {
                         if self.setup.lose_rename {
+                            self.setup.away.store(self.setup.then_away, std::sync::atomic::Ordering::SeqCst);
                             return false;
                         }
                         self.say("250 Renamed")

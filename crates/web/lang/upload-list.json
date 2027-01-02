@@ -1,0 +1,11 @@
+{
+  "Show files": { "nl": "Bestanden tonen", "de": "Dateien zeigen", "fr": "Voir les fichiers", "es": "Ver archivos" },
+  "Hide files": { "nl": "Bestanden verbergen", "de": "Dateien ausblenden", "fr": "Masquer les fichiers", "es": "Ocultar archivos" },
+  "Waiting": { "nl": "Wacht", "de": "Wartet", "fr": "En attente", "es": "En espera" },
+  "Done, kept as \"{name}\"": { "nl": "Klaar, bewaard als \"{name}\"", "de": "Fertig, gespeichert als \"{name}\"", "fr": "Terminé, enregistré sous « {name} »", "es": "Listo, guardado como \"{name}\"" },
+  "{n} done": { "nl": "{n} klaar", "de": "{n} fertig", "fr": "{n} terminés", "es": "{n} listos" },
+  "Show finished": { "nl": "Voltooide tonen", "de": "Fertige zeigen", "fr": "Voir les terminés", "es": "Ver terminados" },
+  "Hide finished": { "nl": "Voltooide verbergen", "de": "Fertige ausblenden", "fr": "Masquer les terminés", "es": "Ocultar terminados" },
+  "Uploading {n} files": { "nl": "{n} bestanden uploaden", "de": "{n} Dateien werden hochgeladen", "fr": "Import de {n} fichiers", "es": "Subiendo {n} archivos" },
+  "1 done": { "nl": "1 klaar", "de": "1 fertig", "fr": "1 terminé", "es": "1 listo" }
+}
