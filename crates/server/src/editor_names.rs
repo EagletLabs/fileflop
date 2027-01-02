@@ -3,8 +3,9 @@
 //! its messages (`<prefix>:ready`, `<prefix>:open`, …) and the endings it opens. Taking an editor out of
 //! Fileflop is taking its line out here. The endings are the same as those the table of endings gives the
 //! editor (`fileflop_shared::endings`, plan 042), which a test below holds; they are what each editor's own
-//! list of files it opens says (read from the builds in the image), and two DeckCraft is handed as a `.pptx`
-//! (plan 054): a `.pptm` under that name, an `.odp` made into one by LibreOffice first (`endings::Handed`).
+//! list of files it opens says (read from the builds in the image), and some DeckCraft is handed as a `.pptx`
+//! (plan 054): a `.pptm` under that name; an `.odp`, and an old `.ppt`, `.pot` or `.pps`, made into one by
+//! LibreOffice first (`endings::Handed`).
 
 use crate::editors::Editor;
 

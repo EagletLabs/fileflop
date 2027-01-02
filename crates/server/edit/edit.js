@@ -37,6 +37,10 @@
   let measureTimer = 0;
   /** The file, being read while the editor starts (null: not, or used). */
   let ahead = null;
+  // No copy could be made: the editor is handed the file as it is.
+  let asIs = false;
+  // What the server says about the copy it sent (a picture that isn't in it).
+  let copyNote = '';
 
   // ───────── a new file, not saved yet ─────────
   // `/edit?new=docx&root=&dir=` (a click on "New"): the server makes a draft, and the address names it from
@@ -685,7 +689,9 @@
         ? 'You can look here, but not change this file. Saving keeps a copy in ' + info.copies + '.'
         : 'You can look at this file, but changes can\'t be saved. ' + info.why);
     }
-    if (info.note && current && current.handed) lines.push(info.note);
+    // (That a copy was made is only said once there is one.)
+    if (info.note && current && (opened || !info.made)) lines.push(info.note);
+    if (copyNote && opened) lines.push(copyNote);
     $('note').textContent = lines.join(' ');
     $('note').hidden = !lines.length;
   }
@@ -1008,7 +1014,7 @@
     return r.json();
   }
 
-  /** The file's bytes; `made`: the copy LibreOffice makes for the editor (an .odp as a .pptx), asked for
+  /** The file's bytes; `made`: the copy LibreOffice makes for the editor (an .odp or old .ppt as a .pptx), asked for
    *  again while the server says it is being made. */
   async function getBytes(made) {
     const q = new URLSearchParams({ root: current.root, path: current.path });
@@ -1020,8 +1026,29 @@
         await new Promise((go) => setTimeout(go, 2000));
         continue;
       }
-      if (!r.ok) throw new Error(await problemText(r));
+      if (!r.ok) {
+        const e = new Error(await problemText(r));
+        e.asIs = made && !!r.headers.get('X-Fileflop-As-Is');
+        throw e;
+      }
+      if (made) copyNote = r.headers.get('X-Fileflop-Note') || '';
       return r.arrayBuffer();
+    }
+  }
+
+  /** As `getBytes`; when no copy can be made and the editor reads the file itself, the file as it is. It stays
+   *  that way for this page: the editor saves by what it was first handed. */
+  async function getFile(made) {
+    if (asIs) return getBytes(false);
+    try {
+      return await getBytes(made);
+    } catch (e) {
+      if (!e.asIs) throw e;
+      asIs = true;
+      delete current.handed;
+      info.made = false;
+      info.note = info.as_is_note;
+      return getBytes(false);
     }
   }
 
@@ -1070,7 +1097,7 @@
       return { stamp: '', bytes: await r.arrayBuffer() };
     }
     const now = await getInfo(current.root, current.path);
-    return { stamp: now.stamp, bytes: await getBytes(now.made) };
+    return { stamp: now.stamp, bytes: await getFile(now.made) };
   }
 
   async function sendFile() {
@@ -1095,6 +1122,7 @@
       await new Promise((go) => setTimeout(go, 200));
       await measure();
       $('loading').hidden = true;
+      showNote();
       setState();
       measureSoon(3000);
       // (A new file is there to be typed in, and its Save to be pressed.)
@@ -1374,7 +1402,7 @@
     const asked = { host: 'parent', author: info.author, embedded: '1' };
     if (viewing) asked.mode = 'view';
     f.src = '/editors/' + encodeURIComponent(info.editor) + '/?' + new URLSearchParams(asked);
-    ahead = (draft ? readFile() : getBytes(info.made).then((bytes) => ({ stamp: info.stamp, bytes }))).catch(() => null);
+    ahead = (draft ? readFile() : getFile(info.made).then((bytes) => ({ stamp: info.stamp, bytes }))).catch(() => null);
     // (An editor not in the browser's cache yet is up to 25 MB: on a slow line that takes minutes.)
     slowTimer = setTimeout(() => {
       $('loading-text').textContent = 'Downloading ' + info.editor_name + '. Only the first time takes this long';
