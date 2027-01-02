@@ -747,12 +747,15 @@ editor is taken from [Excalidraw RS](crates/draw/UPSTREAM.md).
 The **Scratchpad** (the big button in the sidebar) holds pads of plain text. It can also sit beside your files: pull
 its left edge to the right, or press "Beside your files"; the pad then stays while you browse, with one small mark per
 pad at the right. Right-click a pad card to give it a colour. Right-click in editable pad text to paste plain text at that spot.
-The browser may ask permission or show a Paste button first; when it refuses, Ctrl+V (Cmd+V on a Mac) still pastes. Shift + right-click opens the browser menu. A pad has two ways out: "Download"
+The browser may ask permission or show a Paste button first; when it refuses, Ctrl+V (Cmd+V on a Mac) still pastes. Shift + right-click opens the browser menu. With "Copy text when I select it in a pad" on (My settings; off at first), selecting pad text with the mouse also copies it, as in a Linux terminal. A pad has two ways out: "Download"
 hands the text to your browser as a file, without keeping it in Fileflop; "Save a copy in your files" makes a file of
 it in the folder your files were showing last, or at the top of "My files" if you may only look there (without files of your own: of a place you may write in); the box names it. What you type is kept by itself and
 shows at once in every browser you have a pad open in; two browsers can type at the same time. A pad keeps its
-history (a version a few minutes after you stop typing; all of the last day, then one an hour for a month, then one
-a day) and any version can be looked at, brought back or copied to a new pad. A pad's text can be saved as a file in
+history: a version a few minutes after you stop typing, and also before much is taken out of it (at once or bit by bit),
+before more than a typo of what another wrote is taken out (an agent: anything a person wrote, or before it puts something into their lines), or when someone else (a person or an agent) takes over; all of the last day, then one an hour for a month, then one a day, at most 20 MB
+and 500 versions a pad (beside the storage quota, not counted in it). Each version says who had changed it; a key that can see pads can also see their earlier texts; any can be
+looked at, brought back or copied to a new pad. Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y (Cmd on a Mac), and the two arrows
+under the text, undo and redo what you did on this page; what others or agents wrote stays. A pad's text can be saved as a file in
 a folder, and a text file can be opened as a new pad. The editor has line numbers and find (Ctrl+F); an older version shows which
 of its lines are no longer in the pad. The eye button in a pad's top line chooses whether long lines wrap, how
 big the text is, and whether the text is shown as Markdown beside it (in a narrow window, instead of it). A line

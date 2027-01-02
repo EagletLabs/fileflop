@@ -1,7 +1,7 @@
 //! Scratchpad tools that work on a live snapshot.
 use super::*;
 use crate::pads::AgentEdit;
-use fileflop_shared::pad::{diff, PadOpen, MOST_TEXT};
+use fileflop_shared::pad::{PadOpen, MOST_TEXT};
 use pulldown_cmark::{Event, Parser, Tag};
 use serde::Deserialize;
 
@@ -313,7 +313,8 @@ pub(super) fn write(r: &Reach, name: &str, a: &Args) -> Said<Vec<String>> {
     };
     check_size(&text)?;
     let page = format!("agent-{}", r.key.id);
-    let result = r.app.pads.agent_edit(&access.owner, &page, &open, mode, diff(&open.text, &text), |e| {
+    let who = fileflop_shared::pad::PadAuthor { user: r.user.id.clone(), agent: r.key.name.clone(), name: String::new() };
+    let result = r.app.pads.agent_edit(&access.owner, &who, &page, &open, mode, crate::pads::fine_diff(&open.text, &text), |e| {
         crate::pad_share::tell_edit(r.app, &access.audience, &r.user.id, e)
     });
     let saved = match result {

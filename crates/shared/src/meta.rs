@@ -45,6 +45,8 @@ pub struct Prefs {
     pub pads_size: u8,
     /// A pad's text is shown as Markdown beside it (or instead of it, in a narrow space).
     pub pads_preview: bool,
+    /// Selecting text in a pad with the mouse also copies it, as in a Linux terminal.
+    pub pads_copy_select: bool,
     /// How big the whole page is drawn: 1.0 is 100 %. Kept between `ZOOM_MIN` and `ZOOM_MAX`.
     pub zoom: f32,
     /// Which columns the list shows beside the name (a narrow window may still leave some out).
@@ -140,7 +142,7 @@ pub fn zoom_step(z: f32, up: bool) -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { theme: "auto".into(), grid: false, columns: false, sort_key: SortKey::Name, sort_ascending: true, details_auto: true, show_hidden: false, details: true, side: true, pads_list: true, pads_split: false, pads_split_width: 480.0, pad_colors: Default::default(), text_wide: false, text_wrap: 0, pads_wrap: true, pads_size: 1, pads_preview: false, zoom: 1.0, col_size: true, col_kind: true, col_changed: true, col_rating: false, mail_shared: true, mail_comments: true, mail_ending: true, col_fields: Vec::new(), encrypt: EncryptDownloads::Never, zip_password_set: false, starred_open: true, side_order: Vec::new(), side_hidden: BTreeSet::new(), own: None, col_created: false, col_made_by: false, col_changed_by: false, col_tags: false, col_ending: false, list_widths: BTreeMap::new(), columns_width: 0.0, details_width: crate::columns::DETAILS_USUAL, lang: String::new() }
+        Self { theme: "auto".into(), grid: false, columns: false, sort_key: SortKey::Name, sort_ascending: true, details_auto: true, show_hidden: false, details: true, side: true, pads_list: true, pads_split: false, pads_split_width: 480.0, pad_colors: Default::default(), text_wide: false, text_wrap: 0, pads_wrap: true, pads_size: 1, pads_preview: false, pads_copy_select: false, zoom: 1.0, col_size: true, col_kind: true, col_changed: true, col_rating: false, mail_shared: true, mail_comments: true, mail_ending: true, col_fields: Vec::new(), encrypt: EncryptDownloads::Never, zip_password_set: false, starred_open: true, side_order: Vec::new(), side_hidden: BTreeSet::new(), own: None, col_created: false, col_made_by: false, col_changed_by: false, col_tags: false, col_ending: false, list_widths: BTreeMap::new(), columns_width: 0.0, details_width: crate::columns::DETAILS_USUAL, lang: String::new() }
     }
 }
 
@@ -601,6 +603,15 @@ mod tests {
         assert!(p.col_size && p.col_kind && p.col_changed && !p.col_rating, "the columns of before; rating off");
         let back: Prefs = serde_json::from_str(&serde_json::to_string(&Prefs { col_kind: false, col_rating: true, ..p }).unwrap()).unwrap();
         assert!(!back.col_kind && back.col_rating);
+    }
+
+    #[test]
+    fn copying_what_is_selected_is_off_until_chosen_and_kept() {
+        assert!(!Prefs::default().pads_copy_select);
+        let old: Prefs = serde_json::from_str(r#"{"theme":"moss"}"#).unwrap();
+        assert!(!old.pads_copy_select, "choices kept before it");
+        let kept: Prefs = serde_json::from_str(&serde_json::to_string(&Prefs { pads_copy_select: true, ..old }).unwrap()).unwrap();
+        assert!(kept.pads_copy_select);
     }
 
     #[test]

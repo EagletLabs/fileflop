@@ -2668,6 +2668,12 @@ fn the_server_lets_in_only_who_signed_in() {
         let old = br#"{"theme":"auto","grid":false}"#;
         assert_eq!(ask(port, "POST", "/api/prefs", &riley, old).0, 200, "choices stored before there was an order still load");
         assert!(state().prefs.side_order.is_empty());
+        // Copying what is selected in a pad: off at first, then kept for this person.
+        let prefs = state().prefs;
+        assert!(!prefs.pads_copy_select);
+        let on = fileflop_shared::meta::Prefs { pads_copy_select: true, ..prefs };
+        assert_eq!(ask(port, "POST", "/api/prefs", &riley, serde_json::to_string(&on).unwrap().as_bytes()).0, 200);
+        assert!(state().prefs.pads_copy_select);
     }
 
     settings_from_the_environment_hold(port, &root, &session);
