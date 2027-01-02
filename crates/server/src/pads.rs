@@ -43,7 +43,8 @@ const HALF_FROM: usize = 40;
 /// Where another wrote since the last version, less is enough of what someone else typed: this many
 /// characters in one edit, or twice as many added up over several. A typo put right stays under it, and what
 /// one takes out of their own typing doesn't count. For a program with a key one character a person typed is
-/// enough: it makes no typos, and a word it takes out can turn a sentence around.
+/// enough: it makes no typos, and a word it takes out can turn a sentence around. So can one it puts into a
+/// line a person typed, which counts the same.
 const OTHERS_REMOVAL: usize = 10;
 /// When another takes over the typing, what was there is kept, at most this often. (What is taken out of
 /// others' typing has rules of its own, above.)
@@ -534,6 +535,39 @@ fn taken_by(typed_by: &[u16], authors: &[PadAuthor], me: u16, op: &OperationSeq)
     t
 }
 
+/// Whether `op` puts something into a line of `text` that a person typed: between two of their characters,
+/// before its first or after its last. A digit in a number or a word in a sentence changes what it says.
+/// Whole lines of its own beside theirs don't count.
+fn puts_inside(text: &str, typed_by: &[u16], authors: &[PadAuthor], op: &OperationSeq) -> bool {
+    let person = |i: u16| i == 0 || authors[i as usize - 1].agent.is_empty();
+    let (mut chars, mut at, mut before) = (text.chars().peekable(), 0, None);
+    for o in op.ops() {
+        match o {
+            Operation::Retain(n) | Operation::Delete(n) => {
+                for _ in 0..*n {
+                    before = chars.next();
+                }
+                at += *n as usize;
+            }
+            Operation::Insert(s) => {
+                // The characters beside it on the same line, and whether a person typed them.
+                let left = before.filter(|c| *c != '\n').map(|_| person(typed_by[at - 1]));
+                let right = chars.peek().filter(|c| **c != '\n').map(|_| person(typed_by[at]));
+                let into = match (left, right) {
+                    (Some(l), Some(r)) => l && r,
+                    (None, Some(r)) => r && !s.ends_with('\n'),
+                    (Some(l), None) => l && !s.starts_with('\n'),
+                    (None, None) => false,
+                };
+                if into {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Whether taking `removed` of `total` characters out is much.
 fn much(removed: usize, total: usize) -> bool {
     removed >= BIG_REMOVAL || (total >= HALF_FROM && removed * 2 >= total)
@@ -620,7 +654,8 @@ impl Session {
         }
         let removed = removed_chars(op);
         let big = !covered && (much(removed, self.text.chars().count()) || (op.target_len() == 0 && removed > 0));
-        let much_of_theirs = taken.of_others as usize >= OTHERS_REMOVAL || (!who.agent.is_empty() && taken.of_people > 0);
+        let by_agent = !who.agent.is_empty() && (taken.of_people > 0 || puts_inside(&self.text, &self.typed_by, &self.authors, op));
+        let much_of_theirs = taken.of_others as usize >= OTHERS_REMOVAL || by_agent;
         let others = !covered && !theirs_covered && much_of_theirs && self.since.writers.iter().any(|w| w != who);
         let other = self.by.as_ref().is_some_and(|b| b != who);
         let since = |least: Duration| self.handover.map_or(true, |t| t.elapsed() >= least);
@@ -1902,6 +1937,49 @@ mod tests {
         pads.open.lock().unwrap().get_mut(&("alice01".to_string(), made.id.clone())).unwrap().typed_by.truncate(2);
         types(&pads, &made.id, "some");
         assert_eq!(pads.text("alice01", &made.id).unwrap().1, "some");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A pad with a person's lines in it, just after the agent's turn: no takeover keeps anything for a while.
+    fn after_the_agents_turn(pads: &Pads) -> String {
+        let made = pads.create("alice01", "Notes", "").unwrap();
+        types(pads, &made.id, "x\n");
+        agent_writes(pads, &made.id, "x\nlog\n");
+        types(pads, &made.id, "x\nlog\nWe pay 4500 in June.\nAnd the rest in May.\n");
+        made.id
+    }
+
+    /// Writes `new` as an agent's tool does, line by line.
+    fn agent_rewrites(pads: &Pads, id: &str, new: &str) {
+        let base = pads.open("alice01", id).unwrap();
+        pads.agent_edit("alice01", &agent("alice01"), "agent", &base, AgentEdit::Checked, fine_diff(&base.text, new), |_| {}).unwrap();
+    }
+
+    #[test]
+    fn an_agent_putting_something_into_a_persons_line_keeps_it_first() {
+        let root = scratch("inside");
+        let pads = Pads::default();
+        for (old, new) in [("4500", "45000"), ("We pay", "We never pay"), ("We pay", "Never: We pay"), ("We pay", "We never\npay"), ("in May.", "in May. Not.")] {
+            let id = after_the_agents_turn(&pads);
+            let was = pads.text("alice01", &id).unwrap().1;
+            agent_rewrites(&pads, &id, &was.replace(old, new));
+            assert!(held(&pads, &id, "We pay 4500 in June."), "{new}: {:?}", texts(&pads, &id));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_agents_own_lines_make_no_version() {
+        let root = scratch("ownline");
+        let pads = Pads::default();
+        let id = after_the_agents_turn(&pads);
+        let many = pads.versions("alice01", &id).unwrap().len();
+        let now = || pads.text("alice01", &id).unwrap().1;
+        // Between two lines of the person's, at the end, and before the end of one.
+        agent_rewrites(&pads, &id, &now().replace("June.\n", "June.\nnoted\n"));
+        agent_rewrites(&pads, &id, &(now() + "done\n"));
+        agent_rewrites(&pads, &id, &now().replace("in May.", "in May.\nchecked"));
+        assert_eq!(pads.versions("alice01", &id).unwrap().len(), many, "{:?}", texts(&pads, &id));
         let _ = std::fs::remove_dir_all(root);
     }
 
