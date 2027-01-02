@@ -1432,8 +1432,9 @@
           ? 'This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?'
           : 'This may not be the PDF as it was opened here: pages may have been deleted or moved, or it may be another PDF of the same name. Save it into "{name}", or beside it?').replace('{name}', current.name), [
           { key: 'cancel', text: say('Don\'t save') },
-          { key: 'beside', text: say('Save beside') },
-          { key: 'file', text: say(draft ? 'Keep it' : 'Save into the file'), main: true },
+          // (Enter takes the safe one when a PDF of the same name was picked or dropped.)
+          { key: 'beside', text: say('Save beside'), main: twin() },
+          { key: 'file', text: say(draft ? 'Keep it' : 'Save into the file'), main: !twin() },
         ]);
         if (pick !== 'file' && pick !== 'beside') {
           if (m.export !== true) unsent.push(bytes);
@@ -1600,8 +1601,8 @@
     arrived();
     queue = queue.then(async () => {
       const pick = await ask(say('Is this the same PDF?'), say('This may not be the PDF you began with: pages may have been deleted or moved, or it may be another PDF. Keep it as this new file?'), [
-        { key: 'cancel', text: say('Don\'t keep it') },
-        { key: 'file', text: say('Keep it'), main: true },
+        { key: 'cancel', text: say('Don\'t keep it'), main: twin() },
+        { key: 'file', text: say('Keep it'), main: !twin() },
       ]);
       if (pick === 'file') {
         said = { file: true };
