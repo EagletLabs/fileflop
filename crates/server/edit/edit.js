@@ -41,8 +41,8 @@
   /** PdfCraft with more than one file: its tabs fill the title row. The name of the file in front. */
   let manyPdf = false;
   let pdfFront = '';
-  /** A PDF of the opened file's name was opened inside the editor too: which of the two a save is of can't be told. */
-  let twin = false;
+  /** The names of the PDFs picked or dropped into the editor. */
+  const picked = new Set();
   /** GridCraft has a cell being typed: it isn't in the file, and GridCraft doesn't call that a change yet. */
   let cellOpen = false;
   /** Where the logo's question "Save" goes on to once the file is saved (''; not asked). */
@@ -118,9 +118,9 @@
     'Downloaded': ['Gedownload', 'Heruntergeladen', 'Téléchargé', 'Descargado'],
     'My files': ['Mijn bestanden', 'Meine Dateien', 'Mes fichiers', 'Mis archivos'],
     'Not everything is saved': ['Niet alles is opgeslagen', 'Nicht alles ist gespeichert', 'Tout n’est pas enregistré', 'No todo está guardado'],
-    'A PDF open here still has changes that aren\'t saved. Bring it to the front and save it.': ['Een hier geopende PDF heeft nog niet-opgeslagen wijzigingen. Haal die naar voren en sla hem op.', 'Ein hier geöffnetes PDF hat noch ungespeicherte Änderungen. Holen Sie es nach vorn und speichern Sie es.', 'Un PDF ouvert ici a encore des modifications non enregistrées. Affichez-le et enregistrez-le.', 'Un PDF abierto aquí aún tiene cambios sin guardar. Tráelo al frente y guárdalo.'],
+    'A PDF open here still has changes that aren\'t saved. Bring it to the front and save it.': ['Een hier geopende PDF heeft nog niet-opgeslagen wijzigingen. Haal die naar voren en sla hem op.', 'Ein hier geöffnetes PDF hat noch ungespeicherte Änderungen. Hol es nach vorn und speichere es.', 'Un PDF ouvert ici a encore des modifications non enregistrées. Affichez-le et enregistrez-le.', 'Un PDF abierto aquí aún tiene cambios sin guardar. Tráelo al frente y guárdalo.'],
     'Saved beside the file': ['Naast het bestand opgeslagen', 'Neben der Datei gespeichert', 'Enregistré à côté du fichier', 'Guardado junto al archivo'],
-    'Another PDF open here has the same name as the file you opened, so this was saved as "{name}" and the file was left as it is.': ['Een andere hier geopende PDF heet net zo als het bestand dat u opende. Dit is daarom opgeslagen als "{name}" en het bestand is niet gewijzigd.', 'Ein anderes hier geöffnetes PDF heißt wie die geöffnete Datei. Deshalb wurde dies als "{name}" gespeichert und die Datei nicht verändert.', 'Un autre PDF ouvert ici porte le même nom que le fichier ouvert. Ceci a donc été enregistré sous « {name} » et le fichier n’a pas été modifié.', 'Otro PDF abierto aquí se llama igual que el archivo que abriste, así que esto se guardó como "{name}" y el archivo no se ha cambiado.'],
+    'Another PDF open here has the same name as the file you opened, so this was saved as "{name}" and the file was left as it is.': ['Een andere hier geopende PDF heet net zo als het bestand dat je opende. Dit is daarom opgeslagen als "{name}" en het bestand is niet gewijzigd.', 'Ein anderes hier geöffnetes PDF heißt wie die geöffnete Datei. Deshalb wurde dies als "{name}" gespeichert und die Datei nicht verändert.', 'Un autre PDF ouvert ici porte le même nom que le fichier ouvert. Ceci a donc été enregistré sous « {name} » et le fichier n’a pas été modifié.', 'Otro PDF abierto aquí se llama igual que el archivo que abriste, así que esto se guardó como "{name}" y el archivo no se ha cambiado.'],
     'Not kept yet': ['Nog niet bewaard', 'Noch nicht aufbewahrt', 'Pas encore conservé', 'Aún no conservado'],
     "A new file can't be saved straight into a connected folder. Save it here, then move it.": ["Een nieuw bestand kan niet rechtstreeks in een verbonden map worden opgeslagen. Sla het hier op en verplaats het daarna.", "Eine neue Datei kann nicht direkt in einem verbundenen Ordner gespeichert werden. Speichere sie hier und verschiebe sie dann.", "Un nouveau fichier ne peut pas être enregistré directement dans un dossier connecté. Enregistrez-le ici, puis déplacez-le.", "Un archivo nuevo no se puede guardar directamente en una carpeta conectada. Guárdalo aquí y muévelo después."],
     'Not kept yet: finish the text box': ["Nog niet bewaard: maak het tekstvak af", "Noch nicht aufbewahrt: Textfeld abschließen", "Pas encore conservé : terminez la zone de texte", "Aún no conservado: termina el cuadro de texto"],
@@ -579,6 +579,8 @@
       const dir = dirOf(saved.path).split('/').filter(Boolean).map((s) => '/' + encodeURIComponent(s)).join('');
       goingTo = '/#/files/' + encodeURIComponent(saved.root) + dir + '?select=' + encodeURIComponent(saved.name);
       if (!manyPdf) {
+        held = null;
+        notKept = '';
         current = { root: saved.root, path: saved.path, dir: dirOf(saved.path), name: saved.name };
         return goOn();
       }
@@ -934,7 +936,7 @@
 
   /** The editor shows another file than the one it was given: nothing of it belongs to a new file's draft. */
   function otherInFront() {
-    return twin || (manyPdf && !!pdfFront && pdfFront !== (current.handed || current.name));
+    return twin() || (manyPdf && !!pdfFront && pdfFront !== (current.handed || current.name));
   }
 
   /** Measured again a moment after something that can move the row. */
@@ -1001,6 +1003,8 @@
     // (The editor says a moment after the save whether anything is left.)
     for (let i = 0; i < 30 && moreUnsaved(); i++) await new Promise((go) => setTimeout(go, 100));
     if (moreUnsaved()) return sayStillUnsaved();
+    // (A new file with work that couldn't be kept: another file of the editor's was saved, not this one.)
+    if (draft && (notKept || held)) return ask(say('Not everything is saved'), say('Your changes aren\'t saved yet.'), [{ key: 'cancel', text: say('Stay'), main: true }]);
     leaving = true;
     location.href = to;
   }
@@ -1010,6 +1014,11 @@
     return ask(say('Not everything is saved'), say('A PDF open here still has changes that aren\'t saved. Bring it to the front and save it.'), [
       { key: 'cancel', text: say('Stay'), main: true },
     ]);
+  }
+
+  /** A PDF of the file's own name was opened inside the editor too: which of the two a save is of can't be told. */
+  function twin() {
+    return [current.name, current.handed, current.alias].some((n) => !!n && picked.has(n));
   }
 
   /** Something would be lost by leaving. */
@@ -1271,7 +1280,7 @@
       // (A second PDF comes by the file picker or by a drop.)
       const second = (files) => {
         if (info.prefix === 'pdfcraft' && [...(files || [])].some((f) => /\.pdf$/i.test(f.name))) {
-          if ([...files].some((f) => f.name === (current.handed || current.name))) twin = true;
+          for (const f of files) picked.add(f.name);
           manyPdf = true;
           place();
         }
@@ -1350,11 +1359,11 @@
     // export. Anything else is a file of its own beside it.
     // (With a second PDF of the same name open, this may be that one: the opened file is never written over
     // then, and what is saved goes beside it under a free name.)
-    const unsure = twin && !draft && (given === current.name || given === current.alias || given === current.handed) && m.export !== true;
+    const unsure = twin() && !draft && (given === current.name || given === current.alias || given === current.handed) && m.export !== true;
     const isDoc = !unsure && (name === current.name || (!newer && name === current.alias)) && m.export !== true;
     const own = (given === current.name || given === current.alias || given === current.handed) && m.export !== true;
     const becomesDoc = !unsure && (isDoc || (newer !== null && own) || m.saveAs === true || m.export === false);
-    const target = isDoc ? current.name : name;
+    const target = isDoc || unsure ? current.name : name;
     let how;
     let root = current.root;
     // (Beside the new file's folder, for another file opened inside a new one's editor.)
@@ -1478,7 +1487,7 @@
       case 'save': {
         answered = Date.now();
         // (Asked for to keep the work, or the person's own?)
-        const kept_ = draft && expected && !twin && m.export !== true && m.saveAs !== true && m.bytes && !isOther(m.name) ? expected : null;
+        const kept_ = draft && expected && !twin() && m.export !== true && m.saveAs !== true && m.bytes && !isOther(m.name) ? expected : null;
         if (kept_) {
           storing++;
           arrived();
