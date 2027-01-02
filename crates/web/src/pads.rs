@@ -1907,9 +1907,12 @@ impl FileflopApp {
                     let (pressed, released, keys, touch) = ui.input(|i| (
                         i.pointer.primary_pressed(),
                         i.pointer.primary_released(),
-                        // (The keys that copy leave the selection what it was.)
+                        // (The keys that copy leave the selection what it was, and so do Shift, Ctrl, Alt and Cmd
+                        // themselves, which the browser reports as keys before the letter.)
                         i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
-                            if !(modifiers.command && matches!(key, egui::Key::C | egui::Key::Insert)))),
+                            if !(modifiers.command && matches!(key, egui::Key::C | egui::Key::Insert))
+                                && !matches!(key, egui::Key::ShiftLeft | egui::Key::ShiftRight | egui::Key::ControlLeft | egui::Key::ControlRight
+                                    | egui::Key::AltLeft | egui::Key::AltRight | egui::Key::SuperLeft | egui::Key::SuperRight))),
                         i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })),
                     ));
                     if pressed {
@@ -1926,7 +1929,7 @@ impl FileflopApp {
                     // however long the button was held. So a plain drag counts from farther than that, over the
                     // text: what scrolled under a still mouse counts too.
                     let far = || self.pads.pressed_at.zip(ui.input(|i| i.pointer.interact_pos())).is_none_or(|(a, b)| (a - (b - out.galley_pos)).length() > SLIP);
-                    let meant = r.double_clicked() || r.triple_clicked() || r.clicked() && ui.input(|i| i.modifiers.shift)
+                    let meant = r.double_clicked() || r.triple_clicked() || r.clicked() && self.pads.press_selected
                         || r.drag_stopped_by(egui::PointerButton::Primary) && (self.pads.press_selected || far());
                     if self.settings.pads_copy_select && released && !self.pads.touching && meant {
                         if let Some(range) = out.cursor_range.filter(|c| !c.is_empty()) {
@@ -2723,6 +2726,8 @@ mod tests {
         for (event, kept) in [(key(egui::Key::C, command), true), (key(egui::Key::Insert, command), true), (key(egui::Key::ArrowRight, none), false)] {
             let mut page = Page::new(true, false);
             page.drag(page.at(0.0, 0), page.at(600.0, 0));
+            // The browser says the Cmd or Ctrl key itself first.
+            page.frame(vec![key(egui::Key::SuperLeft, command)]);
             page.frame(vec![event]);
             page.app.pad_paste(PadClick { pad: "note".into(), mark: mark_of("alpha beta\ngamma delta"), at: 2, on: Some(2) }, Some("alpha beta".into()));
             assert_eq!(page.app.pads.open.as_ref().unwrap().editor == "alpha beta\ngamma delta", kept);
@@ -2781,6 +2786,24 @@ mod tests {
         page.now += 1.0;
         page.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)]);
         assert_eq!(page.release(at, egui::Modifiers::SHIFT), ["alpha beta"], "Shift press");
+    }
+
+    #[test]
+    fn an_unhurried_double_or_triple_click_copies() {
+        let none = egui::Modifiers::NONE;
+        // The releases are too far apart for egui to call it a double click; the word is selected all the same.
+        let mut page = Page::new(true, false);
+        let at = page.at(12.0, 1);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 0.4;
+        assert_eq!(page.release(at, none), ["gamma"], "double");
+        page.rest();
+        page.click(at, none);
+        page.click(at, none);
+        page.press(at, none);
+        page.now += 0.4;
+        assert_eq!(page.release(at, none), ["gamma delta"], "triple");
     }
 
     #[test]
