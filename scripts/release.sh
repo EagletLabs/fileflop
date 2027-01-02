@@ -21,7 +21,10 @@ set -euo pipefail
 GH_REPO="${FILEFLOP_GH_REPO:-EagletLabs/fileflop}"       # the source and the release
 IMAGE="${FILEFLOP_IMAGE:-ghcr.io/eagletlabs/fileflop}"   # docker pull ghcr.io/eagletlabs/fileflop
 PLATFORMS="linux/amd64,linux/arm64"
-BUILDER=fileflop                                       # a buildx builder of its own, so it can build both
+# The zstd level of the image's layers. BuildKit takes any zstd copy it already has, whatever level is asked, so the
+# builder is named after the level: a new level means a new builder, with an empty cache.
+LEVEL=19
+BUILDER="fileflop-zstd$LEVEL"                          # a buildx builder of its own, so it can build both
 
 LAB_IMAGE="${FILEFLOP_LAB_IMAGE:-}"                    # the registry of your own: <registry>/<name>
 
@@ -130,8 +133,12 @@ mkdir -p "$DIST/notices"
 cargo about generate --no-default-features -c scripts/about.toml scripts/about.hbs -o "$DIST/notices/THIRD-PARTY-LIBRARIES.txt"
 
 docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
+# (Debian is asked again for its packages on each run; their layer is made anew only when they have changed. So that
+# an update downloads only what is new, even when this computer's build cache was emptied meanwhile, layers are also
+# taken from the last released image, which carries what is needed for that. It is only read.)
+CHECKED="$(date -u +%Y%m%dT%H%M%S)"
 build() { # build <more buildx options...>
-    docker buildx build --builder "$BUILDER" --build-arg VERSION="$V" \
+    docker buildx build --builder "$BUILDER" --build-arg VERSION="$V" --build-arg PACKAGES_CHECKED="$CHECKED" \
         --build-context notices="$DIST/notices" "$@" .
 }
 
@@ -152,7 +159,11 @@ done
 [ -s plans/never-publish.txt ] || echo "Note: no plans/never-publish.txt, so only this computer's paths were looked for."
 
 say "Build: the image, both platforms"
-build --platform "$PLATFORMS" --output "type=oci,dest=$DIST/fileflop-$V.oci.tar" -t "$IMAGE:$V"
+# (Layers packed with zstd: a download about a tenth smaller than with gzip. Pulling them needs Docker Engine 23 or
+# containerd 1.5, or newer. Every layer is packed this way, also one taken from elsewhere, so a release is all one kind.)
+build --platform "$PLATFORMS" --cache-from "type=registry,ref=$IMAGE:latest" --cache-to type=inline \
+    --output "type=oci,dest=$DIST/fileflop-$V.oci.tar,compression=zstd,compression-level=$LEVEL,force-compression=true,oci-mediatypes=true" \
+    -t "$IMAGE:$V"
 
 say "Try it: start the image here, ask it whether it's well, stop it"
 build --load -t "fileflop:try" >/dev/null

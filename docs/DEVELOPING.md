@@ -162,7 +162,8 @@ docker build --build-arg WITH_OFFICE=0 -t fileflop .       # without LibreOffice
 
 The Rust build runs on the build computer's own platform and makes the server for amd64 and arm64 with
 cargo-zigbuild, so building both on a Mac needs no emulation for Rust. The page is built once (it is the same for
-both). The image is Debian (slim) with the helper programs Fileflop uses for thumbnails, and runs as uid 10001 with
+both). A plain `docker build` keeps its layer of Debian packages until the base or the build cache changes; add
+`--pull --no-cache` for fresh packages (`scripts/release.sh` asks Debian on every run). The image is Debian (slim) with the helper programs Fileflop uses for thumbnails, and runs as uid 10001 with
 `/data` as its volume.
 
 ## Making a release
